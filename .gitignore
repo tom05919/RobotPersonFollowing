@@ -1,0 +1,11 @@
+# Yahboom/ST downloads: large, reproducible, not ours
+vendor/
+
+# Build output and generated files
+firmware/build/
+firmware/compile_commands.json
+
+# Flash backups read from the robot (keep them, just not in git)
+firmware/backup_*.bin
+
+.DS_Store

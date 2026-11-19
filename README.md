@@ -1,0 +1,95 @@
+# Carlab final project: Yahboom STM32 balance car
+
+Goal: the robot balances itself and takes steering/speed commands from an
+onboard Jetson Nano. The firmware is Yahboom's factory balance code, built
+with GCC on macOS so you can change it.
+
+## What's here
+
+```
+firmware/                 the code you edit and flash
+  APP/  BSP/  Core/       Yahboom's balance-car source (HAL version)
+  Drivers/                ST's HAL + CMSIS drivers (STM32CubeF1 v1.8.5)
+  STM32F103RCTX_FLASH.ld  linker script: where code/RAM live on the chip
+  Core/Startup/*.s        startup code: runs before main(), sets up RAM
+  stm32_Balance_Car_HAL.ioc   CubeMX pin config (reference only)
+  prebuilt/               Yahboom's factory .hex files (known-good fallback)
+  Makefile                build / flash / monitor commands
+.vscode/                  VS Code tasks + IntelliSense config
+vendor/                   original downloads, untouched (not in git)
+```
+
+## Installed tools
+
+| Tool | Where | Used for |
+|---|---|---|
+| Arm GNU Toolchain 15.3 (`arm-none-eabi-gcc`) | `~/opt/arm-gnu-toolchain-15.3.rel2-darwin-arm64-arm-none-eabi/` | compiling |
+| `stm32flash` | Homebrew | writing firmware over the USB-C port |
+| `picocom` | Homebrew | serial monitor |
+| VS Code + C/C++ extension (+ Cortex-Debug for later) | `/Applications` | editing |
+| `pyserial` | miniforge Python | talking to the robot from Python later |
+
+Optional: to use the compiler from your own terminal, add this to `~/.zshrc`:
+`export PATH="$HOME/opt/arm-gnu-toolchain-15.3.rel2-darwin-arm64-arm-none-eabi/bin:$PATH"`
+(The Makefile doesn't need it.)
+
+## Getting started (tonight)
+
+1. **Open the project:** `code ~/carlab_final_project`.
+   Press **Cmd+Shift+B** to build. You should see the size table at the end.
+2. **Save a baseline in git:** `git add -A && git commit -m "Factory firmware, GCC build"`.
+3. **Charge the 12V battery.** The buzzer alarm means < 9.6V or the power
+   switch is off and the board is on USB power only.
+4. **Plug the board's USB-C port into the Mac** (data cable). Run `ls /dev/cu.*`.
+   A new `/dev/cu.wchusbserial…` or `/dev/cu.usbserial-…` should appear.
+5. **Find the boot sequence** (once): Cmd+Shift+P → *Run Task* →
+   **Find boot sequence**. It only reads the chip ID. Copy the working value
+   into `BOOT_SEQ ?=` in `firmware/Makefile`. If the board seems stuck
+   afterwards, press its RESET button.
+6. **Back up the factory flash:** Run Task → **Back up robot flash**.
+7. **Flash your own build:** Run Task → **Flash firmware to robot**.
+   (If anything misbehaves, **Flash Yahboom factory firmware** restores it.)
+8. **Balance:** power switch on → turn a wheel until the OLED shows
+   *1. Standard Mode* → hold it upright → press **KEY1** → let go gently.
+9. **Move it:** BalanceBot Android app over Bluetooth, the 2.4G gamepad
+   (Mode 5), or Mode 2 *UT Follow* if the ultrasonic module is fitted.
+
+## Daily loop
+
+Edit → **Cmd+Shift+B** (build) → Run Task **Flash firmware to robot** →
+Run Task **Serial monitor** (quit: Ctrl-A, Ctrl-X).
+Same from a terminal: `cd firmware && make`, `make flash`, `make monitor`.
+
+## Where the balance code is
+
+| File | What it does |
+|---|---|
+| `APP/app_control.c` → `HAL_GPIO_EXTI_Callback` | The control loop. Runs each time the MPU6050 signals new data; reads encoders, runs the PID loops, sets motor PWM |
+| `APP/PID/pid_control.c` | `Balance_PD` (upright), `Velocity_PI` (speed), `Turn_PD` (steering) and their gains |
+| `BSP/Bluetooth/app_bluetooth.c` | `deal_bluetooth` collects `$...#` packets, `Protocol` parses them into movement commands / PID updates |
+| `BSP/myenum.h` | Movement states (`enRUN`, `enBACK`, …) and mode list |
+| `APP/mode/app_mode.c` | Mode selection menu and per-mode gains |
+| `BSP/Usart1/bsp_usart.c` | USART1 = the USB-C port (115200). This is where Jetson commands will come in |
+
+## Notes
+
+- Build flags match Yahboom's CubeIDE Debug build (`-O0 -g3`). Our binary
+  is within 0.2% of theirs; the small difference is GCC 15 vs their 12.3.
+- 6 source files had Chinese comments in GBK encoding; they were converted
+  to UTF-8 (comments only, the compiled binary is byte-identical).
+- The build prints 7 warnings, all in Yahboom's code and also present in
+  their build. One is real: `APP/APPLidar/app_lidar_car.c:482` ends a `//`
+  comment with `\`, which also comments out the next line. Only matters for
+  the lidar wall-follow mode.
+- Opening the USB serial port may reset the board, because DTR/RTS are wired
+  to RESET/BOOT0 for flashing. `make monitor` keeps both lines idle; in
+  Python set them before opening:
+  `s = serial.Serial(); s.port = PORT; s.baudrate = 115200; s.dtr = False; s.rts = False; s.open()`
+
+## Flashing troubleshooting
+
+- `No board found`: wrong cable (charge-only) or port didn't enumerate.
+- `Failed to init device` for every boot sequence: turn the power switch
+  on, close any open serial monitor, try another USB port. Then compare the
+  DTR/RTS wiring in Yahboom's schematic (Drive → Hardware-Info → SCH) with
+  the `BOOT_SEQ_CANDIDATES` in the Makefile.
