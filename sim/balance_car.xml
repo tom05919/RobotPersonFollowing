@@ -1,0 +1,98 @@
+<!--
+  Yahboom STM32 self-balancing car for MuJoCo.
+
+  Geometry comes from Yahboom's URDF (STM32-V2-V1.SLDASM.urdf) and its STL meshes:
+  wheel hubs at y = +/-64 mm, wheel radius 33.5 mm, tyres 161 mm apart.
+  The body mesh is the ROS version of the same chassis (it has a lidar on top).
+
+  Units: metres, kilograms, seconds, radians. Frame: x forward, y left, z up.
+  The wheel axle is the chassis origin, so the chassis starts 33.5 mm above the floor.
+
+  The numbers marked ESTIMATE are not in any Yahboom file. Weigh/measure your
+  robot and change them; the controller in balance_sim.py does not need to change.
+-->
+<mujoco model="yahboom_balance_car">
+  <compiler angle="radian" meshdir="meshes"/>
+
+  <!-- 1 ms physics step; the firmware's control loop runs every 5 ms on top of it. -->
+  <option timestep="0.001" integrator="implicitfast"/>
+
+  <visual>
+    <global offwidth="1280" offheight="720"/>
+  </visual>
+
+  <asset>
+    <mesh name="body" file="body.stl"/>
+    <mesh name="wheel_left" file="wheel_left.stl"/>
+    <mesh name="wheel_right" file="wheel_right.stl"/>
+    <texture name="grid" type="2d" builtin="checker" width="512" height="512"
+             rgb1=".85 .85 .85" rgb2=".7 .7 .7"/>
+    <material name="grid" texture="grid" texuniform="true" texrepeat="2 2"/>
+  </asset>
+
+  <default>
+    <!-- Meshes are for looks only; simple shapes below do the colliding. -->
+    <default class="visual">
+      <geom type="mesh" contype="0" conaffinity="0" group="0"/>
+    </default>
+    <default class="collision">
+      <geom group="3" rgba="1 0 0 .3"/>
+    </default>
+    <!-- Wheel joint. armature = gearbox-reflected motor rotor inertia
+         (ESTIMATE: ~3 g*cm^2 rotor x 30^2 gear ratio). -->
+    <default class="wheel">
+      <joint type="hinge" axis="0 1 0" armature="3e-4"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light pos="0 0 3" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" size="20 20 .1" material="grid" friction="1 .005 .0001"/>
+
+    <body name="chassis" pos="0 0 .0335">
+      <freejoint/>
+      <!-- ESTIMATE. Yahboom's LQR script uses 1.0 kg total and a centre of mass
+           38 mm above the axle. Inertia = uniform 80 x 160 x 100 mm box. -->
+      <inertial pos=".002 0 .04" mass=".9" diaginertia=".00267 .00123 .0024"/>
+      <geom class="visual" mesh="body" rgba=".25 .3 .4 1"/>
+      <!-- Box roughly matching the chassis, so the robot can fall over and lie on it. -->
+      <geom class="collision" type="box" pos=".008 0 .063" size=".051 .06 .075"/>
+      <!-- MPU6050 on the main board. -->
+      <site name="imu" pos="0 0 .05"/>
+
+      <body name="left_wheel" pos="0 .064 0">
+        <joint name="left_wheel" class="wheel"/>
+        <!-- Mass and inertia from the URDF (SolidWorks). -->
+        <inertial pos="0 .0207 0" mass=".0586" diaginertia="2.3e-5 4.1e-5 2.3e-5"/>
+        <geom class="visual" mesh="wheel_left" zaxis="0 1 0" rgba=".1 .1 .1 1"/>
+        <geom class="collision" type="cylinder" size=".0335 .0165" pos="0 .0165 0" zaxis="0 1 0"/>
+      </body>
+
+      <body name="right_wheel" pos="0 -.064 0">
+        <joint name="right_wheel" class="wheel"/>
+        <inertial pos="0 -.0207 0" mass=".0586" diaginertia="2.3e-5 4.1e-5 2.3e-5"/>
+        <geom class="visual" mesh="wheel_right" zaxis="0 -1 0" rgba=".1 .1 .1 1"/>
+        <geom class="collision" type="cylinder" size=".0335 .0165" pos="0 -.0165 0" zaxis="0 1 0"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <!-- DC gear motors (Yahboom MD520, 1:30, 12 V): 4.8 kg*cm = 0.471 N*m stall torque,
+       333 rpm = 34.9 rad/s no-load. ctrl is the duty cycle the motor actually sees,
+       -1..1. Torque = 0.471*ctrl - (0.471/34.9)*wheel_speed, i.e. back-EMF. -->
+  <actuator>
+    <general name="left_motor" joint="left_wheel" ctrlrange="-1 1"
+             gainprm=".471" biastype="affine" biasprm="0 0 -.0135"/>
+    <general name="right_motor" joint="right_wheel" ctrlrange="-1 1"
+             gainprm=".471" biastype="affine" biasprm="0 0 -.0135"/>
+  </actuator>
+
+  <sensor>
+    <gyro name="gyro" site="imu"/>
+    <!-- Stand-in for the firmware's Kalman-filtered tilt angle: the true orientation. -->
+    <framequat name="orientation" objtype="body" objname="chassis"/>
+    <!-- Stand-in for the encoders: wheel angle, turned into counts in balance_sim.py. -->
+    <jointpos name="left_wheel_angle" joint="left_wheel"/>
+    <jointpos name="right_wheel_angle" joint="right_wheel"/>
+  </sensor>
+</mujoco>

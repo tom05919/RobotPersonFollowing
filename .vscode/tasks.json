@@ -68,6 +68,19 @@
       "presentation": { "panel": "dedicated", "focus": true }
     },
     {
+      "label": "Simulate robot (MuJoCo)",
+      "type": "shell",
+      "command": "mjpython ${workspaceFolder}/sim/balance_sim.py",
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "focus": true }
+    },
+    {
+      "label": "Check simulation (no window)",
+      "type": "shell",
+      "command": "python3 ${workspaceFolder}/sim/balance_sim.py --check",
+      "problemMatcher": []
+    },
+    {
       "label": "Serial monitor",
       "type": "shell",
       "command": "make monitor",

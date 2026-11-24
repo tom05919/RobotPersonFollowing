@@ -119,10 +119,11 @@ def log(msg):
         f.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
 
 
-async def control_loop(send):
+async def control_loop(send, hint="Press KEY1 twice on the robot (Standard Mode, "
+                                   "then start), then drive."):
     """Move while a drive key is held, stop when it's released or on exit."""
     print("Keys" + __doc__.split("Keys")[1].split("Sends")[0])
-    print("Press KEY1 twice on the robot (Standard Mode, then start), then drive.\n")
+    print(hint + "\n")
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)

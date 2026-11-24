@@ -15,6 +15,8 @@ firmware/                 the code you edit and flash
   stm32_Balance_Car_HAL.ioc   CubeMX pin config (reference only)
   prebuilt/               Yahboom's factory .hex files (known-good fallback)
   Makefile                build / flash / monitor commands
+tools/drive.py            drive the robot from the keyboard (Bluetooth or USB)
+sim/                      MuJoCo simulation of the robot (see "Simulation")
 .vscode/                  VS Code tasks + IntelliSense config
 vendor/                   original downloads, untouched (not in git)
 ```
@@ -28,6 +30,7 @@ vendor/                   original downloads, untouched (not in git)
 | `picocom` | Homebrew | serial monitor |
 | VS Code + C/C++ extension (+ Cortex-Debug for later) | `/Applications` | editing |
 | `pyserial`, `bleak` | python.org Python 3.12 (what VS Code's terminal runs) and miniforge | USB / Bluetooth control in `tools/drive.py` |
+| `mujoco` (3.2.4 in python.org Python, pinned by another project there; 4.0.1 in miniforge) | pip | simulation in `sim/` |
 
 Optional: to use the compiler from your own terminal, add this to `~/.zshrc`:
 `export PATH="$HOME/opt/arm-gnu-toolchain-15.3.rel2-darwin-arm64-arm-none-eabi/bin:$PATH"`
@@ -73,6 +76,41 @@ Optional: to use the compiler from your own terminal, add this to `~/.zshrc`:
 Edit → **Cmd+Shift+B** (build) → Run Task **Flash firmware to robot** →
 Run Task **Serial monitor** (quit: Ctrl-A, Ctrl-X).
 Same from a terminal: `cd firmware && make`, `make flash`, `make monitor`.
+
+## Simulation (MuJoCo)
+
+Run Task → **Simulate robot (MuJoCo)** (`mjpython sim/balance_sim.py`). A 3D
+window opens and the robot balances. Drive it with the same keys as the real
+robot, typed into the VS Code terminal (keep the terminal focused, not the 3D
+window). In the 3D window: Backspace resets, Space pauses, Ctrl + right-drag
+on the robot pushes it. On macOS the viewer needs `mjpython` instead of
+`python3`; it comes with the `mujoco` package.
+
+Run Task → **Check simulation (no window)** (`python3 sim/balance_sim.py --check`)
+runs a scripted drive and prints tilt, speed and turn for each step. Run it
+after changing gains.
+
+- `sim/balance_car.xml`: the robot model, built from Yahboom's URDF
+  (`STM32-V2-V1.SLDASM.urdf`, from the ROS version of this chassis).
+- `sim/balance_sim.py`: `Firmware` is a line-by-line Python copy of the 5 ms
+  loop in `APP/app_control.c` (Normal mode gains, dead-zone compensation,
+  40° motor cut-off). `Robot` converts the simulation into the firmware's
+  units: degrees, raw gyro counts (16.4 per °/s), encoder counts (1320 per
+  wheel turn).
+
+How close it is: driving speed comes out at 0.48 m/s, which is what the
+firmware's target works out to. A 0.5 s turn tap gives about 54°; the real
+robot does about 45°. Not modelled: the Kalman filter and sensor noise (the
+sim uses the true angle), battery voltage, pick-up detection. Guessed, so
+weigh/measure your robot and change them in `balance_car.xml`: body mass
+(0.9 kg) and centre of mass (40 mm above the axle), motor rotor inertia
+(`armature`). Also guessed: the motor driver's dead zone (`DRIVER_DEAD_ZONE`
+in `balance_sim.py`).
+
+The meshes come from github.com/Chenghao-Zheng/carerobot_slam_ros2, a copy of
+Yahboom's ROS files with no license, so don't republish them. The body mesh
+is the ROS version (it has a lidar on top), reduced to 25k triangles to fit
+MuJoCo 3.2's 200k limit. The wheels are unchanged.
 
 ## Where the balance code is
 

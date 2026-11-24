@@ -9,6 +9,7 @@ firmware/compile_commands.json
 firmware/backup_*.bin
 
 .DS_Store
+__pycache__/
 
 # Bluetooth connection log from tools/drive.py
 tools/bluetooth.log
