@@ -36,7 +36,8 @@ void bsp_mode_init(void)
 {
 	if(mode == Normal || mode == Weight_M)
 	{
-		bluetooth_init();//打开蓝牙	 Turn on Bluetooth					
+		bluetooth_init();//打开蓝牙	 Turn on Bluetooth
+		USART1_Command_Init(); // same remote-control commands over the USB-C cable
 		ultrasonic_init();	    //超声波初始化 Ultrasonic initialization
 	}
 	else if(mode == U_Avoid || mode == U_Follow)

@@ -27,7 +27,7 @@ vendor/                   original downloads, untouched (not in git)
 | `stm32flash` | Homebrew | writing firmware over the USB-C port |
 | `picocom` | Homebrew | serial monitor |
 | VS Code + C/C++ extension (+ Cortex-Debug for later) | `/Applications` | editing |
-| `pyserial` | miniforge Python | talking to the robot from Python later |
+| `pyserial`, `bleak` | python.org Python 3.12 (what VS Code's terminal runs) and miniforge | USB / Bluetooth control in `tools/drive.py` |
 
 Optional: to use the compiler from your own terminal, add this to `~/.zshrc`:
 `export PATH="$HOME/opt/arm-gnu-toolchain-15.3.rel2-darwin-arm64-arm-none-eabi/bin:$PATH"`
@@ -49,10 +49,24 @@ Optional: to use the compiler from your own terminal, add this to `~/.zshrc`:
 6. **Back up the factory flash:** Run Task → **Back up robot flash**.
 7. **Flash your own build:** Run Task → **Flash firmware to robot**.
    (If anything misbehaves, **Flash Yahboom factory firmware** restores it.)
-8. **Balance:** power switch on → turn a wheel until the OLED shows
-   *1. Standard Mode* → hold it upright → press **KEY1** → let go gently.
-9. **Move it:** BalanceBot Android app over Bluetooth, the 2.4G gamepad
-   (Mode 5), or Mode 2 *UT Follow* if the ultrasonic module is fitted.
+8. **Balance:** battery charged, power switch on. Standard Mode is the
+   default at power-up, so with no OLED just don't turn the wheels. Press
+   **KEY1** once (selects the mode), hold the robot upright, press **KEY1**
+   again (or set it down upright) and let go. Picking it up stops the motors;
+   setting it down upright restarts them.
+9. **Move it (Bluetooth, no cable):** Run Task → **Drive robot (Bluetooth)**
+   (`python3 tools/drive.py`). The first time, macOS asks whether VS Code may
+   use Bluetooth: click Allow. It scans, connects to the robot's BLE module
+   and logs details to `tools/bluetooth.log`.
+   Hold a key to move, let go to stop: Up/Down arrows forward/back,
+   Left/Right arrows turn, `,` / `.` spin, space stop, x quit. (Terminals
+   don't report key releases, so the script treats "macOS auto-repeat
+   stopped" as released; a single tap moves for about 0.5 s.)
+   Over the cable instead: **Drive robot (USB cable)** (`drive.py --usb`;
+   our firmware change makes USART1 feed the same packet parser, see
+   `BSP/Usart1/bsp_usart.c`).
+   **Careful:** the robot keeps doing the last command if the link drops
+   (out of range, script killed). There is no timeout in the firmware yet.
 
 ## Daily loop
 
@@ -88,7 +102,17 @@ Same from a terminal: `cd firmware && make`, `make flash`, `make monitor`.
 
 ## Flashing troubleshooting
 
+- **The board needs a USB-A connection.** Its USB-C socket has no 5.1k
+  resistors on the CC pins, so a Mac's USB-C port never switches on with a
+  C-to-C cable (the board doesn't appear at all). Use a USB-C→USB-A
+  adapter or hub on the Mac plus a USB-A→USB-C cable. The Jetson's USB-A
+  ports are fine.
+- **The board needs WCH's driver on macOS.** The USB chip is a CH340K
+  (`1a86:7522`); macOS's built-in driver only covers `7523`/`55d4`. Install
+  CH34XSER_MAC.ZIP from wch-ic.com and allow its driver extension in
+  System Settings. The port then appears as `/dev/cu.wchusbserial…`.
 - `No board found`: wrong cable (charge-only) or port didn't enumerate.
+  Check `system_profiler SPUSBDataType` for "USB Serial" / `0x1a86`.
 - `Failed to init device` for every boot sequence: turn the power switch
   on, close any open serial monitor, try another USB port. Then compare the
   DTR/RTS wiring in Yahboom's schematic (Drive → Hardware-Info → SCH) with

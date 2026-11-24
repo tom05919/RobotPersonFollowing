@@ -28,12 +28,33 @@ PUTCHAR_PROTOTYPE
 ////  HAL_UART_Receive_IT(&huart1, (uint8_t *)&RxTemp, 1);
 //}
 
+/* USB-C serial (USART1) command input.
+ * Bytes received here go into the same "$...#" packet parser the Bluetooth
+ * app uses (deal_bluetooth), so the BalanceBot protocol works over the cable,
+ * e.g. "$1,0,0,0,0,0,0,0,0,0#" = forward, "$0,0,0,0,0,0,0,0,0,0#" = stop.
+ * Same IRQ priority as UART5 (Bluetooth) so the two can't interrupt each
+ * other while filling the shared packet buffer. */
+void USART1_Command_Init(void)
+{
+  HAL_NVIC_SetPriority(USART1_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(USART1_IRQn);
+  HAL_UART_Receive_IT(&huart1, (uint8_t *)&RxTemp, 1);
+}
+
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
+  if (huart == &huart1)
+  {
+    deal_bluetooth(RxTemp);
+    HAL_UART_Receive_IT(&huart1, (uint8_t *)&RxTemp, 1);  // re-arm for next byte
+  }
+}
 
-  UNUSED(huart);
-
-  HAL_UART_Receive_IT(&huart1, (uint8_t *)&RxTemp, 1);
-
-  HAL_UART_Transmit(&huart1, (uint8_t *)&RxTemp, 1, 0xFFFF);
+/* On a UART error (e.g. overrun) HAL aborts reception; restart it. */
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+  if (huart == &huart1)
+  {
+    HAL_UART_Receive_IT(&huart1, (uint8_t *)&RxTemp, 1);
+  }
 }

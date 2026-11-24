@@ -283,6 +283,11 @@ void TIM6_IRQHandler(void)
 }
 
 /* USER CODE BEGIN 1 */
+/* USART1 = USB-C serial port; drives HAL_UART_RxCpltCallback in bsp_usart.c */
+void USART1_IRQHandler(void)
+{
+  HAL_UART_IRQHandler(&huart1);
+}
 
 /* USER CODE END 1 */
 /************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/

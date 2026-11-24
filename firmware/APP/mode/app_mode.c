@@ -94,7 +94,7 @@ void Set_control_speed()
 	if(mode == Normal || mode == Weight_M) //正常和负重模式都需要初始化该值  Both normal and load modes need to initialize this value
 	{
 		Car_Target_Velocity=30;
-		Car_Turn_Amplitude_speed=36;
+		Car_Turn_Amplitude_speed=18; // was 36: halved so a tap turns ~45 deg instead of ~90
 	}
 	else if(mode == PS2_Control)
 	{

@@ -10,6 +10,7 @@
 #   make backup     read the whole flash into backup_<date>.bin
 #   make flash      build, then write build/balance_car.bin to the board
 #   make flash-factory   write Yahboom's prebuilt factory .hex
+#   make restore    write back the backup_*.bin taken from this robot
 #   make monitor    open the board's USB serial port (115200 baud)
 #   make compdb     regenerate compile_commands.json (VS Code IntelliSense)
 #   make clean
@@ -62,10 +63,15 @@ OBJS := $(addprefix $(BUILD)/,$(C_SRCS:.c=.o) $(ASM_SRCS:.s=.o))
 PORT ?= $(firstword $(wildcard /dev/cu.wchusbserial* /dev/cu.usbserial-*))
 FLASH_BAUD ?= 115200
 # How stm32flash wiggles DTR/RTS to drop the chip into its ROM bootloader and
-# back out. Format "<enter>:<exit>"; "-x" = de-assert line x. Yahboom's
-# FlyMCU setting is "DTR low = reset, RTS high = BOOT0". This default is a
-# starting point: if `make probe` fails, adjust it (see README).
-BOOT_SEQ ?= rts,dtr,-dtr:-rts,dtr,-dtr
+# back out. Format "<enter>:<exit>"; "x" = assert line x (pin LOW),
+# "-x" = de-assert (pin HIGH), "," = 100 ms pause, "&" = at the same time.
+# Board wiring (schematic Q4/Q5): RESET is held while RTS asserted AND DTR
+# de-asserted; RTS asserted also pulls BOOT0 high.
+#   enter: both idle -> rts (reset + BOOT0) -> dtr (release reset, BOOT0 stays
+#          high -> ROM bootloader) -> pause so the bootloader is ready
+#   exit:  rts (reset) -> -rts (release reset, BOOT0 low -> runs our firmware)
+# Verified on this board 2026-11-18 (reads Device ID 0x0414).
+BOOT_SEQ ?= -dtr&-rts,rts,dtr,:-dtr&rts,-rts
 STM32FLASH := stm32flash -b $(FLASH_BAUD) -i '$(BOOT_SEQ)'
 FACTORY_HEX := prebuilt/stm32_Balance_Car_L.hex
 
@@ -102,8 +108,8 @@ probe: check-port
 
 # Read-only: each attempt only asks the bootloader for the chip ID.
 # The 4 candidates = {RTS asserted or not for BOOT0} x {DTR pulse polarity}.
-BOOT_SEQ_CANDIDATES := rts,dtr,-dtr:-rts,dtr,-dtr  -rts,dtr,-dtr:rts,dtr,-dtr \
-                       rts,-dtr,dtr:-rts,-dtr,dtr  -rts,-dtr,dtr:rts,-dtr,dtr
+BOOT_SEQ_CANDIDATES := '-dtr&-rts,rts,dtr,:-dtr&rts,-rts'  '-dtr&-rts,-rts,dtr,:-dtr&-rts' \
+                       '-dtr&-rts,rts,-dtr,:-rts'           '-dtr&-rts,dtr,-dtr,:-dtr'
 find-boot-seq: check-port
 	@for s in $(BOOT_SEQ_CANDIDATES); do \
 	  echo "--- trying BOOT_SEQ=$$s"; \
@@ -120,6 +126,13 @@ flash: all check-port
 
 flash-factory: check-port
 	$(STM32FLASH) -w $(FACTORY_HEX) -v -g 0x0 $(PORT)
+
+# Put back the exact firmware the robot shipped with (from `make backup`).
+# It differs from both of Yahboom's downloadable .hex files.
+RESTORE ?= $(lastword $(sort $(wildcard backup_*.bin)))
+restore: check-port
+	@test -n "$(RESTORE)" || { echo "No backup_*.bin found; run make backup first"; exit 1; }
+	$(STM32FLASH) -w $(RESTORE) -v -g 0x0 $(PORT)
 
 # --lower-dtr/--lower-rts: keep the reset/BOOT0 lines idle so opening the
 # port doesn't reset the board. Quit picocom with Ctrl-A then Ctrl-X.
@@ -140,4 +153,4 @@ clean:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: all check-port find-boot-seq probe backup flash flash-factory monitor compdb clean
+.PHONY: all check-port find-boot-seq probe backup flash flash-factory restore monitor compdb clean

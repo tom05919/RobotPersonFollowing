@@ -54,6 +54,20 @@
       "problemMatcher": []
     },
     {
+      "label": "Drive robot (Bluetooth)",
+      "type": "shell",
+      "command": "python3 ${workspaceFolder}/tools/drive.py",
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "focus": true }
+    },
+    {
+      "label": "Drive robot (USB cable)",
+      "type": "shell",
+      "command": "python3 ${workspaceFolder}/tools/drive.py --usb",
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "focus": true }
+    },
+    {
       "label": "Serial monitor",
       "type": "shell",
       "command": "make monitor",
