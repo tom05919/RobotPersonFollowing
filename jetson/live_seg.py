@@ -2,7 +2,8 @@
 
 Runs on the Jetson:
     ~/carlab/.venv/bin/python ~/carlab/jetson/live_seg.py
-then open http://<jetson tailscale ip>:8000 on the laptop.
+then open http://<jetson tailscale ip>:8000 on the laptop. With --window it
+shows the video in a window on the Jetson's own monitor instead (q quits).
 
 The camera thread keeps only the newest frame, so the picture stays live
 when the model is slower than the camera (old frames are dropped, not queued).
@@ -120,6 +121,8 @@ def main():
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--all", action="store_true", help="show every class, not just people")
+    parser.add_argument("--window", action="store_true",
+                        help="show on the Jetson's monitor instead of serving to a browser")
     parser.add_argument("--host", default=None, help="address to serve on (default: Tailscale IP)")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
@@ -127,11 +130,16 @@ def main():
     model = YOLO(args.model)
     camera = Camera(args.camera, args.width, args.height)
     stream = Stream()
-    host = args.host or tailscale_ip()
-    server = ThreadingHTTPServer((host, args.port), make_handler(stream))
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    print(f"Open http://{host}:{args.port} (Ctrl-C to stop)", flush=True)
+    if args.window:
+        cv2.namedWindow("Robot camera", cv2.WINDOW_NORMAL)
+        cv2.resizeWindow("Robot camera", args.width, args.height)
+        print("Showing on the monitor (q in the window or Ctrl-C to stop)", flush=True)
+    else:
+        host = args.host or tailscale_ip()
+        server = ThreadingHTTPServer((host, args.port), make_handler(stream))
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        print(f"Open http://{host}:{args.port} (Ctrl-C to stop)", flush=True)
 
     classes = None if args.all else [PERSON]
     last_count, fps = 0, 0.0
@@ -150,9 +158,14 @@ def main():
         people = len(result.boxes)
         cv2.putText(image, f"{fps:4.1f} fps  {people} detected", (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
-        ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        if ok:
-            stream.publish(jpeg.tobytes())
+        if args.window:
+            cv2.imshow("Robot camera", image)
+            if cv2.waitKey(1) & 0xFF in (ord("q"), 27):   # q or Esc
+                break
+        else:
+            ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if ok:
+                stream.publish(jpeg.tobytes())
         if time.monotonic() - last_print > 5:
             print(f"{fps:.1f} fps, {people} detected, inference "
                   f"{result.speed['inference']:.0f} ms", flush=True)
