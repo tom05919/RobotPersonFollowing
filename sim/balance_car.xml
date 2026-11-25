@@ -38,10 +38,12 @@
     <default class="collision">
       <geom group="3" rgba="1 0 0 .3"/>
     </default>
-    <!-- Wheel joint. armature = gearbox-reflected motor rotor inertia
-         (ESTIMATE: ~3 g*cm^2 rotor x 30^2 gear ratio). -->
+    <!-- Wheel joint, MEASURED with the motor test (sim/fit_motor.py,
+         logs/motor_test_1.csv, free wheels at 12.5 V): armature = gearbox-reflected
+         rotor inertia (wheels spin up in 95 ms), damping and frictionloss = gearbox
+         friction (0.0173 N*m is 3.5% of stall torque). -->
     <default class="wheel">
-      <joint type="hinge" axis="0 1 0" armature="3e-4"/>
+      <joint type="hinge" axis="0 1 0" armature="1.27e-3" damping="2.09e-3" frictionloss=".0173"/>
     </default>
   </default>
 
@@ -51,9 +53,13 @@
 
     <body name="chassis" pos="0 0 .0335">
       <freejoint/>
-      <!-- ESTIMATE. Yahboom's LQR script uses 1.0 kg total and a centre of mass
-           38 mm above the axle. Inertia = uniform 80 x 160 x 100 mm box. -->
-      <inertial pos=".002 0 .04" mass=".9" diaginertia=".00267 .00123 .0024"/>
+      <!-- Mass MEASURED: the whole robot weighs 953 g without the Jetson, so
+           953 - 2 x 58.6 g wheels = 836 g here (motors and battery included).
+           Centre of mass height FITTED to two push tests (sim/fit_body.py,
+           logs/push_1 and push_2: 45 and 42 mm above the axle). Its fore-aft
+           position and the inertia are ESTIMATES (inertia: uniform 80 x 160 x
+           100 mm box; the two fits disagreed on it). -->
+      <inertial pos=".002 0 .044" mass=".836" diaginertia=".00248 .00114 .00223"/>
       <geom class="visual" mesh="body" rgba=".25 .3 .4 1"/>
       <!-- Box roughly matching the chassis, so the robot can fall over and lie on it. -->
       <geom class="collision" type="box" pos=".008 0 .063" size=".051 .06 .075"/>
@@ -77,19 +83,24 @@
     </body>
   </worldbody>
 
-  <!-- DC gear motors (Yahboom MD520, 1:30, 12 V): 4.8 kg*cm = 0.471 N*m stall torque,
-       333 rpm = 34.9 rad/s no-load. ctrl is the duty cycle the motor actually sees,
-       -1..1. Torque = 0.471*ctrl - (0.471/34.9)*wheel_speed, i.e. back-EMF. -->
+  <!-- DC gear motors (Yahboom MD520, 1:30). ctrl is the duty cycle the motor actually
+       sees, -1..1. Torque = 0.49*ctrl - 0.0117*wheel_speed (back-EMF).
+       Stall torque from the datasheet, 4.8 kg*cm = 0.471 N*m at 12 V, scaled to the
+       12.5 V measured in the motor test; back-EMF MEASURED there. Measured top speed
+       on free wheels: 325 rpm. -->
   <actuator>
     <general name="left_motor" joint="left_wheel" ctrlrange="-1 1"
-             gainprm=".471" biastype="affine" biasprm="0 0 -.0135"/>
+             gainprm=".49" biastype="affine" biasprm="0 0 -.0117"/>
     <general name="right_motor" joint="right_wheel" ctrlrange="-1 1"
-             gainprm=".471" biastype="affine" biasprm="0 0 -.0135"/>
+             gainprm=".49" biastype="affine" biasprm="0 0 -.0117"/>
   </actuator>
 
   <sensor>
     <gyro name="gyro" site="imu"/>
-    <!-- Stand-in for the firmware's Kalman-filtered tilt angle: the true orientation. -->
+    <!-- The MPU6050's accelerometer; balance_sim.py runs the firmware's Kalman filter
+         on it and the gyro. The IMU site's height (5 cm above the axle) is an ESTIMATE. -->
+    <accelerometer name="accel" site="imu"/>
+    <!-- The true orientation, for the viewer and checks (the firmware never sees it). -->
     <framequat name="orientation" objtype="body" objname="chassis"/>
     <!-- Stand-in for the encoders: wheel angle, turned into counts in balance_sim.py. -->
     <jointpos name="left_wheel_angle" joint="left_wheel"/>

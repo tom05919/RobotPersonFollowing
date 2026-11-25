@@ -38,6 +38,7 @@ STATE_NAMES = {code: name for name, code in STATE_CODES.items()}
 CONTROL_STEPS = 5                  # 5 ms loop = 5 physics steps (DEFAULT_MPU_HZ 200, mpu6050.c)
 COUNTS_PER_REV = 4 * 11 * 30       # EncoderMultiples * Encoder_precision * Reduction_Ratio (app_motor.h)
 GYRO_LSB_PER_DPS = 16.4            # MPU6050 raw gyro units at +/-2000 deg/s
+GYRO_LSB_PER_RAD_S = 939.8         # the same per rad/s, as Get_Angle() divides (app_control.c)
 PWM_PERIOD = 2880                  # TIM8 period (Core/Src/tim.c)
 MOTOR_IGNORE_PULSE = 1300          # dead-zone compensation, PWM_Ignore() (app_motor.c)
 PWM_MAX = 2600                     # PWM_Limit() in app_control.c
@@ -51,10 +52,21 @@ TURN_KP, TURN_KD = 1700, 20
 CAR_TARGET_VELOCITY = 30
 CAR_TURN_AMPLITUDE_SPEED = 18
 
-# ---- Hardware the firmware can't see (ESTIMATE) ------------------------------
-# The motor driver barely moves the motor below this PWM; the firmware's
-# MOTOR_IGNORE_PULSE is there to jump over it, so assume they're equal.
-DRIVER_DEAD_ZONE = 1300
+# ---- Hardware the firmware can't see ------------------------------------------
+# The motor driver gives the motor nothing below this PWM. MEASURED: 1340 on
+# free wheels (sim/fit_motor.py), 1352 balancing (sim/fit_body.py, both push
+# tests). The firmware's MOTOR_IGNORE_PULSE (1300) jumps over most of it.
+# (The sim brakes at PWM 0; the real driver coasts.)
+DRIVER_DEAD_ZONE = 1350
+# The robot sets the new PWM about 1.7 ms after reading its sensors (latency_us
+# in the telemetry), so the old PWM still drives the first 2 ms of each tick.
+CONTROL_LATENCY_STEPS = 2
+# Sensor errors. Raw gyro reading while still: MEASURED 71 (robot lying
+# still); the Kalman filter learns it, but Balance_PD() uses the raw gyro.
+# Real tilt minus the accelerometer's tilt (how crooked the IMU sits): FITTED
+# by sim/fit_body.py, -4.9 and -3.7 deg from the two push tests.
+GYRO_BALANCE_OFFSET = 71
+TILT_OFFSET_DEG = -4.3
 
 
 class Firmware:
@@ -125,9 +137,38 @@ def parse_packet(packet):
     return {"1": "spin left", "2": "spin right"}.get(text[3], state)
 
 
+class Kalman:
+    """Python copy of KF_X() in firmware/APP/KF/KF.c, the tilt the firmware balances
+    on (GET_Angle_Way 2). State: tilt and the gyro's offset, rad and rad/s. Mostly
+    integrates the gyro; pulls towards the accelerometer's tilt over ~1.5 s once
+    settled (about 10 s after the first KEY1 press, when the 5 ms loop starts)."""
+    TS, Q, R = 0.005, 1e-10, 1e-4
+    A = np.array([[1, -TS], [0, 1]])
+
+    def __init__(self, tilt=0.0, gyro_offset=0.0, age=0):
+        """age: loop ticks the filter has run (its gain shrinks as it settles)."""
+        self.x = np.array([tilt, gyro_offset])
+        self.p = np.eye(2)                              # where the firmware starts
+        for _ in range(min(age, 4000)):                 # settled after ~2000
+            self.p = self.covariance(self.p)[0]
+
+    def covariance(self, p):
+        p_minus = self.A @ p @ self.A.T + self.Q * np.eye(2)
+        gain = p_minus[:, 0] / (p_minus[0, 0] + self.R)
+        return (np.eye(2) - np.outer(gain, [1, 0])) @ p_minus, gain
+
+    def update(self, accel_y, accel_z, rate):
+        """KF_X(acce_Y, acce_Z, gyro): rate = -gyro_x = Gyro_Balance / 939.8, rad/s."""
+        x_minus = self.A @ self.x + [self.TS * rate, 0]
+        self.p, gain = self.covariance(self.p)
+        self.x = x_minus + gain * (math.atan2(-accel_y, accel_z) - x_minus[0])
+        return self.x[0]
+
+
 class Robot:
     """The MuJoCo model plus the hardware between it and the firmware:
-    IMU and encoders in firmware units, and the motor driver."""
+    IMU (through the firmware's Kalman filter) and encoders in firmware
+    units, and the motor driver."""
 
     def __init__(self):
         self.model = mujoco.MjModel.from_xml_path(str(MODEL))
@@ -135,14 +176,25 @@ class Robot:
         self.firmware = Firmware()
         self.reset()
 
-    def reset(self, tilt_deg=0.0):
+    def reset(self, tilt_deg=0.0, filter_age=4000):
+        """Stand still at tilt_deg (true tilt). filter_age: ticks since the first
+        KEY1 press, which sets how settled the Kalman filter is."""
         mujoco.mj_resetData(self.model, self.data)
         half = math.radians(tilt_deg) / 2           # lean forward about the axle
         self.data.qpos[3:7] = [math.cos(half), 0, math.sin(half), 0]
         mujoco.mj_forward(self.model, self.data)
         self.firmware = Firmware()
+        self.kalman = Kalman(math.radians(tilt_deg - TILT_OFFSET_DEG),
+                             GYRO_BALANCE_OFFSET / GYRO_LSB_PER_RAD_S, filter_age)
         self.counts = self.encoder_counts()
         self.ticks = 0
+
+    def imu_accel(self):
+        """Accelerometer in the firmware's axes (Accel_Y, Accel_Z), m/s^2, with the
+        IMU sitting TILT_OFFSET_DEG crooked: atan2(-y, z) is the tilt it reports."""
+        f = self.data.sensor("accel").data                  # robot frame: x forward, z up
+        c, s = math.cos(math.radians(TILT_OFFSET_DEG)), math.sin(math.radians(TILT_OFFSET_DEG))
+        return f[0] * c + f[2] * s, f[2] * c - f[0] * s
 
     def orientation(self):
         rot = np.zeros(9)
@@ -159,23 +211,28 @@ class Robot:
         return math.degrees(math.atan2(rot[1, 0], rot[0, 0]))
 
     def encoder_counts(self):
-        return [math.floor(self.data.sensor(name).data[0] / (2 * math.pi) * COUNTS_PER_REV)
-                for name in ("left_wheel_angle", "right_wheel_angle")]
+        # From the joint positions, not the sensors: after mj_step those are 1 ms old.
+        return [math.floor(self.data.joint(name).qpos[0] / (2 * math.pi) * COUNTS_PER_REV)
+                for name in ("left_wheel", "right_wheel")]
 
     def tick(self):
         """Read sensors, run the firmware once, then simulate 5 ms.
         Returns the telemetry row the real robot would send (see COLUMNS)."""
-        gyro = self.data.sensor("gyro").data                         # rad/s, robot frame
-        gyro_balance = math.degrees(gyro[1]) * GYRO_LSB_PER_DPS      # pitch rate, forward +
+        gyro = self.data.qvel[3:6]   # rad/s, robot frame: what the gyro reads now (the sensor lags 1 ms)
+        gyro_balance = (math.degrees(gyro[1]) * GYRO_LSB_PER_DPS    # pitch rate, forward +
+                        + GYRO_BALANCE_OFFSET)
         gyro_turn = math.degrees(gyro[2]) * GYRO_LSB_PER_DPS         # yaw rate, left turn +
         counts = self.encoder_counts()
         encoder = [now - before for now, before in zip(counts, self.counts)]
         self.counts = counts
-        angle = self.pitch_deg()
+        angle = math.degrees(self.kalman.update(                      # Angle_Balance
+            *self.imu_accel(), gyro_balance / GYRO_LSB_PER_RAD_S))
         firmware = self.firmware
         pwm = firmware.update(angle, gyro_balance, gyro_turn, *encoder)
-        self.data.ctrl[:] = [motor_driver(p) for p in pwm]
-        for _ in range(CONTROL_STEPS):
+        new_ctrl = [motor_driver(p) for p in pwm]
+        for step in range(CONTROL_STEPS):
+            if step == CONTROL_LATENCY_STEPS:
+                self.data.ctrl[:] = new_ctrl
             mujoco.mj_step(self.model, self.data)
         self.ticks += 1
         return dict(zip(COLUMNS, [
@@ -197,13 +254,12 @@ def motor_driver(pwm):
 # ---- Scripted check (no window) ----------------------------------------------
 
 def write_log(rows, path):
-    """Save telemetry rows as CSV, every 2nd tick like the firmware (TELEMETRY_EVERY 2)."""
+    """Save telemetry rows as CSV, every tick like the firmware (TELEMETRY_EVERY 1)."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as out:
         out.write(",".join(COLUMNS) + "\n")
         for row in rows:
-            if row["tick"] % 2 == 0:
-                out.write(",".join(str(row[c]) for c in COLUMNS) + "\n")
+            out.write(",".join(str(row[c]) for c in COLUMNS) + "\n")
 
 
 def check(log_path=None):

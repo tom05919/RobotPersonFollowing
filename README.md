@@ -17,6 +17,7 @@ firmware/                 the code you edit and flash
   Makefile                build / flash / monitor commands
 tools/drive.py            drive the robot from the keyboard (Bluetooth or USB)
 tools/log_robot.py        record the robot's telemetry over USB into logs/
+tools/motor_test.py       record the motor test (see "Measuring the motors")
 sim/                      MuJoCo simulation of the robot (see "Simulation")
 cad/                      3D-printed Jetson case + camera mast (see "Enclosure (CAD)")
 logs/                     telemetry recordings (not in git)
@@ -78,7 +79,7 @@ Optional: to use the compiler from your own terminal, add this to `~/.zshrc`:
 
 Edit → **Cmd+Shift+B** (build) → Run Task **Flash firmware to robot** →
 Run Task **Serial monitor** (quit: Ctrl-A, Ctrl-X). The monitor also shows the
-telemetry lines (`T,...`, 100 per second); set `TELEMETRY_EVERY` to 0 to quiet it.
+telemetry lines (`T,...`, 200 per second); set `TELEMETRY_EVERY` to 0 to quiet it.
 Same from a terminal: `cd firmware && make`, `make flash`, `make monitor`.
 
 ## Simulation (MuJoCo)
@@ -98,22 +99,34 @@ after changing gains.
   (`STM32-V2-V1.SLDASM.urdf`, from the ROS version of this chassis).
 - `sim/balance_sim.py`: `Firmware` is a line-by-line Python copy of the 5 ms
   loop in `APP/app_control.c` (Normal mode gains, dead-zone compensation,
-  40° motor cut-off). `Robot` converts the simulation into the firmware's
-  units: degrees, raw gyro counts (16.4 per °/s), encoder counts (1320 per
-  wheel turn).
+  40° motor cut-off). `Kalman` is a copy of `KF_X()` in `APP/KF/KF.c`: the
+  sim's firmware balances on the filtered tilt from a simulated gyro and
+  accelerometer, like the robot. Checked against Yahboom's C compiled on the
+  Mac: same output to 0.0001°. `Robot` converts the simulation into the
+  firmware's units: raw gyro counts (16.4 per °/s), encoder counts (1320 per
+  wheel turn), and applies the new PWM 2 ms into each tick, as the robot does.
 
-How close it is: driving speed comes out at 0.48 m/s, which is what the
-firmware's target works out to. A 0.5 s turn tap gives about 54°; the real
-robot does about 45°. Not modelled: the Kalman filter and sensor noise (the
-sim uses the true angle), battery voltage, pick-up detection. Guessed, so
-weigh/measure your robot and change them in `balance_car.xml`: body mass
-(0.9 kg) and centre of mass (40 mm above the axle), motor rotor inertia
-(`armature`). Also guessed: the motor driver's dead zone (`DRIVER_DEAD_ZONE`
-in `balance_sim.py`).
+Where the numbers come from (details in the comments of `balance_car.xml` and
+`balance_sim.py`):
+
+| | |
+|---|---|
+| **Measured** | mass (953 g without the Jetson); motors on free wheels (motor test: speed per PWM, back-EMF, gearbox friction, rotor inertia); dead zone (1340 free, 1352 balancing); loop delay (1.7 ms); gyro offset (71 raw) |
+| **Fitted to the push tests** | centre of mass 44 mm above the axle (45 and 42 mm from the two tests); IMU tilt offset -4.3° (-4.9 and -3.7) |
+| **Still estimates** | body pitch inertia (the two fits disagreed: 0.0013 and 0.0045 kg·m², kept the 0.0011 box estimate); motor stall torque (datasheet; the fits wanted 0.3-0.5x of it); IMU height; centre of mass front/back |
+| **Not modelled** | gearbox backlash, sensor noise, battery sag, pick-up detection |
+
+How close it is: started from the robot's state with the robot's own motor
+commands, the sim's next 0.3 s is 2.5-6 times closer to the robot than with
+the old guessed model, on both push logs. Standing still, it wobbles at 1.5 Hz
+with 1.2° swings; the robot wobbles at 1.1-2.1 Hz with 0.65-1.4° swings,
+depending on the moment. It stands with its filtered tilt at 1.7° on average,
+the robot at 0.2°. Driving speed is 0.46 m/s (the firmware's target); a
+0.5 s turn tap turns about 30° (the robot about 45°, by eye).
 
 ### Logging the robot and comparing it with the sim
 
-The firmware sends one CSV line every 10 ms on the USB-C port: tilt, gyro,
+The firmware sends one CSV line every 5 ms on the USB-C port (230400 baud): tilt, gyro,
 encoders, each PID term, motor PWM, battery voltage and loop latency.
 `Telemetry_Send()` in `APP/app_control.c` sends it; `TELEMETRY_EVERY` sets
 the rate (0 = off). The columns are listed in `tools/log_robot.py`.
@@ -137,6 +150,52 @@ Change the guessed numbers in the model until the two match, not the gains.
 The cable pulls on the robot a little, so keep it slack. If the turn rates
 come out with opposite signs, the real gyro's z axis is the other way round
 from the sim's; flip `gyro_turn` in `Robot.tick()`.
+
+### Measuring the motors
+
+A separate firmware build drives both wheels through fixed PWM steps instead
+of balancing (`Motor_Test()` in `APP/app_control.c`), so the sim's motor
+numbers can be fitted to the real motors.
+
+1. Run Task → **Flash motor test firmware** (`make flash-motor-test`).
+2. Put the robot upside down or lift it so the wheels spin freely, and switch
+   the power on. Run Task → **Record motor test (USB cable)**
+   (`python3 tools/motor_test.py`), then press KEY1 twice. The wheels start
+   2 s later and run for about a minute, forward then backward. The power
+   switch is the emergency stop. The recorder stops by itself when the test ends.
+3. Open the CSV in `logs/` and Run Task → **Fit motor model to open log**
+   (`python3 sim/fit_motor.py logs/<file>.csv`). It prints the speed at each
+   PWM and the fitted dead zone, back-EMF, friction and rotor inertia, and
+   saves a plot. It needs scipy, which the python.org Python has.
+4. Flash the normal firmware back (**Flash firmware to robot**).
+
+The free wheels only show the motor's numbers relative to its stall torque,
+so that one comes from the datasheet. A free wheel also draws little current,
+so check the result against a balancing log.
+
+### Fitting the body (push test)
+
+The centre of mass height, the body's pitch inertia, the real motor strength,
+the dead zone under load and the IMU's tilt offset come from watching the
+robot recover from pushes.
+
+1. Power on, KEY1 twice, let it balance on the floor with the USB cable slack.
+   Run Task → **Record robot log (USB cable)**.
+2. Let it stand 10 s, then for a minute or two: tilt it 5-15° and let go, or
+   tap it at the top, forwards and backwards, a few seconds apart. Take your
+   hand off quickly; the fit drops the moments a hand is on it. Ctrl-C.
+3. Open the CSV and Run Task → **Fit body to open log**
+   (`python3 sim/fit_body.py logs/<file>.csv`, 10-25 minutes). Every 0.2 s it
+   starts the sim in the robot's state, plays the robot's own logged PWM for
+   0.3 s and compares. It prints the fitted numbers, what to put into
+   `balance_car.xml` and `balance_sim.py`, and saves a plot.
+
+Tested on a sim-made log with known answers and 12 random pushes: dead zone
+1441 vs 1440, the rest within 8-15% (centre of mass 49 vs 55 mm, inertia +15%,
+motors 0.78 vs 0.85, tilt offset 1.25 vs 1.5°). On the real robot, the two
+push tests agreed on the dead zone, centre of mass and tilt offset but not on
+inertia and motor strength, so only the first three went into the sim. Just
+push it: tilting it by hand makes it drive while held, which the fit can't use.
 
 The meshes come from github.com/Chenghao-Zheng/carerobot_slam_ros2, a copy of
 Yahboom's ROS files with no license, so don't republish them. The body mesh
@@ -181,7 +240,7 @@ carrier-board drawings (SP-11324-001, +-1 mm). Check `JETSON_HOLES` and
 | `BSP/Bluetooth/app_bluetooth.c` | `deal_bluetooth` collects `$...#` packets, `Protocol` parses them into movement commands / PID updates |
 | `BSP/myenum.h` | Movement states (`enRUN`, `enBACK`, …) and mode list |
 | `APP/mode/app_mode.c` | Mode selection menu and per-mode gains |
-| `BSP/Usart1/bsp_usart.c` | USART1 = the USB-C port (115200): drive commands in, telemetry out. This is where Jetson commands will come in |
+| `BSP/Usart1/bsp_usart.c` | USART1 = the USB-C port (230400 baud; flashing still uses 115200): drive commands in, telemetry out. This is where Jetson commands will come in |
 
 ## Notes
 
@@ -196,7 +255,7 @@ carrier-board drawings (SP-11324-001, +-1 mm). Check `JETSON_HOLES` and
 - Opening the USB serial port may reset the board, because DTR/RTS are wired
   to RESET/BOOT0 for flashing. `make monitor` keeps both lines idle; in
   Python set them before opening:
-  `s = serial.Serial(); s.port = PORT; s.baudrate = 115200; s.dtr = False; s.rts = False; s.open()`
+  `s = serial.Serial(); s.port = PORT; s.baudrate = 230400; s.dtr = False; s.rts = False; s.open()`
 
 ## Flashing troubleshooting
 

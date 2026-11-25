@@ -52,7 +52,8 @@ def pick_window(log, t_from, t_to):
 def replay(log, i0, i1):
     """Run the sim through the robot's command sequence; returns sim rows at the logged ticks."""
     robot = bs.Robot()
-    robot.reset(tilt_deg=log["angle_x100"][i0] / 100)
+    robot.reset(tilt_deg=log["angle_x100"][i0] / 100 + bs.TILT_OFFSET_DEG,
+                filter_age=int(log["tick"][i0]))       # ticks since KEY1 = the filter's age
     ticks = log["tick"][i0:i1 + 1] - log["tick"][i0]
     states = log["state"][i0:i1 + 1]
     rows, j = [], 0

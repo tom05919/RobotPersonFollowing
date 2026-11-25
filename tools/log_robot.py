@@ -4,7 +4,7 @@
     python3 tools/log_robot.py            record until Ctrl-C into logs/robot_<time>.csv
     python3 tools/log_robot.py run1       ... into logs/run1.csv
 
-The firmware sends one line every 10 ms from its 5 ms control loop (see
+The firmware sends one line every tick of its 5 ms control loop (see
 Telemetry_Send() in firmware/APP/app_control.c). Drive the robot over
 Bluetooth (tools/drive.py) while this runs; the USB port can't be shared.
 Compare a log with the simulation: python3 sim/compare.py logs/<file>.csv
@@ -40,7 +40,7 @@ def open_port():
     if not ports:
         sys.exit("No robot found: plug in the USB cable (through the USB-A adapter).")
     port = serial.Serial()
-    port.port, port.baudrate, port.timeout = ports[0], 115200, 0.2
+    port.port, port.baudrate, port.timeout = ports[0], 230400, 0.2
     port.dtr = False   # DTR/RTS are wired to RESET/BOOT0; keep both idle
     port.rts = False
     port.open()
@@ -58,7 +58,7 @@ def main():
     print("Ctrl-C to stop.\n")
 
     rows = skipped = bad = 0
-    last_tick = None
+    last_tick, step = None, 1_000_000
     started = last_status = time.monotonic()
     hinted = False
     buf = b""
@@ -80,8 +80,11 @@ def main():
                         bad += 1                        # corrupted line
                         continue
                     tick = int(fields[1])
-                    if last_tick is not None and tick > last_tick:
-                        skipped += (tick - last_tick) // 2 - 1   # firmware sends every 2nd tick
+                    if last_tick is None:
+                        first_tick = tick
+                    elif tick > last_tick:
+                        step = min(step, tick - last_tick)      # TELEMETRY_EVERY
+                        skipped += (tick - last_tick) // step - 1
                     last_tick = tick
                     out.write(",".join(fields[1:]) + "\n")
                     rows += 1
@@ -99,8 +102,11 @@ def main():
                           f"loop {values['latency_us']} us", end="", flush=True)
         except KeyboardInterrupt:
             pass
+        except OSError as e:                # SerialException: the USB cable came out
+            print(f"\n\nUSB connection lost ({e}); keeping what arrived.")
     port.close()
-    print(f"\n\nSaved {rows} lines ({rows / 100:.1f} s) to {out_path}")
+    seconds = (last_tick - first_tick) * 0.005 if rows else 0
+    print(f"\n\nSaved {rows} lines ({seconds:.1f} s) to {out_path}")
     if skipped:
         print(f"{skipped} lines missing ({bad} arrived corrupted, the rest the firmware "
               "skipped because the link was busy).")

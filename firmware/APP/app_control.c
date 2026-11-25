@@ -34,7 +34,7 @@ u16 get_time_int(void)
  * with tools/log_robot.py, which also names the columns. 0 turns it off.
  * Lines are sent by interrupt so the control loop never waits; if the
  * previous line is still going out, this one is skipped (gaps in tick). */
-#define TELEMETRY_EVERY 2	// 2 ticks = 10 ms = 100 lines/s, about half the 115200 baud link
+#define TELEMETRY_EVERY 1	// every 5 ms tick = 200 lines/s, about half the 230400 baud link
 
 /* CPU cycle counter (72 per microsecond), started on first use. */
 static u32 Cycle_Count(void)
@@ -60,6 +60,59 @@ static void Telemetry_Send(u32 tick, u8 motors_off, int encoder_left, int encode
 	if(len > 0 && len < (int)sizeof(line))
 		USART1_Send_Nonblocking(line, len);
 }
+
+#ifdef MOTOR_TEST
+/* ---- Motor test (only in `make flash-motor-test`, not the normal build) --
+ * Measures the motors for the simulation. Lift the robot so both wheels spin
+ * freely, switch the power on, press KEY1 twice. 2 s later both wheels run
+ * these steps with raw PWM (out of 2880, no dead-zone add), forward, then the
+ * same backward: about 57 s. Every 5 ms tick sends
+ * "M,tick,phase,pwm,encoder_left,encoder_right,battery_mv", phase 0 = waiting
+ * for KEY1 (or battery under 9.6 V), 1 = running, 2 = done. The encoder counts
+ * in a line come from the PWM in the line before. Record with
+ * tools/motor_test.py. Emergency stop: the power switch. */
+static const struct { int16_t pwm; uint16_t ticks; } Motor_Steps[] = {
+	{0, 400},                                            // 2 s to get hands clear
+	{300, 120}, {600, 120}, {900, 120}, {1100, 120}, {1200, 120}, {1300, 120},
+	{1400, 120}, {1500, 120}, {1600, 120}, {1800, 120}, {2000, 120}, {2200, 120},
+	{2400, 120}, {2600, 120}, {2880, 120},               // up: speed vs PWM
+	{2600, 120}, {2400, 120}, {2200, 120}, {2000, 120}, {1800, 120}, {1600, 120},
+	{1500, 120}, {1400, 120}, {1300, 120}, {1200, 120}, {1100, 120}, {900, 120},
+	{600, 120}, {300, 120},                              // down: where it stalls
+	{0, 300},                                            // coast down: friction
+	{2600, 200}, {0, 300}, {1800, 200}, {0, 300}, {1300, 200}, {0, 300},  // spin-ups: inertia
+};
+
+static void Motor_Test(int encoder_left, int encoder_right)
+{
+	static u32 tick = 0, t = 0;   // t = ticks since the test started
+	u32 i, k, pass = 0;
+	u8 phase = 0;
+	int pwm = 0, len;
+	char line[64];
+
+	for(i = 0; i < sizeof(Motor_Steps)/sizeof(Motor_Steps[0]); i++)
+		pass += Motor_Steps[i].ticks;
+	if(Stop_Flag == 0 && battery >= 9.6f)
+	{
+		phase = t < 2*pass ? 1 : 2;
+		if(phase == 1)
+		{
+			for(i = 0, k = t % pass; k >= Motor_Steps[i].ticks; i++)
+				k -= Motor_Steps[i].ticks;
+			pwm = t < pass ? Motor_Steps[i].pwm : -Motor_Steps[i].pwm;
+			t++;
+		}
+	}
+	Set_Pwm(pwm, pwm);
+
+	tick++;
+	len = snprintf(line, sizeof(line), "M,%lu,%d,%d,%d,%d,%d\r\n", (unsigned long)tick,
+	               phase, pwm, encoder_left, encoder_right, (int)(battery*1000));
+	if(len > 0 && len < (int)sizeof(line))
+		USART1_Send_Nonblocking(line, len);   // ~33 chars = 2.9 ms of the 5 ms tick
+}
+#endif
 
 //中断回调函数 Interrupt callback function
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
@@ -130,6 +183,11 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 		Encoder_Left=Read_Encoder(MOTOR_ID_ML);            					//读取左轮编码器的值，前进为正，后退为负   //Read the value of the left wheel encoder, forward is positive, backward is negative
 		Encoder_Right=-Read_Encoder(MOTOR_ID_MR);           					//读取右轮编码器的值，前进为正，后退为负   //Read the value of the right wheel encoder, forward is positive, backward is negative
 		Get_Velocity_Form_Encoder(Encoder_Left,Encoder_Right); //获取速度 Obtain speed
+
+#ifdef MOTOR_TEST
+		Motor_Test(Encoder_Left, Encoder_Right);	// the test build drives the wheels instead of balancing
+		return;
+#endif
 
 
 		Balance_Pwm=Balance_PD(Angle_Balance,Gyro_Balance);    //平衡PID控制 Gyro_Balance平衡角速度极性：前倾为正，后倾为负   //Balance PID control gyro balance angular velocity polarity: forward tilt is positive, backward tilt is negative

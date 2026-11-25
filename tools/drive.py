@@ -232,7 +232,7 @@ async def run_usb():
     if not ports:
         sys.exit("No robot found: plug in the USB cable (through the USB-A adapter).")
     port = serial.Serial()
-    port.port, port.baudrate, port.timeout = ports[0], 115200, 0
+    port.port, port.baudrate, port.timeout = ports[0], 230400, 0
     # DTR/RTS are wired to RESET/BOOT0; keep both idle or the robot reboots.
     port.dtr = False
     port.rts = False

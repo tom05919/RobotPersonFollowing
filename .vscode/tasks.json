@@ -81,6 +81,31 @@
       "problemMatcher": []
     },
     {
+      "label": "Flash motor test firmware",
+      "type": "shell",
+      "command": "make flash-motor-test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Record motor test (USB cable)",
+      "type": "shell",
+      "command": "python3 ${workspaceFolder}/tools/motor_test.py",
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "focus": true }
+    },
+    {
+      "label": "Fit motor model to open log",
+      "type": "shell",
+      "command": "python3 ${workspaceFolder}/sim/fit_motor.py ${file}",
+      "problemMatcher": []
+    },
+    {
+      "label": "Fit body to open log",
+      "type": "shell",
+      "command": "python3 ${workspaceFolder}/sim/fit_body.py ${file}",
+      "problemMatcher": []
+    },
+    {
       "label": "Simulate robot (MuJoCo)",
       "type": "shell",
       "command": "mjpython ${workspaceFolder}/sim/balance_sim.py",

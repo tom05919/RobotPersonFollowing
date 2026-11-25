@@ -9,9 +9,11 @@
 #   make probe      talk to the board's bootloader, read chip info (changes nothing)
 #   make backup     read the whole flash into backup_<date>.bin
 #   make flash      build, then write build/balance_car.bin to the board
+#   make flash-motor-test   build + write the motor test (Motor_Test() in
+#                   APP/app_control.c) instead of balancing; `make flash` undoes it
 #   make flash-factory   write Yahboom's prebuilt factory .hex
 #   make restore    write back the backup_*.bin taken from this robot
-#   make monitor    open the board's USB serial port (115200 baud)
+#   make monitor    open the board's USB serial port (230400 baud)
 #   make compdb     regenerate compile_commands.json (VS Code IntelliSense)
 #   make clean
 
@@ -124,6 +126,11 @@ backup: check-port
 flash: all check-port
 	$(STM32FLASH) -w $(BUILD)/$(TARGET).bin -v -g 0x0 $(PORT)
 
+# Separate build folder, so the normal build's objects stay as they are.
+flash-motor-test: check-port
+	$(MAKE) BUILD=$(BUILD)/motor_test DEFS="$(DEFS) -DMOTOR_TEST" all
+	$(STM32FLASH) -w $(BUILD)/motor_test/$(TARGET).bin -v -g 0x0 $(PORT)
+
 flash-factory: check-port
 	$(STM32FLASH) -w $(FACTORY_HEX) -v -g 0x0 $(PORT)
 
@@ -137,7 +144,7 @@ restore: check-port
 # --lower-dtr/--lower-rts: keep the reset/BOOT0 lines idle so opening the
 # port doesn't reset the board. Quit picocom with Ctrl-A then Ctrl-X.
 monitor: check-port
-	picocom -b 115200 --lower-dtr --lower-rts --imap lfcrlf $(PORT)
+	picocom -b 230400 --lower-dtr --lower-rts --imap lfcrlf $(PORT)
 
 # One JSON entry per .c file with its exact compile command, so the editor
 # knows every include path and #define the real build uses.
@@ -153,4 +160,4 @@ clean:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: all check-port find-boot-seq probe backup flash flash-factory restore monitor compdb clean
+.PHONY: all check-port find-boot-seq probe backup flash flash-motor-test flash-factory restore monitor compdb clean
