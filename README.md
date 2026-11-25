@@ -18,6 +18,7 @@ firmware/                 the code you edit and flash
 tools/drive.py            drive the robot from the keyboard (Bluetooth or USB)
 tools/log_robot.py        record the robot's telemetry over USB into logs/
 sim/                      MuJoCo simulation of the robot (see "Simulation")
+cad/                      3D-printed Jetson case + camera mast (see "Enclosure (CAD)")
 logs/                     telemetry recordings (not in git)
 .vscode/                  VS Code tasks + IntelliSense config
 vendor/                   original downloads, untouched (not in git)
@@ -141,6 +142,35 @@ The meshes come from github.com/Chenghao-Zheng/carerobot_slam_ros2, a copy of
 Yahboom's ROS files with no license, so don't republish them. The body mesh
 is the ROS version (it has a lidar on top), reduced to 25k triangles to fit
 MuJoCo 3.2's 200k limit. The wheels are unchanged.
+
+## Enclosure (CAD)
+
+`cad/enclosure.py` builds a Jetson Orin Nano dev-kit case with the ELP USB
+camera on a 5" tilting mast (lens axis 127 mm above the lid). Every
+dimension is a constant at the top of the file.
+
+```
+python3 -m venv cad/.venv && cad/.venv/bin/pip install -r cad/requirements.txt
+cad/.venv/bin/python cad/enclosure.py     # -> cad/out/*.stl, *.step, *.3mf, all_parts.3mf (one plate), assembly.step, previews
+cad/.venv/bin/python -m pytest cad -q     # fit checks against the real camera STEP
+```
+
+STLs come out already in print orientation (no supports needed); PETG or PLA,
+3 walls, 20% infill.
+
+Hardware:
+
+| Qty | Part | Where |
+|---|---|---|
+| 4 | M2 x 20 socket/pan head | camera front -> through PCB -> self-tap into back cover |
+| 1 | M3 x 20 bolt + M3 nut | tilt pivot (nut sits in the hex pocket; tighten to hold the angle) |
+| 4 | M3 x 10 bolt + M3 nut | stand base -> lid (nuts in the pockets under the lid) |
+| 4 | M3 x 10 self-tapping (or machine screw) | lid -> corner pillars |
+| 4 | M2.5 x 6 self-tapping | Jetson board -> tray standoffs |
+
+The Jetson mounting holes and port positions were scaled off NVIDIA's
+carrier-board drawings (SP-11324-001, +-1 mm). Check `JETSON_HOLES` and
+`IO_PORTS` against your board with calipers before printing the tray.
 
 ## Where the balance code is
 

@@ -16,3 +16,7 @@ tools/bluetooth.log
 
 # Telemetry recordings from tools/log_robot.py (git add -f one to keep it)
 logs/
+
+# CAD: Python venv and generated STL/STEP (rebuild with cad/enclosure.py)
+cad/.venv/
+cad/out/
