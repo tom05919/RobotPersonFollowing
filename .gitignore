@@ -13,3 +13,6 @@ __pycache__/
 
 # Bluetooth connection log from tools/drive.py
 tools/bluetooth.log
+
+# Telemetry recordings from tools/log_robot.py (git add -f one to keep it)
+logs/

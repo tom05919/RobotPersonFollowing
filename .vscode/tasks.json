@@ -68,6 +68,19 @@
       "presentation": { "panel": "dedicated", "focus": true }
     },
     {
+      "label": "Record robot log (USB cable)",
+      "type": "shell",
+      "command": "python3 ${workspaceFolder}/tools/log_robot.py",
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "focus": true }
+    },
+    {
+      "label": "Compare open log with sim",
+      "type": "shell",
+      "command": "python3 ${workspaceFolder}/sim/compare.py ${file}",
+      "problemMatcher": []
+    },
+    {
       "label": "Simulate robot (MuJoCo)",
       "type": "shell",
       "command": "mjpython ${workspaceFolder}/sim/balance_sim.py",

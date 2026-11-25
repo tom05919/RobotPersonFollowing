@@ -4,6 +4,8 @@
     mjpython sim/balance_sim.py           3D viewer; drive from this terminal with
                                           the same keys as tools/drive.py
     python3 sim/balance_sim.py --check    no window: scripted drive, prints results
+    python3 sim/balance_sim.py --check --log logs/sim.csv
+                                          ... and save it like tools/log_robot.py does
 
 The robot model is sim/balance_car.xml. Every 5 ms (the MPU6050 interrupt rate)
 Firmware.update() runs the same maths as HAL_GPIO_EXTI_Callback() in
@@ -24,6 +26,13 @@ import mujoco
 import numpy as np
 
 MODEL = Path(__file__).with_name("balance_car.xml")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+from log_robot import COLUMNS           # telemetry columns, same as the real robot's
+
+# g_newcarstate numbers (BSP/myenum.h), for telemetry
+STATE_CODES = {"stop": 0, "forward": 1, "back": 2, "left": 3, "right": 4,
+               "spin left": 5, "spin right": 6}
+STATE_NAMES = {code: name for name, code in STATE_CODES.items()}
 
 # ---- Firmware constants (file where each one lives) --------------------------
 CONTROL_STEPS = 5                  # 5 ms loop = 5 physics steps (DEFAULT_MPU_HZ 200, mpu6050.c)
@@ -86,13 +95,14 @@ class Firmware:
 
     def update(self, angle, gyro_balance, gyro_turn, encoder_left, encoder_right):
         """One tick of HAL_GPIO_EXTI_Callback(). Returns (left, right) PWM."""
-        balance_pwm = self.balance_pd(angle, gyro_balance)
-        velocity_pwm = self.velocity_pi(encoder_left, encoder_right, angle)
-        turn_pwm = self.turn_pd(gyro_turn)
+        # Kept on self so telemetry can report them, like the firmware's locals/globals.
+        self.balance_pwm = balance_pwm = self.balance_pd(angle, gyro_balance)
+        self.velocity_pwm = velocity_pwm = self.velocity_pi(encoder_left, encoder_right, angle)
+        self.turn_pwm = turn_pwm = self.turn_pd(gyro_turn)
         motor_left = balance_pwm + velocity_pwm + turn_pwm
         motor_right = balance_pwm + velocity_pwm - turn_pwm
-        motor_left = max(-PWM_MAX, min(PWM_MAX, pwm_ignore(motor_left)))
-        motor_right = max(-PWM_MAX, min(PWM_MAX, pwm_ignore(motor_right)))
+        self.motor_left = motor_left = max(-PWM_MAX, min(PWM_MAX, pwm_ignore(motor_left)))
+        self.motor_right = motor_right = max(-PWM_MAX, min(PWM_MAX, pwm_ignore(motor_right)))
         if self.motors_off(angle):
             return 0, 0
         return motor_left, motor_right
@@ -132,6 +142,7 @@ class Robot:
         mujoco.mj_forward(self.model, self.data)
         self.firmware = Firmware()
         self.counts = self.encoder_counts()
+        self.ticks = 0
 
     def orientation(self):
         rot = np.zeros(9)
@@ -152,17 +163,29 @@ class Robot:
                 for name in ("left_wheel_angle", "right_wheel_angle")]
 
     def tick(self):
-        """Read sensors, run the firmware once, then simulate 5 ms."""
+        """Read sensors, run the firmware once, then simulate 5 ms.
+        Returns the telemetry row the real robot would send (see COLUMNS)."""
         gyro = self.data.sensor("gyro").data                         # rad/s, robot frame
         gyro_balance = math.degrees(gyro[1]) * GYRO_LSB_PER_DPS      # pitch rate, forward +
         gyro_turn = math.degrees(gyro[2]) * GYRO_LSB_PER_DPS         # yaw rate, left turn +
         counts = self.encoder_counts()
         encoder = [now - before for now, before in zip(counts, self.counts)]
         self.counts = counts
-        pwm = self.firmware.update(self.pitch_deg(), gyro_balance, gyro_turn, *encoder)
+        angle = self.pitch_deg()
+        firmware = self.firmware
+        pwm = firmware.update(angle, gyro_balance, gyro_turn, *encoder)
         self.data.ctrl[:] = [motor_driver(p) for p in pwm]
         for _ in range(CONTROL_STEPS):
             mujoco.mj_step(self.model, self.data)
+        self.ticks += 1
+        return dict(zip(COLUMNS, [
+            self.ticks, STATE_CODES[firmware.state], int(firmware.motors_off(angle)),
+            int(angle * 100), int(gyro_balance), int(gyro_turn), *encoder,
+            firmware.balance_pwm, firmware.velocity_pwm, firmware.turn_pwm,
+            firmware.motor_left, firmware.motor_right,
+            12000,   # battery: the model's motors are rated at 12 V
+            0,       # latency: the sim computes instantly
+        ]))
 
 
 def motor_driver(pwm):
@@ -173,9 +196,20 @@ def motor_driver(pwm):
 
 # ---- Scripted check (no window) ----------------------------------------------
 
-def check():
+def write_log(rows, path):
+    """Save telemetry rows as CSV, every 2nd tick like the firmware (TELEMETRY_EVERY 2)."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as out:
+        out.write(",".join(COLUMNS) + "\n")
+        for row in rows:
+            if row["tick"] % 2 == 0:
+                out.write(",".join(str(row[c]) for c in COLUMNS) + "\n")
+
+
+def check(log_path=None):
     robot = Robot()
     robot.reset(tilt_deg=5)
+    rows = []
     plan = [("stop", 3.0), ("forward", 3.0), ("stop", 3.0), ("right", 0.5), ("stop", 2.0),
             ("back", 2.0), ("stop", 3.0), ("spin left", 1.0), ("stop", 2.0)]
     print("Starts leaning 5 deg forward, then follows this script:\n")
@@ -187,7 +221,7 @@ def check():
         start_heading = heading = robot.heading_deg()
         turned = max_tilt = 0.0
         for _ in range(round(secs / 0.005)):
-            robot.tick()
+            rows.append(robot.tick())
             max_tilt = max(max_tilt, abs(robot.pitch_deg()))
             new = robot.heading_deg()
             turned += (new - heading + 180) % 360 - 180       # unwrap
@@ -198,6 +232,9 @@ def check():
               f"{moved:>7.2f} m")
         ok &= max_tilt < 30
     print("\nBalanced the whole time." if ok else "\nFELL OVER (tilt went past 30 deg).")
+    if log_path:
+        write_log(rows, log_path)
+        print(f"Saved {log_path}")
     return 0 if ok else 1
 
 
@@ -205,7 +242,6 @@ def check():
 
 async def run_viewer():
     import mujoco.viewer
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
     from drive import control_loop      # same keys, packets and hold-to-drive as the robot
 
     robot = Robot()
@@ -249,5 +285,5 @@ async def run_viewer():
 
 if __name__ == "__main__":
     if "--check" in sys.argv:
-        sys.exit(check())
+        sys.exit(check(sys.argv[sys.argv.index("--log") + 1] if "--log" in sys.argv else None))
     asyncio.run(run_viewer())

@@ -28,15 +28,52 @@ u16 get_time_int(void)
 }
 
 
+/* ---- Telemetry ----------------------------------------------------------
+ * Every TELEMETRY_EVERY ticks of the 5 ms loop, one CSV line goes out on
+ * USART1 (the USB-C port), e.g. "T,1234,1,0,-152,...". Record it on the Mac
+ * with tools/log_robot.py, which also names the columns. 0 turns it off.
+ * Lines are sent by interrupt so the control loop never waits; if the
+ * previous line is still going out, this one is skipped (gaps in tick). */
+#define TELEMETRY_EVERY 2	// 2 ticks = 10 ms = 100 lines/s, about half the 115200 baud link
+
+/* CPU cycle counter (72 per microsecond), started on first use. */
+static u32 Cycle_Count(void)
+{
+	if(!(DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk))
+	{
+		CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+		DWT->CYCCNT = 0;
+		DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+	}
+	return DWT->CYCCNT;
+}
+
+static void Telemetry_Send(u32 tick, u8 motors_off, int encoder_left, int encoder_right,
+                           int balance_pwm, int velocity_pwm, int turn_pwm, u32 latency_us)
+{
+	char line[128];
+	int len = snprintf(line, sizeof(line), "T,%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lu\r\n",
+		(unsigned long)tick, (int)g_newcarstate, motors_off,
+		(int)(Angle_Balance*100), (int)Gyro_Balance, (int)Gyro_Turn,
+		encoder_left, encoder_right, balance_pwm, velocity_pwm, turn_pwm,
+		Motor_Left, Motor_Right, (int)(battery*1000), (unsigned long)latency_us);
+	if(len > 0 && len < (int)sizeof(line))
+		USART1_Send_Nonblocking(line, len);
+}
+
 //中断回调函数 Interrupt callback function
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
 	int Encoder_Left,Encoder_Right;             					//左右编码器的脉冲计数 Pulse counting of left and right encoders
 	int Balance_Pwm,Velocity_Pwm,Turn_Pwm;		  					//平衡环PWM变量，速度环PWM变量，转向环PWM变 Balance loop PWM variable, speed loop PWM variable, steering loop PWM variable
-	
+	static u32 tick = 0;          // 5 ms ticks since power-up (telemetry)
+	u32 start;                    // cycle count at interrupt entry (telemetry)
+	u8 motors_off;
+
   // 检查是否发生中断事件  Check if any interruption events have occurred
 	if(GPIO_Pin == MPU6050_Int_Pin)
-	{   
+	{
+		start = Cycle_Count();
 
 		if(intstop_time>0)
 		{
@@ -147,8 +184,15 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 				Stop_Flag=0;	                           					//如果被放下就启动电机 If it is put down, start the motor
 		}
 
-		if(Turn_Off(Angle_Balance,battery)==0)     					//如果不存在异常 		If there are no abnormalities
+		motors_off = Turn_Off(Angle_Balance,battery);
+		if(motors_off==0)     					//如果不存在异常 		If there are no abnormalities
 			Set_Pwm(Motor_Left,Motor_Right);         					//赋值给PWM寄存器 	Assign to PWM register
+
+		tick++;
+		if(TELEMETRY_EVERY && tick % TELEMETRY_EVERY == 0)
+			Telemetry_Send(tick, motors_off, Encoder_Left, Encoder_Right,
+			               Balance_Pwm, Velocity_Pwm, Turn_Pwm,
+			               (Cycle_Count() - start) / (SystemCoreClock / 1000000));
    }
 	
 }

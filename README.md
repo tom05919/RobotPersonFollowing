@@ -16,7 +16,9 @@ firmware/                 the code you edit and flash
   prebuilt/               Yahboom's factory .hex files (known-good fallback)
   Makefile                build / flash / monitor commands
 tools/drive.py            drive the robot from the keyboard (Bluetooth or USB)
+tools/log_robot.py        record the robot's telemetry over USB into logs/
 sim/                      MuJoCo simulation of the robot (see "Simulation")
+logs/                     telemetry recordings (not in git)
 .vscode/                  VS Code tasks + IntelliSense config
 vendor/                   original downloads, untouched (not in git)
 ```
@@ -74,7 +76,8 @@ Optional: to use the compiler from your own terminal, add this to `~/.zshrc`:
 ## Daily loop
 
 Edit → **Cmd+Shift+B** (build) → Run Task **Flash firmware to robot** →
-Run Task **Serial monitor** (quit: Ctrl-A, Ctrl-X).
+Run Task **Serial monitor** (quit: Ctrl-A, Ctrl-X). The monitor also shows the
+telemetry lines (`T,...`, 100 per second); set `TELEMETRY_EVERY` to 0 to quiet it.
 Same from a terminal: `cd firmware && make`, `make flash`, `make monitor`.
 
 ## Simulation (MuJoCo)
@@ -107,6 +110,33 @@ weigh/measure your robot and change them in `balance_car.xml`: body mass
 (`armature`). Also guessed: the motor driver's dead zone (`DRIVER_DEAD_ZONE`
 in `balance_sim.py`).
 
+### Logging the robot and comparing it with the sim
+
+The firmware sends one CSV line every 10 ms on the USB-C port: tilt, gyro,
+encoders, each PID term, motor PWM, battery voltage and loop latency.
+`Telemetry_Send()` in `APP/app_control.c` sends it; `TELEMETRY_EVERY` sets
+the rate (0 = off). The columns are listed in `tools/log_robot.py`.
+
+1. Flash the firmware, plug in the USB cable, Run Task → **Record robot log
+   (USB cable)**. It prints a live status line.
+2. Start the robot (KEY1 twice) and let go. The recorder shows nothing
+   until the first press, because the control loop starts only then. The
+   power switch must be on too: on USB power alone the battery reads about 5 V,
+   and below 9.6 V the motors stay off. Drive with Run Task → **Drive
+   robot (Bluetooth)** in a second terminal. A useful run: stand still 10 s,
+   hold forward 2 s, wait, tap Right once, wait, give it a gentle push.
+3. Ctrl-C the recorder. The log is in `logs/robot_<date>_<time>.csv`.
+4. Open that CSV in VS Code and Run Task → **Compare open log with sim**
+   (`python3 sim/compare.py logs/<file>.csv`). The sim replays the same
+   commands from the moment the motors came on, then prints max tilt,
+   speed, turn angle and wobble frequency per command, robot vs sim, and
+   saves `logs/<file>_vs_sim.png`.
+
+Change the guessed numbers in the model until the two match, not the gains.
+The cable pulls on the robot a little, so keep it slack. If the turn rates
+come out with opposite signs, the real gyro's z axis is the other way round
+from the sim's; flip `gyro_turn` in `Robot.tick()`.
+
 The meshes come from github.com/Chenghao-Zheng/carerobot_slam_ros2, a copy of
 Yahboom's ROS files with no license, so don't republish them. The body mesh
 is the ROS version (it has a lidar on top), reduced to 25k triangles to fit
@@ -121,7 +151,7 @@ MuJoCo 3.2's 200k limit. The wheels are unchanged.
 | `BSP/Bluetooth/app_bluetooth.c` | `deal_bluetooth` collects `$...#` packets, `Protocol` parses them into movement commands / PID updates |
 | `BSP/myenum.h` | Movement states (`enRUN`, `enBACK`, …) and mode list |
 | `APP/mode/app_mode.c` | Mode selection menu and per-mode gains |
-| `BSP/Usart1/bsp_usart.c` | USART1 = the USB-C port (115200). This is where Jetson commands will come in |
+| `BSP/Usart1/bsp_usart.c` | USART1 = the USB-C port (115200): drive commands in, telemetry out. This is where Jetson commands will come in |
 
 ## Notes
 

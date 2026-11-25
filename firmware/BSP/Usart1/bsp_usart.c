@@ -58,3 +58,15 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     HAL_UART_Receive_IT(&huart1, (uint8_t *)&RxTemp, 1);
   }
 }
+
+/* Send bytes on USART1 by interrupt, without waiting. Safe to call from the
+ * 5 ms control loop. Returns 0 (and sends nothing) if the previous send is
+ * still going out. Sending and receiving don't block each other in this HAL. */
+uint8_t USART1_Send_Nonblocking(const char *data, uint16_t len)
+{
+  static char tx_buf[128];  // must stay valid until the interrupt has sent it
+  if (huart1.gState != HAL_UART_STATE_READY || len > sizeof(tx_buf))
+    return 0;
+  memcpy(tx_buf, data, len);
+  return HAL_UART_Transmit_IT(&huart1, (uint8_t *)tx_buf, len) == HAL_OK;
+}
