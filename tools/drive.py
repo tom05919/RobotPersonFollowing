@@ -3,6 +3,8 @@
 
     python3 tools/drive.py          Bluetooth (BLE) - no cable needed
     python3 tools/drive.py --usb    USB-C cable (through the USB-A adapter)
+    python3 tools/drive.py --estop  stop button only, while the Jetson drives: sends
+                                    nothing until you press space, then stop
 
 Keys (hold to move, let go to stop):
        Up/Down arrow  forward/back      Left/Right arrow  turn
@@ -120,13 +122,23 @@ def log(msg):
 
 
 async def control_loop(send, hint="Press KEY1 twice on the robot (Standard Mode, "
-                                   "then start), then drive.", more_keys=None):
+                                   "then start), then drive.", more_keys=None, estop=False,
+                       fd=None):
     """Move while a drive key is held, stop when it's released or on exit.
     more_keys: a queue.Queue of key names ('UP', ',', ' ', 'x'...) from another
-    window, used alongside this terminal (the sim's 3D window)."""
-    print("Keys" + __doc__.split("Keys")[1].split("Sends")[0])
-    print(hint + "\n")
-    fd = sys.stdin.fileno()
+    window, used alongside this terminal (the sim's 3D window).
+    estop: stop button only (--estop). Sends nothing until space, then stop. While
+    the Jetson is driving, any key packet latches the robot (it ignores the
+    Jetson until the Jetson pauses), so the normal mode's 10x-a-second stop
+    would hold it still; this mode stays silent until you mean it.
+    fd: the terminal to read keys from (default: this one)."""
+    if estop:
+        print("Stop-only mode: space = STOP (holds the robot while the Jetson drives), "
+              "x = quit.\n")
+    else:
+        print("Keys" + __doc__.split("Keys")[1].split("Sends")[0])
+        print(hint + "\n")
+    fd = sys.stdin.fileno() if fd is None else fd
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
     held = HeldKey(*key_repeat_timing())
@@ -142,10 +154,20 @@ async def control_loop(send, hint="Press KEY1 twice on the robot (Standard Mode,
             for key in keys:
                 if key == "x":
                     return
+                if estop:
+                    if key == " ":
+                        for _ in range(3):
+                            await send(STOP)
+                            await asyncio.sleep(0.05)
+                        print("\rSTOP sent", end="", flush=True)
+                    continue
                 if key in KEYS:
                     held.press(key, now)
                 elif key == " ":
                     held.release()
+            if estop:
+                await asyncio.sleep(0.02)
+                continue
             key = held.held(now)
             name, current = KEYS[key] if key else ("stopped", STOP)
             # Send right away on a change, otherwise refresh 10x per second.
@@ -159,7 +181,7 @@ async def control_loop(send, hint="Press KEY1 twice on the robot (Standard Mode,
         for _ in range(3):
             await send(STOP)
             await asyncio.sleep(0.05)
-        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old)
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
         print("\nStopped.")
 
 
@@ -226,7 +248,7 @@ async def run_bluetooth():
 
         await send(PING)   # robot replies "$OK#" (logged) once KEY1 has started it
         print("Connected over Bluetooth.")
-        await control_loop(send)
+        await control_loop(send, estop=ESTOP)
 
 
 # ---- USB ---------------------------------------------------------------------
@@ -250,10 +272,12 @@ async def run_usb():
         port.read(4096)  # discard firmware debug prints
 
     try:
-        await control_loop(send)
+        await control_loop(send, estop=ESTOP)
     finally:
         port.close()
 
+
+ESTOP = "--estop" in sys.argv
 
 if __name__ == "__main__":
     asyncio.run(run_usb() if "--usb" in sys.argv else run_bluetooth())

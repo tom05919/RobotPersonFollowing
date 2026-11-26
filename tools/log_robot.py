@@ -14,24 +14,10 @@ import sys
 import time
 from pathlib import Path
 
-# Columns after the "T," prefix, in the order the firmware prints them.
-COLUMNS = [
-    "tick",           # 5 ms loop count since power-up (gaps = skipped lines)
-    "state",          # g_newcarstate: 0 stop, 1 forward, 2 back, 3 left, 4 right, 5/6 spin left/right
-    "motors_off",     # 1 = Turn_Off(): tilted past 40 deg, picked up, or low battery
-    "angle_x100",     # Angle_Balance (Kalman filter), degrees x 100, forward tilt +
-    "gyro_balance",   # Gyro_Balance, raw gyro units (16.4 per deg/s), forward tilt +
-    "gyro_turn",      # Gyro_Turn, raw gyro units
-    "encoder_left",   # encoder counts in this 5 ms tick (1320 per wheel turn), forward +
-    "encoder_right",
-    "balance_pwm",    # Balance_PD() output
-    "velocity_pwm",   # Velocity_PI() output
-    "turn_pwm",       # Turn_PD() output
-    "motor_left",     # PWM sent to the motor (after dead-zone add and +/-2600 limit)
-    "motor_right",
-    "battery_mv",     # battery voltage, millivolts
-    "latency_us",     # interrupt entry -> PWM written, microseconds
-]
+# Telemetry columns and line parsing live with the robot link (jetson/link.py),
+# which the Jetson uses too.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "jetson"))
+from link import COLUMNS, parse_line   # noqa: E402
 
 
 def open_port():
@@ -70,25 +56,25 @@ def main():
                 *lines, buf = buf.split(b"\n")
                 for raw in lines:
                     line = raw.decode(errors="replace").strip()
-                    fields = line.split(",")
-                    if fields[0] != "T":
+                    if not line.startswith("T,"):
                         if line:
                             print(f"  robot: {line}")   # boot messages etc.
                         continue
-                    if len(fields) != len(COLUMNS) + 1 or not all(
-                            f.lstrip("-").isdigit() for f in fields[1:]):
+                    values = parse_line(raw)
+                    if values is None:
                         bad += 1                        # corrupted line
                         continue
-                    tick = int(fields[1])
+                    if len(values) < len(COLUMNS):      # firmware from before the Jetson command
+                        values.update(cmd_speed=0, cmd_turn=0, latched=0)
+                    tick = values["tick"]
                     if last_tick is None:
                         first_tick = tick
                     elif tick > last_tick:
                         step = min(step, tick - last_tick)      # TELEMETRY_EVERY
                         skipped += (tick - last_tick) // step - 1
                     last_tick = tick
-                    out.write(",".join(fields[1:]) + "\n")
+                    out.write(",".join(str(values[c]) for c in COLUMNS) + "\n")
                     rows += 1
-                    values = dict(zip(COLUMNS, map(int, fields[1:])))
                 now = time.monotonic()
                 if not rows and not hinted and now - started > 2:
                     hinted = True

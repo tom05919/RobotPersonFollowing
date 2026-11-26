@@ -30,7 +30,8 @@ def load(path):
         rows = list(csv.DictReader(f))
     if not rows:
         sys.exit(f"{path} has no data lines.")
-    return {c: np.array([int(r[c]) for r in rows]) for c in COLUMNS}
+    # Logs from before the Jetson command have 15 columns, not 18.
+    return {c: np.array([int(r[c]) for r in rows]) for c in COLUMNS if c in rows[0]}
 
 
 def pick_window(log, t_from, t_to):
@@ -57,10 +58,17 @@ def replay(log, i0, i1):
     ticks = log["tick"][i0:i1 + 1] - log["tick"][i0]
     states = log["state"][i0:i1 + 1]
     rows, j = [], 0
+    velocity = bs.STATE_CODES["velocity"]
     for k in range(ticks[-1] + 1):
         while j + 1 < len(ticks) and ticks[j + 1] <= k:
             j += 1
-        robot.firmware.state = bs.STATE_NAMES.get(int(states[j]), "stop")
+        if states[j] == velocity:     # driven by the Jetson: send the logged command
+            robot.firmware.receive(f"$V,{log['cmd_speed'][i0 + j]},"
+                                   f"{log['cmd_turn'][i0 + j]}#".encode())
+        else:
+            if robot.firmware.state == "velocity":
+                robot.firmware.drive.reset()
+            robot.firmware.state = bs.STATE_NAMES.get(int(states[j]), "stop")
         row = robot.tick()
         if k == ticks[j]:
             rows.append(row)
