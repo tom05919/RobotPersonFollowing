@@ -28,7 +28,7 @@ import numpy as np
 MODEL = Path(__file__).with_name("balance_car.xml")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 from log_robot import COLUMNS           # telemetry columns, same as the real robot's
-from drive_cmd import DriveCmd, ENTER, EXIT   # copy of firmware/APP/drive_cmd.c ($V packets)
+from drive_cmd import DriveCmd, EXIT   # copy of firmware/APP/drive_cmd.c ($V packets)
 
 # g_newcarstate numbers (BSP/myenum.h), for telemetry
 STATE_CODES = {"stop": 0, "forward": 1, "back": 2, "left": 3, "right": 4,
@@ -114,11 +114,10 @@ class Firmware:
 
     def update(self, angle, gyro_balance, gyro_turn, encoder_left, encoder_right):
         """One tick of HAL_GPIO_EXTI_Callback(). Returns (left, right) PWM."""
-        event = self.drive.tick()                    # DriveCmd_Tick(): start / time out
-        if event == ENTER:
-            self.state = "velocity"
-        elif event == EXIT and self.state == "velocity":
+        if self.drive.tick() == EXIT and self.state == "velocity":   # DriveCmd_Tick(): time out
             self.state = "stop"
+        if self.drive.active():                      # every tick: Protocol() may run a key late
+            self.state = "velocity"
         # Kept on self so telemetry can report them, like the firmware's locals/globals.
         self.balance_pwm = balance_pwm = self.balance_pd(angle, gyro_balance)
         self.velocity_pwm = velocity_pwm = self.velocity_pi(encoder_left, encoder_right, angle)

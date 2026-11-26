@@ -120,6 +120,24 @@ class TestVelocity(unittest.TestCase):
             bs.GYRO_TURN_OFFSET = saved
         self.assertEqual(out.getvalue(), KEY_TABLE_BEFORE)
 
+    def test_key_handled_late_does_not_strand_the_stream(self):
+        # A key packet's interrupt part runs at once, but Protocol() sets its state
+        # later from the main loop. If a $V stream starts in between, Protocol()'s
+        # late "stop" must not leave the robot ignoring the stream.
+        fw = bs.Firmware()
+        standing = (bs.MID_ANGLE, 0, bs.GYRO_TURN_OFFSET, 0, 0)
+        key = b"$0,0,0,0,0,0,0,0,0,0#"
+        fw.drive.on_packet(key, True)                # interrupt part only
+        for _ in range(10):                          # 50 ms, main loop still busy
+            fw.update(*standing)
+        for tick in range(200):                      # 1 s of $V,300,0 every 50 ms
+            if tick % 10 == 0:
+                fw.receive(b"$V,300,0#")
+            fw.update(*standing)
+            if tick == 0:
+                fw.state = bs.parse_packet(key)      # Protocol() runs the key now
+        self.assertEqual(fw.state, "velocity")
+
 
 if __name__ == "__main__":
     unittest.main()

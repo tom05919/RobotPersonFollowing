@@ -38,8 +38,9 @@ int DriveCmd_OnPacket(const char *pkt, int accept_velocity);
 void DriveCmd_PostVelocity(int speed_mm_s, int turn_dps);
 void DriveCmd_PostKey(void);
 
-/* Control loop, every tick, before Velocity_PI/Turn_PD. ENTER: switch the car
- * to enVELOCITY. EXIT: back to enSTOP (timeout). */
+/* Control loop, every tick, before Velocity_PI/Turn_PD. EXIT: back to enSTOP
+ * (timeout). Then, while DriveCmd_Active(), the car's state is enVELOCITY (set
+ * every tick, so a key's state set late by Protocol() can't strand a stream). */
 DriveEvent DriveCmd_Tick(void);
 
 /* Speed target for Velocity_PI: encoder counts per tick, both wheels summed. */

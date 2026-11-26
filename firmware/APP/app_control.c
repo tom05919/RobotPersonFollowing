@@ -191,13 +191,12 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 #endif
 
 
-		//Jetson speed/turn commands (APP/drive_cmd.c): start on the first packet, stop 0.3 s after the last
-		switch(DriveCmd_Tick())
-		{
-			case DRIVE_ENTER: g_newcarstate = enVELOCITY; break;
-			case DRIVE_EXIT:  if(g_newcarstate == enVELOCITY) g_newcarstate = enSTOP; break;
-			default: break;
-		}
+		//Jetson speed/turn commands (APP/drive_cmd.c): drive while packets arrive, stop 0.3 s after the last.
+		//Set every tick, not only on the first packet: Protocol() can set a key's state late, after a stream began.
+		if(DriveCmd_Tick() == DRIVE_EXIT && g_newcarstate == enVELOCITY)
+			g_newcarstate = enSTOP;
+		if(DriveCmd_Active())
+			g_newcarstate = enVELOCITY;
 
 		Balance_Pwm=Balance_PD(Angle_Balance,Gyro_Balance);    //平衡PID控制 Gyro_Balance平衡角速度极性：前倾为正，后倾为负   //Balance PID control gyro balance angular velocity polarity: forward tilt is positive, backward tilt is negative
 		Velocity_Pwm=Velocity_PI(Encoder_Left,Encoder_Right);  //速度环PID控制	记住，速度反馈是正反馈   //Speed loop PID control. Remember, speed feedback is positive feedback
