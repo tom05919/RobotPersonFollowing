@@ -300,9 +300,18 @@ async def run_viewer():
     import mujoco.viewer
     from drive import control_loop      # same keys, packets and hold-to-drive as the robot
 
+    import queue
+
     robot = Robot()
     model, data = robot.model, robot.data
     keys = asyncio.current_task()
+    window_keys = queue.Queue()             # keys typed into the 3D window
+    glfw_keys = {265: "UP", 264: "DOWN", 263: "LEFT", 262: "RIGHT",
+                 44: ",", 46: ".", 32: " ", 88: "x"}
+
+    def on_window_key(keycode):             # runs in the viewer's thread
+        if keycode in glfw_keys:
+            window_keys.put(glfw_keys[keycode])
 
     async def send(packet):
         state = parse_packet(packet)
@@ -310,8 +319,8 @@ async def run_viewer():
             robot.firmware.state = state
 
     async def physics():
-        with mujoco.viewer.launch_passive(model, data, show_left_ui=False,
-                                          show_right_ui=False) as viewer:
+        with mujoco.viewer.launch_passive(model, data, show_left_ui=False, show_right_ui=False,
+                                          key_callback=on_window_key) as viewer:
             viewer.cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
             viewer.cam.trackbodyid = model.body("chassis").id
             viewer.cam.distance, viewer.cam.elevation, viewer.cam.azimuth = 0.9, -20, 135
@@ -332,8 +341,8 @@ async def run_viewer():
 
     sim = asyncio.create_task(physics())
     try:
-        await control_loop(send, hint="Keep this terminal focused (not the 3D window) "
-                                      "so it gets the keys.")
+        await control_loop(send, hint="Type the keys into this terminal or the 3D window, "
+                                      "whichever has focus.", more_keys=window_keys)
     except asyncio.CancelledError:
         pass
     sim.cancel()

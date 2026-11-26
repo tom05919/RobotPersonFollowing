@@ -120,8 +120,10 @@ def log(msg):
 
 
 async def control_loop(send, hint="Press KEY1 twice on the robot (Standard Mode, "
-                                   "then start), then drive."):
-    """Move while a drive key is held, stop when it's released or on exit."""
+                                   "then start), then drive.", more_keys=None):
+    """Move while a drive key is held, stop when it's released or on exit.
+    more_keys: a queue.Queue of key names ('UP', ',', ' ', 'x'...) from another
+    window, used alongside this terminal (the sim's 3D window)."""
     print("Keys" + __doc__.split("Keys")[1].split("Sends")[0])
     print(hint + "\n")
     fd = sys.stdin.fileno()
@@ -132,14 +134,18 @@ async def control_loop(send, hint="Press KEY1 twice on the robot (Standard Mode,
     try:
         while True:
             now = time.monotonic()
+            keys = []
             if select.select([fd], [], [], 0)[0]:
-                for key in parse_keys(os.read(fd, 1024).decode(errors="ignore")):
-                    if key == "x":
-                        return
-                    if key in KEYS:
-                        held.press(key, now)
-                    elif key == " ":
-                        held.release()
+                keys += parse_keys(os.read(fd, 1024).decode(errors="ignore"))
+            while more_keys is not None and not more_keys.empty():
+                keys.append(more_keys.get_nowait())
+            for key in keys:
+                if key == "x":
+                    return
+                if key in KEYS:
+                    held.press(key, now)
+                elif key == " ":
+                    held.release()
             key = held.held(now)
             name, current = KEYS[key] if key else ("stopped", STOP)
             # Send right away on a change, otherwise refresh 10x per second.
