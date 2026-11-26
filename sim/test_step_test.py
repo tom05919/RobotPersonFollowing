@@ -51,6 +51,25 @@ class TestStepTest(unittest.TestCase):
         self.assertTrue(all(t == 0 for _, t in sent), "sent a turn command anyway")
         self.assertIn("TURN_GYRO_SIGN", out.getvalue())
 
+    def test_final_stop_sends_no_closed_loop_command(self):
+        # The final stop also runs after a failed sign check (or Ctrl-C during it):
+        # a $V there would run the turn loop with the wrong sign.
+        sent = []
+
+        class Recorder:
+            def drive(self, speed, turn):
+                sent.append(("drive", speed, turn))
+
+            def stop(self):
+                sent.append(("drive", 0.0, 0.0))
+
+            def send_key(self, packet):
+                sent.append(("key", packet))
+
+        step_test.stop_robot(Recorder(), wait=lambda seconds: None)
+        self.assertTrue(sent)
+        self.assertEqual(set(sent), {("key", step_test.KEY_STOP)})
+
 
 if __name__ == "__main__":
     unittest.main()

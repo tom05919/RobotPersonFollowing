@@ -140,6 +140,15 @@ def run(link, wait, log=None):
     return Result(True, results, timeout_ok)
 
 
+def stop_robot(link, wait):
+    """The stop when the script ends, however it ends. The plain stop key, not
+    link.stop(): that is a $V packet, which runs the turn loop, and this also
+    runs after a failed sign check."""
+    for _ in range(3):
+        link.send_key(KEY_STOP)
+        wait(0.05)
+
+
 def main():
     if "--sim" in sys.argv:
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sim"))
@@ -167,9 +176,7 @@ def main():
             print("\nCtrl-C: stopping.")
             result = None
         finally:
-            for _ in range(3):
-                link.stop()
-                time.sleep(0.05)
+            stop_robot(link, time.sleep)
             link.close()
             out.close()
             print(f"Log: {rows_log}")
