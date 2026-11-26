@@ -18,9 +18,12 @@ firmware/                 the code you edit and flash
 tools/drive.py            drive the robot from the keyboard (Bluetooth or USB)
 tools/log_robot.py        record the robot's telemetry over USB into logs/
 tools/motor_test.py       record the motor test (see "Measuring the motors")
+tools/run_tests.sh        every test that needs no robot (firmware host tests + Python)
 sim/                      MuJoCo simulation of the robot (see "Simulation")
+jetson/                   code that runs on the Jetson (see "The Jetson")
 cad/                      3D-printed Jetson case + camera mast (see "Enclosure (CAD)")
 logs/                     telemetry recordings (not in git)
+docs/                     designs, plans, and the test-day checklist
 .vscode/                  VS Code tasks + IntelliSense config
 vendor/                   original downloads, untouched (not in git)
 ```
@@ -231,16 +234,44 @@ The Jetson mounting holes and port positions were scaled off NVIDIA's
 carrier-board drawings (SP-11324-001, +-1 mm). Check `JETSON_HOLES` and
 `IO_PORTS` against your board with calipers before printing the tray.
 
+## The Jetson
+
+Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
+(Tailscale, so any network works). Python lives in `~/carlab/.venv` there
+(PyTorch 2.14 for CUDA 13, Ultralytics). Edit `jetson/` here, copy it with
+`bash jetson/sync.sh` (Run Task **Copy Jetson code to the Jetson**), run it there.
+
+| File | What it does |
+|---|---|
+| `jetson/link.py` | `RobotLink`: send `drive(m/s, deg/s)` over the USB cable, read telemetry (`latest`). Also the telemetry column list |
+| `jetson/follow.py` | Follow controller: person's bearing + distance -> speed + turn rate |
+| `jetson/step_test.py` | Speed/turn steps, asked vs measured, after a gyro-sign check (`--sim` for the sim) |
+| `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
+| `jetson/follow_person.py` | Click a person in the browser, the robot follows them |
+| `jetson/setup/ch341.sh` | Builds/installs the USB driver the Jetson lacks for the robot's CH340 chip |
+
+The firmware takes `$V,<speed mm/s>,<turn deg/s>#` (forward and left
+positive, up to 500 mm/s and 120 deg/s) in Standard mode, and stops by
+itself 0.3 s after the last one: send at least every 0.1 s. A Bluetooth key
+press while the Jetson drives latches the robot until the Jetson's commands
+pause for 0.3 s; `python3 tools/drive.py --estop` is a stop button that
+sends nothing else. First time on the robot: `docs/2026-11-26-test-day.md`.
+
+The sim runs the same command (`sim/drive_cmd.py`, checked against the C
+file), and `sim/check_follow.py` (`--view` with `mjpython`) follows a walking
+stand-in with `jetson/follow.py`.
+
 ## Where the balance code is
 
 | File | What it does |
 |---|---|
 | `APP/app_control.c` → `HAL_GPIO_EXTI_Callback` | The control loop. Runs each time the MPU6050 signals new data; reads encoders, runs the PID loops, sets motor PWM |
 | `APP/PID/pid_control.c` | `Balance_PD` (upright), `Velocity_PI` (speed), `Turn_PD` (steering) and their gains |
-| `BSP/Bluetooth/app_bluetooth.c` | `deal_bluetooth` collects `$...#` packets, `Protocol` parses them into movement commands / PID updates |
+| `BSP/Bluetooth/app_bluetooth.c` | `deal_bluetooth` (Bluetooth) and `deal_usb` (cable) collect `$...#` packets, each in its own buffer; `Protocol` parses key packets into movement commands / PID updates |
+| `APP/drive_cmd.c` | The Jetson's `$V,<speed mm/s>,<turn deg/s>#` command: drive state 14, 0.3 s timeout, stop latch, turn-rate loop. No HAL: `make test` runs `test/test_drive_cmd.c` on the Mac; `sim/drive_cmd.py` is its copy |
 | `BSP/myenum.h` | Movement states (`enRUN`, `enBACK`, …) and mode list |
 | `APP/mode/app_mode.c` | Mode selection menu and per-mode gains |
-| `BSP/Usart1/bsp_usart.c` | USART1 = the USB-C port (230400 baud; flashing still uses 115200): drive commands in, telemetry out. This is where Jetson commands will come in |
+| `BSP/Usart1/bsp_usart.c` | USART1 = the USB-C port (230400 baud; flashing still uses 115200): drive commands in, telemetry out (the Jetson's commands arrive here) |
 
 ## Notes
 
