@@ -108,6 +108,13 @@ class RobotLink:
     def stop(self):
         self._send(velocity_packet(0.0, 0.0))
 
+    def send_key(self, packet):
+        """A Bluetooth-app/drive.py packet, e.g. b"$3,0,0,0,0,0,0,0,0,0#" (turn left).
+        Note: one sent while drive() commands are streaming latches the robot."""
+        if packet[:2] == b"$V":
+            raise ValueError("use drive() for $V speed/turn commands")
+        self._send(packet)
+
     @property
     def locked_out(self):
         return bool(self.latest and self.latest.get("latched"))

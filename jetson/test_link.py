@@ -77,6 +77,12 @@ class TestRobotLinkOverPty(unittest.TestCase):
         self.robot.stop()
         self.assertEqual(self.read_robot_side(7), b"$V,0,0#")
 
+    def test_send_key(self):
+        self.robot.send_key(b"$3,0,0,0,0,0,0,0,0,0#")
+        self.assertEqual(self.read_robot_side(21), b"$3,0,0,0,0,0,0,0,0,0#")
+        with self.assertRaises(ValueError):
+            self.robot.send_key(b"$V,100,0#")          # use drive() for speed commands
+
     def test_telemetry_and_latch(self):
         self.assertIsNone(self.robot.latest)
         os.write(self.master, b"some debug print\r\n" + ROW_18)
