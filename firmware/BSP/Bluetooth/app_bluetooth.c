@@ -14,7 +14,6 @@ char lspeed[10],rspeed[10],daccel[10],dgyro[10],csb[10],vi[10];
 
 u8 newLineReceived = 0;
 int num = 0;
-u8 startBit = 0;
 int int9num =0;
 u8 inputString[80] = {0};
 u8 ProtocolString[80] = {0};
@@ -90,47 +89,60 @@ void ResetPID(void)
 }	
 
 
+/* Each port collects its own packets (APP/packet_parser.c), so Bluetooth (UART5)
+ * and the USB cable (USART1) can send at the same time without their bytes
+ * mixing. A finished packet from either goes to inputString for Protocol().
+ * Both UART interrupts have the same priority, so this never interrupts itself. */
+static PacketParser bt_parser, usb_parser;
+
+static void deal_packet_byte(PacketParser *p, uint8_t byte)
+{
+	if (!PacketParser_Feed(p, byte))
+		return;
+	memset(inputString, 0x00, sizeof(inputString));
+	memcpy(inputString, p->buf, p->len);
+	num = p->len;
+	int9num = p->len - 1;                  /* index of the '#', for the PID parsing below */
+	newLineReceived = 1;
+}
+
 void deal_bluetooth(uint8_t rxbuf)
 {
-		u8 uartvalue = rxbuf;
-	
-	 if(uartvalue == '$')
-	    {
-	      startBit = 1;
-		    num = 0;
-	    }
-	    if(startBit == 1)
-	    {
-	       	inputString[num] = uartvalue;     
-	    }  
-	    if (startBit == 1 && uartvalue == '#') 
-	    {
-	    	
-			newLineReceived = 1; 
-			startBit = 0;
-			int9num = num;	
-		
-	    }
-		num++;
-		if(num >= 80)
-		{
-			num = 0;
-			startBit = 0;
-			newLineReceived	= 0;
-		}	 
+	deal_packet_byte(&bt_parser, rxbuf);
+}
 
+void deal_usb(uint8_t rxbuf)
+{
+	deal_packet_byte(&usb_parser, rxbuf);
 }
 
 
+/* Copies the packet out with the UART interrupts held off, so a packet
+ * finishing meanwhile can't half-overwrite it, and clears the flag here
+ * (not at the end of Protocol()) so a packet arriving during Protocol() isn't lost. */
 void ProtocolCpyData(void)
 {
+	__disable_irq();
 	memcpy(ProtocolString, inputString, num+1);
 	memset(inputString, 0x00, sizeof(inputString));
+	newLineReceived = 0;
+	__enable_irq();
 }
 
 //不停的上报数据会影响平衡   //Continuously reporting data can affect balance
 void Protocol(void)
 {	
+	/* Jetson: "$V,<speed mm/s>,<turn deg/s>#" (APP/drive_cmd.c), Standard mode only. */
+	if (ProtocolString[1] == 'V')
+	{
+		int speed, turn;
+		if (mode == Normal && DriveCmd_Parse((const char *)ProtocolString, &speed, &turn))
+			DriveCmd_PostVelocity(speed, turn);
+		memset(ProtocolString, 0x00, sizeof(ProtocolString));
+		return;
+	}
+	DriveCmd_PostKey();                    /* every other packet sets the drive state below */
+
 	switch (ProtocolString[1])
 	{
 		case run_car:	 g_newcarstate = enRUN; break;
@@ -154,7 +166,6 @@ void Protocol(void)
 //	/*防止数据丢包 Preventing Data Loss */
 	if(strlen((const char *)ProtocolString)<21)
 	{
-		newLineReceived = 0;  
 		memset(ProtocolString, 0x00, sizeof(ProtocolString));  
 		UART5_Send_Char("$ReceivePackError#"); //返回协议数据包  Return protocol data packet
 		return;
@@ -284,7 +295,6 @@ void Protocol(void)
 	
 	
 	
-	newLineReceived = 0;  
 	memset(ProtocolString, 0x00, sizeof(ProtocolString));  
 
 

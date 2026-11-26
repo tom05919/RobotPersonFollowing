@@ -79,7 +79,8 @@ typedef enum enCarState_t{
 
 	enAvoid, //超声波躲避  Ultrasonic avoidance
 	enFollow, //超声波跟随  Ultrasonic Follow
-	enError
+	enError,
+	enVELOCITY //Jetson speed + turn-rate command (APP/drive_cmd.c) = 14
 }enCarState;
 
 

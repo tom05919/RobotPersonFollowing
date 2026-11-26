@@ -31,7 +31,7 @@ u16 get_time_int(void)
 /* ---- Telemetry ----------------------------------------------------------
  * Every TELEMETRY_EVERY ticks of the 5 ms loop, one CSV line goes out on
  * USART1 (the USB-C port), e.g. "T,1234,1,0,-152,...". Record it on the Mac
- * with tools/log_robot.py, which also names the columns. 0 turns it off.
+ * with tools/log_robot.py; jetson/link.py names the columns. 0 turns it off.
  * Lines are sent by interrupt so the control loop never waits; if the
  * previous line is still going out, this one is skipped (gaps in tick). */
 #define TELEMETRY_EVERY 1	// every 5 ms tick = 200 lines/s, about half the 230400 baud link
@@ -52,11 +52,12 @@ static void Telemetry_Send(u32 tick, u8 motors_off, int encoder_left, int encode
                            int balance_pwm, int velocity_pwm, int turn_pwm, u32 latency_us)
 {
 	char line[128];
-	int len = snprintf(line, sizeof(line), "T,%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lu\r\n",
+	int len = snprintf(line, sizeof(line), "T,%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lu,%d,%d,%d\r\n",
 		(unsigned long)tick, (int)g_newcarstate, motors_off,
 		(int)(Angle_Balance*100), (int)Gyro_Balance, (int)Gyro_Turn,
 		encoder_left, encoder_right, balance_pwm, velocity_pwm, turn_pwm,
-		Motor_Left, Motor_Right, (int)(battery*1000), (unsigned long)latency_us);
+		Motor_Left, Motor_Right, (int)(battery*1000), (unsigned long)latency_us,
+		DriveCmd_CmdSpeed(), DriveCmd_CmdTurn(), DriveCmd_Latched());
 	if(len > 0 && len < (int)sizeof(line))
 		USART1_Send_Nonblocking(line, len);
 }
@@ -189,6 +190,14 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 		return;
 #endif
 
+
+		//Jetson speed/turn commands (APP/drive_cmd.c): start on the first packet, stop 0.3 s after the last
+		switch(DriveCmd_Tick())
+		{
+			case DRIVE_ENTER: g_newcarstate = enVELOCITY; break;
+			case DRIVE_EXIT:  if(g_newcarstate == enVELOCITY) g_newcarstate = enSTOP; break;
+			default: break;
+		}
 
 		Balance_Pwm=Balance_PD(Angle_Balance,Gyro_Balance);    //平衡PID控制 Gyro_Balance平衡角速度极性：前倾为正，后倾为负   //Balance PID control gyro balance angular velocity polarity: forward tilt is positive, backward tilt is negative
 		Velocity_Pwm=Velocity_PI(Encoder_Left,Encoder_Right);  //速度环PID控制	记住，速度反馈是正反馈   //Speed loop PID control. Remember, speed feedback is positive feedback

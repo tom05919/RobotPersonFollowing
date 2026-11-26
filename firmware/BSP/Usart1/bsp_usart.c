@@ -45,7 +45,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
   if (huart == &huart1)
   {
-    deal_bluetooth(RxTemp);
+    deal_usb(RxTemp);   // own packet buffer, so it can't mix with Bluetooth's
     HAL_UART_Receive_IT(&huart1, (uint8_t *)&RxTemp, 1);  // re-arm for next byte
   }
 }

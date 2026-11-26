@@ -93,6 +93,7 @@ int Velocity_PI(int encoder_left,int encoder_right)
 
 		else if(g_newcarstate==enAvoid)  Movement=-10; //超声波躲避信号 使用固定速度运行 Ultrasonic evasion signal operates at a fixed speed
 		else if(g_newcarstate==enFollow)  Movement=10; //超声波跟随信号 Ultrasonic wave follows the signal
+		else if(g_newcarstate==enVELOCITY)  Movement=DriveCmd_SpeedCounts(); //Jetson command (APP/drive_cmd.c), not Move_X
 
 		else
 				Movement=Move_X;
@@ -131,6 +132,9 @@ int Turn_PD(float gyro)
 {
 	 static float Turn_Target,turn_PWM; 
 	 float Kp=Turn_Kp,Kd;			//修改转向速度，请修改Turn_Amplitude即可 To modify the steering speed, please modify Turn_Smplitude
+	//Jetson command: turn-rate loop on the gyro (APP/drive_cmd.c) instead of a fixed push
+	if(g_newcarstate==enVELOCITY)
+		return DriveCmd_TurnPush(gyro, Turn_Off(Angle_Balance,battery));
 	//===================遥控左右旋转部分 Remote control left and right rotation part=================//
 	if(g_newcarstate==enLEFT || g_newcarstate==enps2Fleft || g_newcarstate==enps2Bleft)	        Turn_Target=-Car_Turn_Amplitude_speed;
 	else if(g_newcarstate==enRIGHT || g_newcarstate==enps2Fright || g_newcarstate==enps2Bright)	  Turn_Target=Car_Turn_Amplitude_speed;

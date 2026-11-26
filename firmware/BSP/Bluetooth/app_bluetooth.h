@@ -8,7 +8,8 @@ void Init_PID(void);
 void ResetPID(void);
 void ProtocolGetPID(void);
 
-void deal_bluetooth(uint8_t rxbuf);
+void deal_bluetooth(uint8_t rxbuf);  /* UART5: Bluetooth module */
+void deal_usb(uint8_t rxbuf);        /* USART1: USB-C cable */
 void ProtocolCpyData(void);
 void Protocol(void);
 

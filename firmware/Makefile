@@ -15,6 +15,7 @@
 #   make restore    write back the backup_*.bin taken from this robot
 #   make monitor    open the board's USB serial port (230400 baud)
 #   make compdb     regenerate compile_commands.json (VS Code IntelliSense)
+#   make test       build + run the host tests (test/) with the Mac's cc
 #   make clean
 
 TARGET := balance_car
@@ -155,9 +156,18 @@ compdb:
 	  echo ']'; } | sed -e ':a' -e 'N' -e '$$!ba' -e 's/},\n]/}\n]/' > compile_commands.json
 	@echo "Wrote compile_commands.json ($(words $(C_SRCS)) files)"
 
+# Host tests for the HAL-free modules (APP/drive_cmd.c, APP/packet_parser.c),
+# built with the Mac's own compiler, not the ARM one.
+HOST_CC ?= cc
+test:
+	@mkdir -p $(BUILD)/host
+	$(HOST_CC) -std=c11 -Wall -Wextra -IAPP -o $(BUILD)/host/test_drive_cmd \
+	  test/test_drive_cmd.c APP/drive_cmd.c APP/packet_parser.c -lm
+	$(BUILD)/host/test_drive_cmd
+
 clean:
 	rm -rf $(BUILD)
 
 -include $(OBJS:.o=.d)
 
-.PHONY: all check-port find-boot-seq probe backup flash flash-motor-test flash-factory restore monitor compdb clean
+.PHONY: all check-port find-boot-seq probe backup flash flash-motor-test flash-factory restore monitor compdb test clean
