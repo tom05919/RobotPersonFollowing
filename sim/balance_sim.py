@@ -28,10 +28,11 @@ import numpy as np
 MODEL = Path(__file__).with_name("balance_car.xml")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 from log_robot import COLUMNS           # telemetry columns, same as the real robot's
+from drive_cmd import DriveCmd, ENTER, EXIT   # copy of firmware/APP/drive_cmd.c ($V packets)
 
 # g_newcarstate numbers (BSP/myenum.h), for telemetry
 STATE_CODES = {"stop": 0, "forward": 1, "back": 2, "left": 3, "right": 4,
-               "spin left": 5, "spin right": 6}
+               "spin left": 5, "spin right": 6, "velocity": 14}
 STATE_NAMES = {code: name for name, code in STATE_CODES.items()}
 
 # ---- Firmware constants (file where each one lives) --------------------------
@@ -66,6 +67,7 @@ CONTROL_LATENCY_STEPS = 2
 # Real tilt minus the accelerometer's tilt (how crooked the IMU sits): FITTED
 # by sim/fit_body.py, -4.9 and -3.7 deg from the two push tests.
 GYRO_BALANCE_OFFSET = 71
+GYRO_TURN_OFFSET = 7.5             # turn gyro at rest: MEASURED (three logs, robot still)
 TILT_OFFSET_DEG = -4.3
 
 
@@ -74,6 +76,7 @@ class Firmware:
 
     def __init__(self):
         self.state = "stop"              # g_newcarstate, set by drive packets
+        self.drive = DriveCmd()          # Jetson speed/turn commands, APP/drive_cmd.c
         self.encoder_bias = 0.0          # statics inside Velocity_PI()
         self.encoder_integral = 0.0
 
@@ -87,6 +90,8 @@ class Firmware:
 
     def velocity_pi(self, encoder_left, encoder_right, angle):   # Velocity_PI()
         movement = {"forward": CAR_TARGET_VELOCITY, "back": -CAR_TARGET_VELOCITY}.get(self.state, 0)
+        if self.state == "velocity":
+            movement = self.drive.speed_counts()
         encoder_least = 0 - (encoder_left + encoder_right)
         self.encoder_bias *= 0.84                    # first-order low-pass filter
         self.encoder_bias += encoder_least * 0.16
@@ -99,7 +104,9 @@ class Firmware:
             self.encoder_integral = 0
         return int(velocity)
 
-    def turn_pd(self, gyro):                         # Turn_PD()
+    def turn_pd(self, gyro, angle):                  # Turn_PD()
+        if self.state == "velocity":                 # Jetson command: turn-rate loop
+            return self.drive.turn_push(gyro, int(self.motors_off(angle)))
         turn_target = {"left": -CAR_TURN_AMPLITUDE_SPEED, "right": CAR_TURN_AMPLITUDE_SPEED,
                        "spin left": -50, "spin right": 50}.get(self.state, 0)
         kd = TURN_KD if self.state in ("forward", "back") else 0   # myTurn_Kd = 0
@@ -107,10 +114,15 @@ class Firmware:
 
     def update(self, angle, gyro_balance, gyro_turn, encoder_left, encoder_right):
         """One tick of HAL_GPIO_EXTI_Callback(). Returns (left, right) PWM."""
+        event = self.drive.tick()                    # DriveCmd_Tick(): start / time out
+        if event == ENTER:
+            self.state = "velocity"
+        elif event == EXIT and self.state == "velocity":
+            self.state = "stop"
         # Kept on self so telemetry can report them, like the firmware's locals/globals.
         self.balance_pwm = balance_pwm = self.balance_pd(angle, gyro_balance)
         self.velocity_pwm = velocity_pwm = self.velocity_pi(encoder_left, encoder_right, angle)
-        self.turn_pwm = turn_pwm = self.turn_pd(gyro_turn)
+        self.turn_pwm = turn_pwm = self.turn_pd(gyro_turn, angle)
         motor_left = balance_pwm + velocity_pwm + turn_pwm
         motor_right = balance_pwm + velocity_pwm - turn_pwm
         self.motor_left = motor_left = max(-PWM_MAX, min(PWM_MAX, pwm_ignore(motor_left)))
@@ -118,6 +130,18 @@ class Firmware:
         if self.motors_off(angle):
             return 0, 0
         return motor_left, motor_right
+
+    def receive(self, packet):
+        """One packet from Bluetooth or USB, like Protocol() in app_bluetooth.c."""
+        if packet[1:2] == b"V":                      # "$V,<speed>,<turn>#" from the Jetson
+            parsed = self.drive.parse(packet)
+            if parsed:
+                self.drive.post_velocity(*parsed)
+            return
+        self.drive.post_key()                        # any other packet sets the state
+        state = parse_packet(packet)
+        if state:
+            self.state = state
 
 
 def pwm_ignore(pulse):                               # PWM_Ignore(), APP/app_motor.c
@@ -221,7 +245,8 @@ class Robot:
         gyro = self.data.qvel[3:6]   # rad/s, robot frame: what the gyro reads now (the sensor lags 1 ms)
         gyro_balance = (math.degrees(gyro[1]) * GYRO_LSB_PER_DPS    # pitch rate, forward +
                         + GYRO_BALANCE_OFFSET)
-        gyro_turn = math.degrees(gyro[2]) * GYRO_LSB_PER_DPS         # yaw rate, left turn +
+        gyro_turn = (math.degrees(gyro[2]) * GYRO_LSB_PER_DPS        # yaw rate, left turn +
+                     + GYRO_TURN_OFFSET)
         counts = self.encoder_counts()
         encoder = [now - before for now, before in zip(counts, self.counts)]
         self.counts = counts
@@ -242,6 +267,7 @@ class Robot:
             firmware.motor_left, firmware.motor_right,
             12000,   # battery: the model's motors are rated at 12 V
             0,       # latency: the sim computes instantly
+            firmware.drive.cmd_speed(), firmware.drive.cmd_turn(), firmware.drive.latched(),
         ]))
 
 
@@ -314,9 +340,7 @@ async def run_viewer():
             window_keys.put(glfw_keys[keycode])
 
     async def send(packet):
-        state = parse_packet(packet)
-        if state:
-            robot.firmware.state = state
+        robot.firmware.receive(packet)
 
     async def physics():
         with mujoco.viewer.launch_passive(model, data, show_left_ui=False, show_right_ui=False,

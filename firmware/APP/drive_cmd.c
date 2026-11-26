@@ -8,10 +8,13 @@
 #define TURN_GYRO_SIGN    1.0f
 #define TURN_GYRO_OFFSET  7.5f    /* raw reading at rest, MEASURED in three logs */
 #define GYRO_LSB_PER_DPS  16.4f
+/* Gains TUNED in the sim (sim/test_velocity.py): 10..120 deg/s within 10% after
+ * 1 s, about 10% overshoot. The real robot's turn response is measured on test
+ * day (jetson/step_test.py); retune both copies if it differs. */
 #define TURN_FF           3.0f    /* push per deg/s asked for */
-#define TURN_KP           4.0f    /* push per deg/s of error */
-#define TURN_KI           10.0f   /* push per degree of accumulated error */
-#define TURN_I_LIMIT      40.0f   /* degrees */
+#define TURN_KP           8.0f    /* push per deg/s of error */
+#define TURN_KI           150.0f  /* push per degree of accumulated error */
+#define TURN_I_LIMIT      4.0f    /* degrees: the integral adds at most 600 */
 #define TICK_S            0.005f
 
 /* Mailbox from the main loop. The interrupt takes a velocity packet only when
