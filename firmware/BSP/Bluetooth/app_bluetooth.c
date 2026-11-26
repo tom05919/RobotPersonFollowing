@@ -99,6 +99,10 @@ static void deal_packet_byte(PacketParser *p, uint8_t byte)
 {
 	if (!PacketParser_Feed(p, byte))
 		return;
+	/* Jetson "$V,<speed>,<turn>#" packets are handled right here (APP/drive_cmd.c),
+	 * so a stream of them can't overwrite a key packet waiting for Protocol(). */
+	if (DriveCmd_OnPacket(p->buf, mode == Normal))
+		return;
 	memset(inputString, 0x00, sizeof(inputString));
 	memcpy(inputString, p->buf, p->len);
 	num = p->len;
@@ -132,17 +136,8 @@ void ProtocolCpyData(void)
 //不停的上报数据会影响平衡   //Continuously reporting data can affect balance
 void Protocol(void)
 {	
-	/* Jetson: "$V,<speed mm/s>,<turn deg/s>#" (APP/drive_cmd.c), Standard mode only. */
-	if (ProtocolString[1] == 'V')
-	{
-		int speed, turn;
-		if (mode == Normal && DriveCmd_Parse((const char *)ProtocolString, &speed, &turn))
-			DriveCmd_PostVelocity(speed, turn);
-		memset(ProtocolString, 0x00, sizeof(ProtocolString));
-		return;
-	}
-	DriveCmd_PostKey();                    /* every other packet sets the drive state below */
-
+	/* Jetson $V packets never get here: deal_packet_byte() hands them to
+	 * APP/drive_cmd.c, which also notes every key packet for the stop latch. */
 	switch (ProtocolString[1])
 	{
 		case run_car:	 g_newcarstate = enRUN; break;

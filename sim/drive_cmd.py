@@ -61,6 +61,18 @@ class DriveCmd:
             return None
         return _clamp(s, DRIVE_SPEED_LIMIT), _clamp(got[0], DRIVE_TURN_LIMIT)
 
+    def on_packet(self, pkt, accept_velocity):
+        """A finished packet from a UART: $V handled here (returns 1), anything
+        else noted as a key press (returns 0; Protocol() then sets the state)."""
+        text = pkt.decode(errors="ignore") if isinstance(pkt, bytes) else pkt
+        if text[:2] == "$V":
+            parsed = self.parse(text) if accept_velocity else None
+            if parsed:
+                self.post_velocity(*parsed)
+            return 1
+        self.post_key()
+        return 0
+
     def post_velocity(self, speed_mm_s, turn_dps):
         self.mb_speed, self.mb_turn = speed_mm_s, turn_dps
         self.mb_velocity_seq += 1

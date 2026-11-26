@@ -51,6 +51,18 @@ class TestParity(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(py.parse(text), c_parse(self.c, text))
 
+    def test_on_packet_matches(self):
+        c, py = self.c, DriveCmd()
+        c.DriveCmd_Reset()
+        c.DriveCmd_OnPacket.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        for text, accept in [("$V,250,-30#", 1), ("$V,junk#", 1), ("$0,0,0,0,0,0,0,0,0,0#", 1),
+                             ("$V,250,0#", 1), ("$V,100,0#", 0), ("$3,0,0,0,0,0,0,0,0,0#", 0)]:
+            with self.subTest(text=text, accept=accept):
+                self.assertEqual(py.on_packet(text, accept), c.DriveCmd_OnPacket(text.encode(), accept))
+                self.assertEqual(py.tick(), c.DriveCmd_Tick())
+                self.assertEqual((py.cmd_speed(), py.latched(), py.active()),
+                                 (c.DriveCmd_CmdSpeed(), c.DriveCmd_Latched(), c.DriveCmd_Active()))
+
     def test_random_events_match(self):
         c, py = self.c, DriveCmd()
         c.DriveCmd_Reset()

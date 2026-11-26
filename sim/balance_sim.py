@@ -132,14 +132,11 @@ class Firmware:
         return motor_left, motor_right
 
     def receive(self, packet):
-        """One packet from Bluetooth or USB, like Protocol() in app_bluetooth.c."""
-        if packet[1:2] == b"V":                      # "$V,<speed>,<turn>#" from the Jetson
-            parsed = self.drive.parse(packet)
-            if parsed:
-                self.drive.post_velocity(*parsed)
+        """One packet from Bluetooth or USB: deal_packet_byte() then Protocol()
+        (app_bluetooth.c). The sim is always in Standard mode."""
+        if self.drive.on_packet(packet, accept_velocity=True):   # "$V,..." from the Jetson
             return
-        self.drive.post_key()                        # any other packet sets the state
-        state = parse_packet(packet)
+        state = parse_packet(packet)                 # any other packet sets the state
         if state:
             self.state = state
 

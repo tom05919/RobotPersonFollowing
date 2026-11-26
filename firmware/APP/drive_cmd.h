@@ -1,8 +1,9 @@
 /* Speed + turn-rate commands from the Jetson: "$V,<speed mm/s>,<turn deg/s>#".
  * Forward and left (counter-clockwise seen from above) are positive.
  *
- * Protocol() (main loop) posts packets here; the 5 ms control loop (interrupt)
- * calls DriveCmd_Tick() first, then reads the targets. The robot stops by
+ * The UART interrupts hand every finished packet to DriveCmd_OnPacket(); the
+ * 5 ms control loop (a lower-priority interrupt) calls DriveCmd_Tick() first,
+ * then reads the targets. The robot stops by
  * itself 0.3 s after the last packet. A key packet (Bluetooth app, drive.py)
  * while packets are streaming latches: the stream is ignored until it pauses
  * for 0.3 s, so a Bluetooth stop holds even while the Jetson keeps sending.
@@ -26,7 +27,14 @@ typedef enum { DRIVE_NO_CHANGE = 0, DRIVE_ENTER, DRIVE_EXIT } DriveEvent;
  * speed/turn untouched. */
 int DriveCmd_Parse(const char *pkt, int *speed_mm_s, int *turn_dps);
 
-/* Main loop: a valid $V packet / any key packet arrived. */
+/* A finished packet, straight from the UART interrupt (deal_packet_byte):
+ * "$V..." is handled here and returns 1 (dropped if malformed, or if
+ * accept_velocity is 0: not Standard mode). Anything else is a key packet: it
+ * is noted for the latch and returns 0, and Protocol() then sets the state.
+ * Taking $V here means a $V stream can never overwrite a waiting key packet. */
+int DriveCmd_OnPacket(const char *pkt, int accept_velocity);
+
+/* A valid $V packet / any key packet arrived (DriveCmd_OnPacket calls these). */
 void DriveCmd_PostVelocity(int speed_mm_s, int turn_dps);
 void DriveCmd_PostKey(void);
 

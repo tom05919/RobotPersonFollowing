@@ -17,8 +17,11 @@
 #define TURN_I_LIMIT      4.0f    /* degrees: the integral adds at most 600 */
 #define TICK_S            0.005f
 
-/* Mailbox from the main loop. The interrupt takes a velocity packet only when
- * its sequence number changed and the main loop isn't halfway through writing. */
+/* Mailbox from the UART interrupts (priority 0) to the control loop (priority 2,
+ * so a UART can interrupt it, never the other way round). The loop takes a
+ * velocity packet when its sequence number changed and no writer is halfway
+ * through; if a UART interrupts the loop mid-copy, the loop uses one tick of a
+ * mixed old/new speed and turn, then the new pair. */
 static volatile int mb_speed, mb_turn;
 static volatile uint32_t mb_velocity_seq, mb_key_seq;
 static volatile uint8_t mb_busy;
@@ -68,6 +71,18 @@ int DriveCmd_Parse(const char *pkt, int *speed_mm_s, int *turn_dps)
 	*speed_mm_s = (int)clamp(s, DRIVE_SPEED_LIMIT);
 	*turn_dps = (int)clamp(t, DRIVE_TURN_LIMIT);
 	return 1;
+}
+
+int DriveCmd_OnPacket(const char *pkt, int accept_velocity)
+{
+	int s, t;
+	if (pkt[0] == '$' && pkt[1] == 'V') {
+		if (accept_velocity && DriveCmd_Parse(pkt, &s, &t))
+			DriveCmd_PostVelocity(s, t);
+		return 1;
+	}
+	DriveCmd_PostKey();
+	return 0;
 }
 
 void DriveCmd_PostVelocity(int speed_mm_s, int turn_dps)

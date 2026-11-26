@@ -209,6 +209,47 @@ static void test_turn_push_zero_outside_state(void)
 	CHECK(DriveCmd_TurnPush(500.0f, 0) == 0);
 }
 
+static void test_on_packet_velocity_consumed(void)
+{
+	DriveCmd_Reset();
+	CHECK(DriveCmd_OnPacket("$V,250,-30#", 1) == 1);         /* handled here, not by Protocol() */
+	CHECK(DriveCmd_Tick() == DRIVE_ENTER);
+	CHECK(DriveCmd_CmdSpeed() == 250 && DriveCmd_CmdTurn() == -30);
+	CHECK(DriveCmd_OnPacket("$V,junk#", 1) == 1);             /* bad $V: dropped, not a key */
+	CHECK(DriveCmd_Tick() == DRIVE_NO_CHANGE);
+	CHECK(DriveCmd_Latched() == 0 && DriveCmd_CmdSpeed() == 250);
+}
+
+static void test_on_packet_key_posts_and_passes_on(void)
+{
+	DriveCmd_Reset();
+	DriveCmd_OnPacket("$V,250,0#", 1);
+	DriveCmd_Tick();
+	CHECK(DriveCmd_OnPacket("$0,0,0,0,0,0,0,0,0,0#", 1) == 0);   /* Protocol() still sets the state */
+	DriveCmd_Tick();
+	CHECK(DriveCmd_Latched() == 1);
+}
+
+static void test_key_survives_a_following_velocity_packet(void)
+{
+	/* Main loop slow: stop key, then a $V arrive before Protocol() runs. */
+	DriveCmd_Reset();
+	DriveCmd_OnPacket("$V,250,0#", 1);
+	DriveCmd_Tick();
+	DriveCmd_OnPacket("$0,0,0,0,0,0,0,0,0,0#", 1);
+	DriveCmd_OnPacket("$V,250,0#", 1);
+	DriveCmd_Tick();
+	CHECK(DriveCmd_Latched() == 1 && DriveCmd_Active() == 0);
+}
+
+static void test_on_packet_velocity_ignored_outside_standard_mode(void)
+{
+	DriveCmd_Reset();
+	CHECK(DriveCmd_OnPacket("$V,250,0#", 0) == 1);
+	CHECK(DriveCmd_Tick() == DRIVE_NO_CHANGE);
+	CHECK(DriveCmd_Active() == 0);
+}
+
 static void feed(PacketParser *p, const char *s, char *out)
 {
 	for (; *s; s++)
@@ -276,6 +317,10 @@ int main(void)
 	test_turn_push_saturates();
 	test_integral_cleared_when_off();
 	test_turn_push_zero_outside_state();
+	test_on_packet_velocity_consumed();
+	test_on_packet_key_posts_and_passes_on();
+	test_key_survives_a_following_velocity_packet();
+	test_on_packet_velocity_ignored_outside_standard_mode();
 	test_parser_one_packet();
 	test_parser_overflow_resets();
 	test_two_sources_do_not_mix();

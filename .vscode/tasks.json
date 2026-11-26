@@ -119,6 +119,38 @@
       "problemMatcher": []
     },
     {
+      "label": "Run all tests (no robot)",
+      "type": "shell",
+      "command": "bash ${workspaceFolder}/tools/run_tests.sh",
+      "problemMatcher": []
+    },
+    {
+      "label": "Step test (USB cable)",
+      "type": "shell",
+      "command": "python3 ${workspaceFolder}/jetson/step_test.py",
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "focus": true }
+    },
+    {
+      "label": "Step test in sim",
+      "type": "shell",
+      "command": "python3 ${workspaceFolder}/jetson/step_test.py --sim",
+      "problemMatcher": []
+    },
+    {
+      "label": "Stop button while the Jetson drives (Bluetooth)",
+      "type": "shell",
+      "command": "python3 ${workspaceFolder}/tools/drive.py --estop",
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "focus": true }
+    },
+    {
+      "label": "Copy Jetson code to the Jetson",
+      "type": "shell",
+      "command": "bash ${workspaceFolder}/jetson/sync.sh",
+      "problemMatcher": []
+    },
+    {
       "label": "Serial monitor",
       "type": "shell",
       "command": "make monitor",
