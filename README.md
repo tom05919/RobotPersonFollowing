@@ -254,8 +254,9 @@ The firmware takes `$V,<speed mm/s>,<turn deg/s>#` (forward and left
 positive, up to 500 mm/s and 120 deg/s) in Standard mode, and stops by
 itself 0.3 s after the last one: send at least every 0.1 s. A Bluetooth key
 press while the Jetson drives latches the robot until the Jetson's commands
-pause for 0.3 s; `python3 tools/drive.py --estop` is a stop button that
-sends nothing else. First time on the robot: `docs/2026-11-26-test-day.md`.
+pause for 0.3 s; `python3 tools/drive.py --estop` is a stop button (space)
+that sends nothing else, apart from a stop when it connects and when you quit.
+First time on the robot: `docs/2026-11-26-test-day.md`.
 
 The sim runs the same command (`sim/drive_cmd.py`, checked against the C
 file), and `sim/check_follow.py` (`--view` with `mjpython`) follows a walking

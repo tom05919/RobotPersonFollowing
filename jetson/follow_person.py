@@ -11,9 +11,12 @@ from /frame (X-Frame-Id header) and sends clicks with the number of the frame
 it was showing; the last few seconds of track boxes are kept, so a click lands
 on the person who was under the mouse even after the tracker has moved on.
 
-Only the main loop sends drive commands, once per processed frame. When the
-person is lost the controller ramps the speed down, and once it is 0 nothing
-more is sent (the firmware holds still 0.3 s after the last command).
+Only the main loop sends drive commands, once per processed frame. While
+Follow is on it keeps sending, (0, 0) once the speed has ramped down with the
+person out of view, so a key press on the remote always latches the robot
+and turns Follow off. Follow also turns off when the robot's link drops or
+the page stops polling /status. With Follow off nothing is sent (the firmware
+holds still 0.3 s after the last command).
 """
 import argparse
 import json
@@ -41,6 +44,7 @@ CAMERA, WIDTH, HEIGHT = 0, 1280, 720       # /dev/video0, MJPEG 1280x720 @ 30 fp
 HISTORY_S = 3.0                            # how long a shown frame stays clickable
 MAX_DT = 0.2                               # s: longest step fed to the controller
 RECONNECT_S = 2.0                          # how often to look for the robot when it's missing
+PAGE_TIMEOUT_S = 3.0                       # Follow turns off this long after the page's last poll
 STOP_REPEATS = 3
 
 GREEN, ORANGE, WHITE, BLACK = (0, 200, 0), (0, 140, 255), (255, 255, 255), (0, 0, 0)
@@ -63,6 +67,7 @@ class Follower:
         self.note = ""                     # last thing worth telling the page
         self.frame_id = 0                  # id of the frame being processed now
         self.link = None
+        self.last_poll = 0.0               # when the page last asked for /status
         self.next_connect = 0.0
         self.link_error = None
         # Newest annotated JPEG, for /frame.
@@ -94,6 +99,10 @@ class Follower:
         except Exception:
             pass
         self.link, self.link_error = None, str(error)
+        if self.follow:                    # never drive off by itself on reconnect
+            self.follow = False
+            self.controller.reset()
+            self.note = "robot link lost: follow off"
 
     def _drive(self, speed, turn):
         """Send one command (caller holds the lock)."""
@@ -147,12 +156,15 @@ class Follower:
         with self.lock:
             if self.selected is None:
                 return {"follow": False, "error": "click a person first"}
+            if not self.args.dry_run and self.link is None:
+                return {"follow": False, "error": "no robot connected"}
             if self._latched():
                 return {"follow": False,
                         "error": "robot latched by a key press: let go and try again"}
             if not self.follow:
                 self.controller.reset()
                 self.follow = True
+                self.last_poll = time.monotonic()
                 self.note = f"following #{self.selected}"
             return {"follow": True}
 
@@ -198,11 +210,14 @@ class Follower:
                 self.follow = False        # a person on the remote wins; go quiet so the latch clears
                 self.controller.reset()
                 self.note = "key press on the remote: follow off"
+            if self.follow and now - self.last_poll > PAGE_TIMEOUT_S:
+                self.follow = False        # page closed or unreachable: its Stop button is gone
+                self.note = "page stopped polling: follow off"
 
             if not self.follow:
                 target = None              # ramp down whatever is left (after Clear)
             command = None
-            if target is not None or self.controller.speed != 0:
+            if self.follow or self.controller.speed != 0:
                 command = self.controller.update(target, dt)
                 self._drive(*command)
             self.view = {"frame_id": frame_id, "people": len(tracks), "seen": box is not None,
@@ -211,6 +226,7 @@ class Follower:
 
     def status(self):
         with self.lock:
+            self.last_poll = time.monotonic()
             row = self._telemetry()
             if self.args.dry_run:
                 link = "dry-run"
