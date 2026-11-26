@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Follow a person</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #111; color: #ddd; font: 15px/1.4 system-ui, sans-serif;
+         display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px; }
+  #view { max-width: 100%; max-height: calc(100vh - 120px); cursor: crosshair;
+          background: #000; display: block; }
+  #bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  button { font: inherit; padding: 8px 18px; border: 0; border-radius: 6px; cursor: pointer;
+           background: #333; color: #eee; }
+  button.on { background: #1f7a33; }
+  #stop { background: #b3261e; font-weight: 600; }
+  #status { font-family: ui-monospace, monospace; font-size: 13px; text-align: center; }
+  #msg { color: #f0b400; min-height: 1.4em; }
+</style>
+</head>
+<body>
+<img id="view" alt="robot camera">
+<div id="bar">
+  <button id="follow">Follow</button>
+  <button id="stop">Stop (space)</button>
+  <button id="clear">Clear selection</button>
+  <span id="msg">Click a person to select them.</span>
+</div>
+<div id="status">connecting...</div>
+<script>
+const img = document.getElementById("view");
+const msg = document.getElementById("msg");
+const statusLine = document.getElementById("status");
+const followBtn = document.getElementById("follow");
+let shownId = null;     // frame id of the picture on screen
+let prevUrl = null;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function post(path, body) {
+  try {
+    const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"},
+                                 body: JSON.stringify(body || {})});
+    const out = await r.json();
+    if (out.error) msg.textContent = out.error;
+    return out;
+  } catch (e) {
+    msg.textContent = "no answer from the Jetson";
+    return {};
+  }
+}
+
+// One frame at a time, so we know which frame is on screen when it's clicked.
+async function frameLoop() {
+  let after = -1;
+  for (;;) {
+    try {
+      const r = await fetch("/frame?after=" + after, {cache: "no-store"});
+      if (r.status !== 200) { if (r.status !== 204) await sleep(500); continue; }
+      const id = Number(r.headers.get("X-Frame-Id"));
+      const url = URL.createObjectURL(await r.blob());
+      await new Promise((done) => { img.onload = img.onerror = done; img.src = url; });
+      if (prevUrl) URL.revokeObjectURL(prevUrl);
+      prevUrl = url;
+      shownId = after = id;
+    } catch (e) {
+      await sleep(1000);
+    }
+  }
+}
+
+img.addEventListener("click", async (e) => {
+  if (shownId === null || !img.naturalWidth) return;
+  const box = img.getBoundingClientRect();
+  const x = (e.clientX - box.left) * img.naturalWidth / box.width;
+  const y = (e.clientY - box.top) * img.naturalHeight / box.height;
+  const out = await post("/select", {frame_id: shownId, x: Math.round(x), y: Math.round(y)});
+  if (out.track_id != null && !out.error) msg.textContent = "selected #" + out.track_id;
+});
+
+const stop = () => post("/stop").then(() => { msg.textContent = "stopped"; });
+followBtn.onclick = () => post("/follow");
+document.getElementById("stop").onclick = stop;
+document.getElementById("clear").onclick = () => post("/clear").then(() => {
+  msg.textContent = "selection cleared";
+});
+// Buttons never take focus, so the space bar always means Stop.
+for (const b of document.querySelectorAll("button")) b.addEventListener("mousedown", (e) => e.preventDefault());
+document.addEventListener("keydown", (e) => {
+  if (e.code === "Space") { e.preventDefault(); if (!e.repeat) stop(); }
+});
+document.addEventListener("keyup", (e) => { if (e.code === "Space") e.preventDefault(); });
+
+const num = (v, digits, unit) => v == null ? "-" : v.toFixed(digits) + unit;
+const signed = (v, digits, unit) => v == null ? "-" : (v >= 0 ? "+" : "") + v.toFixed(digits) + unit;
+
+async function statusLoop() {
+  for (;;) {
+    try {
+      const s = await (await fetch("/status", {cache: "no-store"})).json();
+      followBtn.classList.toggle("on", s.follow);
+      followBtn.textContent = s.follow ? "Following" : "Follow";
+      const target = s.selected == null ? "none" : "#" + s.selected + (s.seen ? " seen" : " LOST");
+      const cmd = s.command ? signed(s.command[0], 2, " m/s ") + signed(s.command[1], 0, " deg/s")
+                            : "none";
+      const link = s.link + (s.link_error && s.link === "no robot" ? " (" + s.link_error + ")" : "");
+      statusLine.textContent =
+        `target ${target} | bearing ${signed(s.bearing_deg, 1, " deg")} | distance ${num(s.distance_m, 2, " m")}` +
+        ` | cmd ${cmd} | ${link} | battery ${num(s.battery_v, 2, " V")}` +
+        ` | latched ${s.latched == null ? "-" : s.latched ? "YES" : "no"} | ${s.fps.toFixed(1)} fps`;
+    } catch (e) {
+      statusLine.textContent = "no answer from the Jetson";
+    }
+    await sleep(250);
+  }
+}
+
+frameLoop();
+statusLoop();
+</script>
+</body>
+</html>
