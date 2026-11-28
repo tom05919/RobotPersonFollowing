@@ -10,6 +10,9 @@ Every processed frame gets a number. The page fetches one frame at a time
 from /frame (X-Frame-Id header) and sends clicks with the number of the frame
 it was showing; the last few seconds of track boxes are kept, so a click lands
 on the person who was under the mouse even after the tracker has moved on.
+The click locks onto that person (target_lock.py), not the tracker's number
+for them, which changes when they come close, split into two legs, or step
+out of view and back.
 
 Only the main loop sends drive commands, once per processed frame. While
 Follow is on it keeps sending, (0, 0) once the speed has ramped down with the
@@ -19,8 +22,10 @@ the page stops polling /status. With Follow off nothing is sent (the firmware
 holds still 0.3 s after the last command).
 """
 import argparse
+import csv
 import json
 import signal
+import statistics
 import threading
 import time
 from collections import deque
@@ -35,9 +40,11 @@ import geometry
 from camera import Camera, tailscale_ip
 from follow import FollowController, Target
 from link import RobotLink
+from target_lock import TargetLock, look, whole_people
 
 HERE = Path(__file__).resolve().parent
 MODELS = HERE.parent / "models"            # ~/carlab/models on the Jetson
+LOGS = HERE.parent / "logs"                # ~/carlab/logs: one CSV row per processed frame
 PAGE = HERE / "follow_page.html"
 PERSON = 0                                 # COCO class id
 CAMERA, WIDTH, HEIGHT = 0, 1280, 720       # /dev/video0, MJPEG 1280x720 @ 30 fps
@@ -45,7 +52,21 @@ HISTORY_S = 3.0                            # how long a shown frame stays clicka
 MAX_DT = 0.2                               # s: longest step fed to the controller
 RECONNECT_S = 2.0                          # how often to look for the robot when it's missing
 PAGE_TIMEOUT_S = 3.0                       # Follow turns off this long after the page's last poll
+DISTANCE_HOLD_S = 1.0                      # an unknown distance keeps the last known one this long
+SHRUNK = 0.7                               # their box this much shorter than in the last second: a
+                                           # part of them (no one moves that fast), keep the distance
+SHRUNK_HOLD_S = 0.5                        # ... this long at most
+AIM_SAMPLES, AIM_MIN_SAMPLES = 60, 15      # aim seen: median of the last 60 readings, once 15
+WHOLE_PERSON_ASPECT = (2.8, 4.6)           # height / width of a box round a whole standing person
+REST_TILT_S = 10.0                         # the tilt it stands at: average over about this long
 STOP_REPEATS = 3
+WHEEL_M_S_PER_COUNT = 1 / 62.7             # encoder counts per 5 ms tick, both wheels -> m/s (DRIVE_MM_S_TO_COUNTS)
+# Per-frame log: the app's side, then the robot's newest telemetry.
+LOG_COLUMNS = ["t", "frame", "people", "target", "x1", "y1", "x2", "y2", "bearing_deg",
+               "distance_m", "distance_held", "tilt_deg", "lean_deg", "aim_seen_deg", "cmd_speed",
+               "cmd_turn", "follow",
+               "robot_state", "angle_x100", "encoder_left", "encoder_right", "velocity_pwm",
+               "robot_cmd_speed", "latched", "battery_mv"]
 
 GREEN, ORANGE, WHITE, BLACK = (0, 200, 0), (0, 140, 255), (255, 255, 255), (0, 0, 0)
 
@@ -57,13 +78,21 @@ class Follower:
     def __init__(self, args):
         self.args = args
         self.lock = threading.Lock()
+        self.clock = time.monotonic        # the main loop's clock (its `now`); tests replace it
         self.controller = FollowController()
         self.follow = False
-        self.selected = None               # track id
-        self.history = deque()             # (frame_id, time, [(track_id, box), ...])
+        self.target = TargetLock()         # the person clicked
+        self.last_distance, self.last_distance_at = None, float("-inf")
+        self.driven = 0.0                  # m the robot drove towards them since last_distance
+        self.heights = deque()             # (time, height) of their box over the last second
+        self.aim_samples = deque(maxlen=AIM_SAMPLES)   # camera tilt at rest, from whole people
+        self.rest_tilt = None              # the firmware's angle standing still (its IMU sits crooked)
+        self.history = deque()             # (frame_id, time, [(track_id, box, look), ...])
+        self.shown = []                    # boxes to draw: (track_id, box, is_target)
         self.frame_w, self.frame_h = WIDTH, HEIGHT
-        self.view = {"frame_id": 0, "people": 0, "seen": False, "bearing_deg": None,
-                     "distance_m": None, "command": None, "fps": 0.0}
+        self.view = {"frame_id": 0, "people": 0, "seen": False, "box": None, "bearing_deg": None,
+                     "distance_m": None, "distance_held": False, "command": None, "fps": 0.0,
+                     "tilt_deg": 0.0, "lean_deg": 0.0, "aim_seen_deg": None}
         self.note = ""                     # last thing worth telling the page
         self.frame_id = 0                  # id of the frame being processed now
         self.link = None
@@ -90,6 +119,7 @@ class Follower:
             return
         with self.lock:
             self.link, self.link_error = link, None
+            self.rest_tilt = None          # a new KEY1 start can stand at another angle
         print(f"Robot connected on {link.port.port}", flush=True)
 
     def _drop_link(self, error):
@@ -136,6 +166,19 @@ class Follower:
     def _latched(self):
         return self.link is not None and self.link.locked_out
 
+    def tilt(self):
+        """The firmware's angle now, degrees, forward +; None unless it's balancing
+        (no telemetry, motors not started yet, picked up, fallen over)."""
+        with self.lock:
+            row = self._telemetry()
+            if not row or row.get("motors_off", 1):
+                return None
+            return row["angle_x100"] / 100
+
+    @property
+    def selected(self):
+        return self.target.track_id
+
     # --- buttons (HTTP threads) -----------------------------------------
 
     def select(self, frame_id, x, y):
@@ -144,17 +187,20 @@ class Follower:
             if entry is None:
                 return {"track_id": self.selected,
                         "error": f"frame {frame_id} is not in the last {HISTORY_S:.0f} s"}
-            track_id = geometry.pick_track(entry[2], x, y, self.frame_w)
+            people = whole_people(entry[2])        # not a leg inside someone's box
+            track_id = geometry.pick_track([p[:2] for p in people], x, y, self.frame_w)
             if track_id is None:
                 return {"track_id": self.selected, "error": "no person there"}
             if track_id != self.selected:
-                self.selected = track_id
+                self.target.lock(next(p for p in people if p[0] == track_id), entry[1])
+                self.last_distance, self.last_distance_at = None, float("-inf")
+                self.heights.clear()
                 self.note = f"selected #{track_id}"
             return {"track_id": track_id}
 
     def start_follow(self):
         with self.lock:
-            if self.selected is None:
+            if not self.target.locked:
                 return {"follow": False, "error": "click a person first"}
             if not self.args.dry_run and self.link is None:
                 return {"follow": False, "error": "no robot connected"}
@@ -164,7 +210,7 @@ class Follower:
             if not self.follow:
                 self.controller.reset()
                 self.follow = True
-                self.last_poll = time.monotonic()
+                self.last_poll = self.clock()
                 self.note = f"following #{self.selected}"
             return {"follow": True}
 
@@ -180,29 +226,56 @@ class Follower:
     def clear(self):
         """Forget the selection; a robot still moving ramps down (next frames)."""
         with self.lock:
-            self.selected = None
+            self.target.clear()
             self.follow = False
             self.note = "selection cleared"
             return {"follow": False, "track_id": None}
 
     # --- main loop ------------------------------------------------------
 
-    def step(self, frame_id, now, tracks, frame_w, frame_h, dt, fps):
-        """One processed frame: remember its boxes, work out the target, send a command."""
+    def step(self, frame_id, now, people, frame_w, frame_h, dt, fps, tilt_deg=None):
+        """One processed frame: remember its boxes, work out the target, send a command.
+        people: [(track_id, box, look), ...]. tilt_deg: the firmware's angle
+        (forward +) when the picture was taken, or None; the lean is that minus
+        the angle it stands at."""
         a = self.args
         with self.lock:
             self.frame_id, self.frame_w, self.frame_h = frame_id, frame_w, frame_h
-            self.history.append((frame_id, now, tracks))
+            self.history.append((frame_id, now, people))
             while now - self.history[0][1] > HISTORY_S:
                 self.history.popleft()
 
-            box = dict(tracks).get(self.selected) if self.selected is not None else None
+            was = self.target.track_id
+            box = self.target.update(people, now)
+            if was is not None and not self.target.locked:
+                self.note = f"lost #{was} for too long: click them again"
+                self.follow = False
+            self.shown = ([(self.target.track_id, box, True)] if box is not None else []) + [
+                (p[0], p[1], False) for p in whole_people(people) if p[0] not in self.target.members]
             bearing = distance = target = None
+            held = False
+            lean = self._lean(tilt_deg, dt)
+            if box is not None:
+                self._sample_aim(box, frame_w, frame_h, lean)
+            pitch = a.pitch
             if box is not None:
                 bearing = geometry.bearing_deg((box[0] + box[2]) / 2, frame_w, a.hfov)
+                # Leaning forward tips the camera down by as much.
                 distance = geometry.distance_m(box, frame_w, frame_h, a.hfov, a.cam_height,
-                                               a.pitch)
-                # Distance unknown (feet out of frame): turn towards them without driving.
+                                               pitch - lean)
+                closer = geometry.closer_than(box, frame_w, frame_h, a.hfov, a.cam_height,
+                                              pitch - lean)
+                age = now - self.last_distance_at
+                kept = None if self.last_distance is None else self.last_distance - self.driven
+                if distance is None and closer is not None and closer < FollowController.FOLLOW_DISTANCE:
+                    distance = closer          # feet below the picture: too close, back off
+                elif self._shrunk(box, now) and age <= SHRUNK_HOLD_S:
+                    distance, held = kept, True   # only part of them boxed
+                elif distance is not None:
+                    self.last_distance, self.last_distance_at, self.driven = distance, now, 0.0
+                elif age <= DISTANCE_HOLD_S:
+                    distance, held = kept, True   # a moment without one: carry on
+                # Distance unknown for longer: turn towards them without driving.
                 target = Target(bearing, distance if distance is not None
                                 else FollowController.FOLLOW_DISTANCE)
 
@@ -220,13 +293,68 @@ class Follower:
             if self.follow or self.controller.speed != 0:
                 command = self.controller.update(target, dt)
                 self._drive(*command)
-            self.view = {"frame_id": frame_id, "people": len(tracks), "seen": box is not None,
-                         "bearing_deg": bearing, "distance_m": distance,
-                         "command": command, "fps": fps}
+            self.driven += self.controller.speed * dt     # a kept distance shrinks as it drives
+            self.view = {"frame_id": frame_id, "people": len(self.shown), "seen": box is not None,
+                         "box": box, "bearing_deg": bearing, "distance_m": distance,
+                         "distance_held": held, "command": command, "fps": fps,
+                         "tilt_deg": tilt_deg, "lean_deg": lean, "aim_seen_deg": self.aim_seen()}
+
+    def _shrunk(self, box, now):
+        """Their box is much shorter than at any time in the last second."""
+        while self.heights and now - self.heights[0][0] > DISTANCE_HOLD_S:
+            self.heights.popleft()
+        h = box[3] - box[1]
+        tallest = max((height for _, height in self.heights), default=h)
+        self.heights.append((now, h))
+        return h < SHRUNK * tallest
+
+    def _lean(self, tilt_deg, dt):
+        """How far the robot leans forward from how it stands (degrees); the
+        angle it stands at is learnt afresh each time it starts balancing."""
+        if tilt_deg is None:
+            self.rest_tilt = None
+            return 0.0
+        if abs(tilt_deg) < 20:
+            if self.rest_tilt is None:
+                self.rest_tilt = tilt_deg
+            else:
+                self.rest_tilt += (tilt_deg - self.rest_tilt) * min(dt / REST_TILT_S, 1.0)
+        return tilt_deg - (self.rest_tilt or 0.0)
+
+    def _sample_aim(self, box, frame_w, frame_h, lean):
+        """The camera's aim at rest, from a box round a whole standing person,
+        for the page (aim_seen()). Only a guide: a box round one leg is shaped
+        like a person twice as far away."""
+        w, h = box[2] - box[0], box[3] - box[1]
+        if w <= 0 or not WHOLE_PERSON_ASPECT[0] <= h / w <= WHOLE_PERSON_ASPECT[1]:
+            return
+        now_aim = geometry.implied_pitch(box, frame_w, frame_h, self.args.hfov, self.args.cam_height)
+        if now_aim is not None:
+            self.aim_samples.append(now_aim + lean)         # leaning forward tipped it down
+
+    def aim_seen(self):
+        """The camera's tilt at rest (degrees, nose up +) the person's box says,
+        once there are enough readings: stand 2-3 m away, all of you in view,
+        and pass it as --pitch."""
+        if len(self.aim_samples) < AIM_MIN_SAMPLES:
+            return None
+        return statistics.median(self.aim_samples)
+
+    def log_row(self, now):
+        """This frame for the CSV log (LOG_COLUMNS)."""
+        with self.lock:
+            v, row = self.view, self._telemetry() or {}
+            box = v["box"] or (None,) * 4
+            cmd = v["command"] or (None, None)
+            return [f"{now:.3f}", v["frame_id"], v["people"], self.selected, *box,
+                    v["bearing_deg"], v["distance_m"], int(v["distance_held"]), v["tilt_deg"],
+                    v["lean_deg"], v["aim_seen_deg"], *cmd, int(self.follow), row.get("state"), row.get("angle_x100"),
+                    row.get("encoder_left"), row.get("encoder_right"), row.get("velocity_pwm"),
+                    row.get("cmd_speed"), row.get("latched"), row.get("battery_mv")]
 
     def status(self):
         with self.lock:
-            self.last_poll = time.monotonic()
+            self.last_poll = self.clock()
             row = self._telemetry()
             if self.args.dry_run:
                 link = "dry-run"
@@ -239,7 +367,9 @@ class Follower:
                        link_error=self.link_error, note=self.note,
                        battery_v=row["battery_mv"] / 1000 if row else None,
                        latched=bool(row["latched"]) if row and "latched" in row else None,
-                       robot_state=row["state"] if row else None)
+                       robot_state=row["state"] if row else None,
+                       wheels_m_s=(row["encoder_left"] + row["encoder_right"]) * WHEEL_M_S_PER_COUNT
+                       if row else None)
             return out
 
     def shutdown(self):
@@ -265,9 +395,9 @@ class Follower:
             return self.jpeg, self.jpeg_id
 
 
-def draw(image, tracks, selected, view, follow):
-    for track_id, (x1, y1, x2, y2) in tracks:
-        chosen = track_id == selected
+def draw(image, shown, view, follow):
+    """shown: (track_id, box, is_target) from Follower.step()."""
+    for track_id, (x1, y1, x2, y2), chosen in shown:
         colour = ORANGE if chosen else GREEN
         p1, p2 = (int(x1), int(y1)), (int(x2), int(y2))
         cv2.rectangle(image, p1, p2, colour, 5 if chosen else 2)
@@ -277,7 +407,7 @@ def draw(image, tracks, selected, view, follow):
         cv2.rectangle(image, (p1[0], top - th - 10), (p1[0] + tw + 10, top), colour, -1)
         cv2.putText(image, label, (p1[0] + 5, top - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
                     BLACK, 2, cv2.LINE_AA)
-    text = f"{view['fps']:4.1f} fps  {len(tracks)} people  follow {'ON' if follow else 'off'}"
+    text = f"{view['fps']:4.1f} fps  {len(shown)} people  follow {'ON' if follow else 'off'}"
     if view["command"] is not None:
         text += "  cmd {:+.2f} m/s {:+.0f} deg/s".format(*view["command"])
     for colour, thickness in ((BLACK, 4), (WHITE, 2)):          # outlined, readable anywhere
@@ -376,7 +506,8 @@ def main():
     parser.add_argument("--cam-height", type=float, default=geometry.CAM_HEIGHT_M,
                         help="lens height above the floor, metres")
     parser.add_argument("--pitch", type=float, default=geometry.CAM_PITCH_DEG,
-                        help="camera tilt, degrees, nose up positive")
+                        help="camera tilt standing still, degrees, nose up positive (the page's "
+                             "'aim seen' with you 2-3 m away, all of you in view)")
     args = parser.parse_args()
 
     # Started in the background, SIGINT may be ignored: make both it and SIGTERM
@@ -394,6 +525,12 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"Open http://{host}:{args.http_port} (Ctrl-C to stop)"
           + ("  [dry run: no robot]" if args.dry_run else ""), flush=True)
+    LOGS.mkdir(exist_ok=True)
+    log_path = LOGS / time.strftime("follow_%Y%m%d_%H%M%S.csv")
+    log_file = open(log_path, "w", newline="", buffering=1)
+    log = csv.writer(log_file)
+    log.writerow(LOG_COLUMNS)
+    print(f"Logging every frame to {log_path}", flush=True)
 
     try:
         last_count, frame_id, fps = 0, 0, 0.0
@@ -405,6 +542,7 @@ def main():
                 time.sleep(0.002)
                 continue
             last_count = count
+            tilt = app.tilt()                  # the lean as the picture was taken, near enough
             result = model.track(frame, persist=True, classes=[PERSON], tracker=args.tracker,
                                  device=0, verbose=False)[0]
             now = time.monotonic()
@@ -412,17 +550,18 @@ def main():
             fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-3)
             last_t = now
             frame_id += 1
-            tracks = track_boxes(result)
-            app.step(frame_id, now, tracks, frame.shape[1], frame.shape[0], dt, fps)
+            people = [(i, box, look(frame, box)) for i, box in track_boxes(result)]
+            app.step(frame_id, now, people, frame.shape[1], frame.shape[0], dt, fps, tilt)
+            log.writerow(app.log_row(now))
 
             with app.lock:
-                selected, follow, view = app.selected, app.follow, dict(app.view)
-            image = draw(frame.copy(), tracks, selected, view, follow)
+                selected, follow, view, shown = app.selected, app.follow, dict(app.view), app.shown
+            image = draw(frame.copy(), shown, view, follow)
             ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
             if ok:
                 app.publish(frame_id, jpeg.tobytes())
             if now - last_print > 5:
-                print(f"{fps:.1f} fps, {len(tracks)} people, inference "
+                print(f"{fps:.1f} fps, {len(shown)} people, inference "
                       f"{result.speed['inference']:.0f} ms, selected {selected}, "
                       f"follow {'on' if follow else 'off'}", flush=True)
                 last_print = now
@@ -430,6 +569,7 @@ def main():
         pass
     finally:
         app.shutdown()
+        log_file.close()
         print("Stopped", flush=True)
 
 

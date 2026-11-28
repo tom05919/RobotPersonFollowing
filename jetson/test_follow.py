@@ -59,17 +59,31 @@ class TestFollow(unittest.TestCase):
         settle(ctrl, Target(0.0, 6.0))
         speed, turn = ctrl.update(None, DT)
         self.assertEqual(turn, 0.0)
-        self.assertAlmostEqual(speed, FollowController.MAX_SPEED - FollowController.ACCEL * DT)
+        self.assertAlmostEqual(speed, FollowController.MAX_SPEED - FollowController.BRAKE * DT)
         speed, turn = settle(ctrl, None)
         self.assertEqual((speed, turn), (0.0, 0.0))
 
     def test_rate_limit(self):
+        # Speeds up at ACCEL at most, slows down at BRAKE at most, and never goes
+        # from forward to backward (or back) in one step.
         ctrl = FollowController()
         last = 0.0
         for d in (6.0, 0.2, 6.0, 0.2) * 20:
             speed, _ = ctrl.update(Target(0.0, d), DT)
-            self.assertLessEqual(abs(speed - last), FollowController.ACCEL * DT + 1e-9)
+            slowing = abs(speed) < abs(last) or speed * last < 0
+            limit = (FollowController.BRAKE if slowing else FollowController.ACCEL) * DT
+            self.assertLessEqual(abs(speed - last), limit + 1e-9)
+            self.assertGreaterEqual(speed * last, -1e-12, "jumped across 0")
             last = speed
+
+    def test_brakes_harder_than_it_speeds_up(self):
+        ctrl = FollowController()
+        settle(ctrl, Target(0.0, 6.0))
+        speed, _ = ctrl.update(Target(0.0, FollowController.FOLLOW_DISTANCE), DT)
+        self.assertAlmostEqual(speed, FollowController.MAX_SPEED - FollowController.BRAKE * DT)
+        self.assertGreater(FollowController.BRAKE, FollowController.ACCEL)
+        first, _ = FollowController().update(Target(0.0, 6.0), DT)
+        self.assertAlmostEqual(first, FollowController.ACCEL * DT)
 
     def test_reset(self):
         ctrl = FollowController()

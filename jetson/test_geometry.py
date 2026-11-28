@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from geometry import PERSON_HEIGHT_M, bearing_deg, distance_m, pick_track   # noqa: E402
+from geometry import (PERSON_HEIGHT_M, _depth_from_height, bearing_deg, closer_than,  # noqa: E402
+                      distance_m, implied_pitch, pick_track)
 
 W, H = 1280, 720
 HFOV = 100.0
@@ -49,9 +50,9 @@ class TestDistance(unittest.TestCase):
             self.assertLess(box[3], H - 5)
             self.assertAlmostEqual(distance_m(box, W, H, HFOV, 0.40, 0.0), z, places=3)
 
-    def test_whole_person_ignores_camera_height(self):
+    def test_whole_person_barely_depends_on_camera_height(self):
         box = person_box(4.0)
-        self.assertAlmostEqual(distance_m(box, W, H, HFOV, 1.0, 0.0), 4.0, places=3)
+        self.assertAlmostEqual(distance_m(box, W, H, HFOV, 1.0, 0.0), 4.0, delta=0.05)
 
     def test_head_cut_off_uses_feet_on_floor(self):
         for z in (0.8, 1.0, 1.5):
@@ -69,6 +70,85 @@ class TestDistance(unittest.TestCase):
         x1, _, x2, y2 = person_box(1.5, cam_height_m=0.30)
         box = (x1, 0.0, x2, y2)
         self.assertAlmostEqual(distance_m(box, W, H, HFOV, 0.30, 0.0), 1.5, places=3)
+
+    def test_head_cut_off_never_further_than_its_visible_height_allows(self):
+        # The robot leans 8 deg forward and nobody told the maths (pitch 0): the
+        # feet ray alone puts a person 2 m away several metres off. The part of
+        # them in view is at most their whole height, which caps the answer.
+        x1, _, x2, y2 = person_box(2.0, pitch_deg=-8.0)
+        box = (x1, 0.0, x2, y2)
+        cap = _depth_from_height(0.0, y2, H, F, 0.40)
+        got = distance_m(box, W, H, HFOV, 0.40, 0.0)
+        self.assertLessEqual(got, cap + 1e-9)
+        self.assertGreater(got, 1.8)                     # short of the truth if anything: stops early
+        self.assertLess(got, 2.5)
+
+    def test_box_round_only_the_legs_goes_by_the_feet(self):
+        # Hip to feet, top not cut off: the box height alone says twice as far.
+        def row(z_m, h):
+            return H / 2 + F * (0.40 - h) / z_m
+        legs = (600.0, row(1.5, 0.85), 680.0, row(1.5, 0.0))
+        self.assertAlmostEqual(distance_m(legs, W, H, HFOV, 0.40, 0.0), 1.5, places=3)
+
+    def test_legs_box_with_the_aim_a_bit_off_is_not_read_twice_as_far(self):
+        # Level camera, the maths told 2-4 deg up: the feet say a bit too far,
+        # but still far nearer than "a whole 1.7 m person that size".
+        def row(z_m, h):
+            return H / 2 + F * (0.40 - h) / z_m
+        for z in (1.0, 1.5):
+            legs = (600.0, row(z, 0.85), 680.0, row(z, 0.0))
+            for aim_error, most in ((2.0, 1.3), (3.0, 1.5), (4.0, 1.7)):
+                with self.subTest(z=z, aim_error=aim_error):
+                    got = distance_m(legs, W, H, HFOV, 0.40, aim_error)
+                    self.assertLess(got, most * z)
+
+    def test_no_jump_in_distance_as_the_aim_error_grows(self):
+        # The lean reading wobbles a degree or two while driving: the distance
+        # it gives a whole person must change smoothly with it, not leap.
+        last = None
+        for tenth in range(0, 50):
+            box = person_box(2.5, pitch_deg=tenth / 10)
+            got = distance_m(box, W, H, HFOV, 0.40, 0.0)
+            if last is not None:
+                self.assertLess(abs(got - last), 0.05, f"aim error {tenth / 10} deg")
+            last = got
+
+    def test_whole_person_with_the_aim_believed_too_low(self):
+        # Camera 2 deg further up than the maths was told: the feet say 2.0 m,
+        # not off enough to mean the box is only part of them: the box height.
+        box = person_box(2.5, pitch_deg=2.0)
+        self.assertAlmostEqual(distance_m(box, W, H, HFOV, 0.40, 0.0), 2.5, delta=0.1)
+        # 4 deg: taken for part of them, so read short (it hangs back), never long.
+        box = person_box(2.5, pitch_deg=4.0)
+        got = distance_m(box, W, H, HFOV, 0.40, 0.0)
+        self.assertLess(got, 2.5)
+        self.assertGreaterEqual(got, 1.25)
+
+    def test_camera_aimed_up_but_maths_told_level_is_off_by_at_most_half(self):
+        # 10 deg aim error: the feet ray alone says 0.9 m for someone 3 m away.
+        # A box is never less than half a person, so no nearer than half the
+        # box height's answer: too far a gap, not a robot that stops dead.
+        box = person_box(3.0, pitch_deg=10.0)
+        got = distance_m(box, W, H, HFOV, 0.40, 0.0)
+        self.assertGreaterEqual(got, 0.5 * 3.0 - 1e-9)
+
+    def test_off_to_the_side_is_the_range_not_the_depth(self):
+        # 2 m away, 35 deg left: 1.64 m deep along the camera's axis.
+        rng, bearing = 2.0, math.radians(35)
+        depth = rng * math.cos(bearing)
+        cx = W / 2 - F * math.tan(bearing)
+        whole = person_box(depth, cx=cx)
+        self.assertAlmostEqual(distance_m(whole, W, H, HFOV, 0.40, 0.0), rng, places=3)
+        x1, _, x2, y2 = person_box(depth * 0.7, cx=cx)               # nearer: head cut off
+        self.assertAlmostEqual(distance_m((x1, 0.0, x2, y2), W, H, HFOV, 0.40, 0.0), rng * 0.7,
+                               places=3)
+
+    def test_head_cut_off_is_nearer_than_where_a_head_would_fit(self):
+        # Level camera, maths told it's aimed 10 deg up: the feet say much too
+        # far. A head above the picture means nearer than 1.3 m / tan(33.8 + 10).
+        x1, _, x2, y2 = person_box(1.5)
+        got = distance_m((x1, 0.0, x2, y2), W, H, HFOV, 0.40, 10.0)
+        self.assertLessEqual(got, 1.3 / math.tan(math.atan((H / 2) / F) + math.radians(10)) + 1e-9)
 
     def test_near_top_edge_counts_as_cut(self):
         x1, _, x2, y2 = person_box(1.0)
@@ -90,6 +170,47 @@ class TestDistance(unittest.TestCase):
 
     def test_empty_box_is_unknown(self):
         self.assertIsNone(distance_m((500, 300, 700, 300), W, H, HFOV, 0.40, 0.0))
+
+
+class TestCloserThan(unittest.TestCase):
+    """Feet below the picture: how far they can be at most."""
+
+    def test_feet_cut_off_close_up(self):
+        # The bottom of the picture meets the floor 0.60 m out (0.40 m lens, 33.8 deg down).
+        edge = 0.40 / math.tan(math.atan((H / 2) / F))
+        for z in (0.3, 0.5):
+            x1, y1, x2, _ = person_box(z)
+            box = (x1, max(y1, 0.0), x2, float(H))
+            got = closer_than(box, W, H, HFOV, 0.40, 0.0)
+            self.assertGreaterEqual(got, z)
+            self.assertLessEqual(got, edge + 1e-9)
+
+    def test_camera_tilted_down_sees_closer(self):
+        box = (500.0, 0.0, 780.0, float(H))
+        self.assertLess(closer_than(box, W, H, HFOV, 0.40, -10.0), closer_than(box, W, H, HFOV, 0.40, 0.0))
+
+    def test_bottom_edge_above_the_horizon_falls_back_on_the_height(self):
+        box = (500.0, 300.0, 780.0, float(H))                 # camera tilted far up
+        self.assertAlmostEqual(closer_than(box, W, H, HFOV, 0.40, 40.0),
+                               _depth_from_height(300.0, H, H, F, 0.40))
+
+    def test_feet_in_view_is_none(self):
+        self.assertIsNone(closer_than(person_box(2.5), W, H, HFOV, 0.40, 0.0))
+
+
+class TestImpliedPitch(unittest.TestCase):
+    """The camera's aim, worked out from a whole person in view."""
+
+    def test_aim_from_a_whole_person(self):
+        for pitch, z in ((-5.0, 3.5), (0.0, 2.5), (0.0, 4.0), (10.0, 1.5), (10.0, 3.0)):
+            with self.subTest(pitch=pitch, z=z):
+                box = person_box(z, pitch_deg=pitch)
+                self.assertAlmostEqual(implied_pitch(box, W, H, HFOV, 0.40), pitch, places=6)
+
+    def test_needs_head_and_feet_in_view(self):
+        x1, _, x2, y2 = person_box(1.2)
+        self.assertIsNone(implied_pitch((x1, 0.0, x2, y2), W, H, HFOV, 0.40))
+        self.assertIsNone(implied_pitch((500.0, 100.0, 700.0, float(H)), W, H, HFOV, 0.40))
 
 
 class TestPickTrack(unittest.TestCase):

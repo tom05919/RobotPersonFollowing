@@ -7,7 +7,6 @@ Commands go to a stand-in robot running the firmware's drive command
 import argparse
 import importlib.util
 import sys
-import time
 import types
 import unittest
 from pathlib import Path
@@ -21,10 +20,13 @@ for name in ("cv2", "ultralytics"):          # not needed for Follower; absent o
 import follow_person                         # noqa: E402
 from drive_cmd import DriveCmd               # noqa: E402
 from link import velocity_packet             # noqa: E402
+from test_geometry import person_box         # noqa: E402
 
 KEY_STOP = "$0,0,0,0,0,0,0,0,0,0#"
 W, H = 1280, 720
-PERSON = (7, (600.0, 300.0, 680.0, 700.0))   # whole body in frame, about 2.3 m away
+PERSON = (7, person_box(2.3), None)                 # whole body in frame, 2.3 m away
+LEG = (8, (590.0, person_box(2.3)[1] + 0.5 * (person_box(2.3)[3] - person_box(2.3)[1]),
+           630.0, person_box(2.3)[3]), None)        # YOLO's extra box on one leg
 FRAME_S = 0.1
 
 
@@ -35,6 +37,7 @@ class FakeRobot:
         self.cmd = DriveCmd()
         self.sent = []
         self.unplugged = False
+        self.angle, self.motors_off = 0.0, 0       # firmware angle (deg), Turn_Off()
 
     def drive(self, speed, turn):
         if self.unplugged:
@@ -55,7 +58,8 @@ class FakeRobot:
     @property
     def latest(self):
         return {"latched": int(self.cmd.latched()), "battery_mv": 12000,
-                "state": 14 if self.cmd.active() else 0}
+                "state": 14 if self.cmd.active() else 0, "angle_x100": round(self.angle * 100),
+                "motors_off": self.motors_off, "encoder_left": 0, "encoder_right": 0}
 
     @property
     def locked_out(self):
@@ -71,13 +75,16 @@ class TestFollower(unittest.TestCase):
         self.app = follow_person.Follower(args)
         self.robot = self.app.link = FakeRobot()
         self.frame_id = 0
+        self.now = 1000.0                    # the app's clock, moved on FRAME_S per frame
+        self.app.clock = lambda: self.now
 
     def frame(self, people, poll=True):
         """One processed frame, with the page polling /status as it does."""
         if poll:
             self.app.status()
         self.frame_id += 1
-        self.app.step(self.frame_id, time.monotonic(), people, W, H, FRAME_S, 10.0)
+        self.now += FRAME_S
+        self.app.step(self.frame_id, self.now, people, W, H, FRAME_S, 10.0, tilt_deg=self.app.tilt())
         self.robot.run(FRAME_S)
 
     def start_following(self):
@@ -132,7 +139,7 @@ class TestFollower(unittest.TestCase):
 
     def test_page_gone_turns_follow_off(self):
         self.start_following()
-        self.app.step(self.frame_id + 1, time.monotonic() + 10,
+        self.app.step(self.frame_id + 1, self.now + 10,
                       [PERSON], W, H, FRAME_S, 10.0)
         self.assertFalse(self.app.follow)
 
@@ -141,6 +148,138 @@ class TestFollower(unittest.TestCase):
         for _ in range(50):
             self.frame([PERSON])
         self.assertTrue(self.app.follow)
+
+    def test_robot_lean_corrected_in_distance(self):
+        # 1.5 m away, head out of frame, the robot leaning 6 deg forward as it
+        # speeds up: the camera looks 6 deg down. The telemetry's tilt fixes it.
+        x1, _, x2, y2 = person_box(1.5, pitch_deg=-6.0)
+        leaning = (7, (x1, 0.0, x2, y2), None)
+        self.frame([leaning])
+        self.app.select(self.frame_id, (x1 + x2) / 2, y2 - 50)
+        self.app.step(2, self.now, [leaning], W, H, FRAME_S, 10.0, tilt_deg=6.0)
+        self.assertAlmostEqual(self.app.view["distance_m"], 1.5, delta=0.02)
+        self.app.step(3, self.now, [leaning], W, H, FRAME_S, 10.0, tilt_deg=0.0)
+        self.assertGreater(self.app.view["distance_m"], 1.8, "no lean correction: should be off")
+
+    def test_unknown_distance_keeps_the_last_one_a_moment(self):
+        # Head cut off and feet above the horizon (a big lean the tilt didn't
+        # catch, or a bad box): no distance. Keep driving on the last one, not
+        # stop dead.
+        self.start_following()
+        speed = self.robot.sent[-1][0]
+        unknown = (7, (600.0, 0.0, 680.0, 350.0), None)
+        for _ in range(5):                   # 0.5 s
+            self.frame([unknown])
+        self.assertIsNone(follow_person.geometry.distance_m(unknown[1], W, H, 100.0, 0.4, 0.0))
+        self.assertGreaterEqual(self.robot.sent[-1][0], speed)
+        # The last one, less how far the robot drove since.
+        driven = sum(sp for sp, _ in self.robot.sent[-5:]) * FRAME_S
+        self.assertAlmostEqual(self.app.view["distance_m"], self.held_distance() - driven, delta=0.07)
+        for _ in range(15):                  # 2 s in all: gone stale, it slows
+            self.frame([unknown])
+        self.assertLess(self.robot.sent[-1][0], speed)
+
+    def test_renumbered_by_the_tracker_keeps_following(self):
+        self.start_following()
+        speed = self.robot.sent[-1][0]
+        renumbered = (12,) + PERSON[1:]
+        for _ in range(10):
+            self.frame([renumbered])
+        self.assertTrue(self.app.view["seen"])
+        self.assertGreater(self.robot.sent[-1][0], speed, "should still be speeding up")
+        self.assertEqual(self.app.status()["selected"], 12)
+
+    def test_click_on_a_leg_box_selects_the_whole_person(self):
+        self.frame([PERSON, LEG])
+        x1, y1, x2, y2 = LEG[1]
+        self.assertEqual(self.app.select(self.frame_id, (x1 + x2) / 2, (y1 + y2) / 2)["track_id"], 7)
+        self.frame([PERSON, LEG])
+        self.assertEqual([b for _, b, _ in self.app.shown], [PERSON[1]], "one box for one person")
+
+    def test_someone_right_up_close_makes_it_back_away(self):
+        self.start_following()
+        right_up_close = (7, (480.0, 0.0, 800.0, float(H)), None)   # head and feet out of frame
+        for _ in range(15):
+            self.frame([right_up_close])
+        self.assertLess(self.robot.sent[-1][0], 0, "should be backing away")
+
+    def test_shows_the_aim_it_sees_but_drives_on_pitch(self):
+        # Camera aimed 10 deg up, the app told level (--pitch 0). Seeing all of
+        # them, the page shows the aim the person implies, for setting --pitch;
+        # the distance still goes by --pitch (a leg box can fake that aim).
+        x1, y1, x2, y2 = person_box(2.5, pitch_deg=10.0)
+        self.frame([(7, (x1, y1, x2, y2), None)])
+        self.app.select(self.frame_id, (x1 + x2) / 2, (y1 + y2) / 2)
+        for i in range(40):
+            self.frame([(7, person_box(2.5 + 0.02 * (i % 5), pitch_deg=10.0), None)])
+        self.assertAlmostEqual(self.app.status()["aim_seen_deg"], 10.0, delta=0.5)
+        x1, _, x2, y2 = person_box(1.0)                        # level camera, head cut off
+        self.frame([(7, (x1, 0.0, x2, y2), None)])
+        self.assertAlmostEqual(self.app.view["distance_m"], 1.0, delta=0.02)
+
+    def test_a_box_round_one_leg_never_makes_it_drive_at_you(self):
+        # Camera level, 1.2 m away, only one leg boxed (0.22 m wide, hip to
+        # feet), for 5 s.
+        def row(h):
+            return H / 2 + follow_person.geometry._focal_px(W, 100.0) * (0.4 - h) / 1.2
+        half = follow_person.geometry._focal_px(W, 100.0) * 0.11 / 1.2
+        leg = (9, (640 - half, row(0.85), 640 + half, row(0.0)), None)
+        self.frame([leg])
+        self.app.select(self.frame_id, 640, (row(0.85) + row(0.0)) / 2)
+        self.app.start_follow()
+        for _ in range(50):
+            self.frame([leg])
+            self.assertLess(self.app.view["distance_m"], 1.5)
+        self.assertLessEqual(max(sp for sp, _ in self.robot.sent), 0.0)
+
+    def test_lean_is_measured_from_how_it_stands(self):
+        # The firmware reads +3 deg standing still (its IMU sits crooked): that
+        # isn't a lean. 1.5 m away, level camera, head cut off.
+        x1, _, x2, y2 = person_box(1.5)
+        me = (7, (x1, 0.0, x2, y2), None)
+        self.app.step(1, self.now, [me], W, H, FRAME_S, 10.0, tilt_deg=3.0)
+        self.app.select(1, (x1 + x2) / 2, y2 - 50)
+        for _ in range(30):
+            self.now += FRAME_S
+            self.app.step(self.frame_id, self.now, [me], W, H, FRAME_S, 10.0, tilt_deg=3.0)
+        self.assertAlmostEqual(self.app.view["distance_m"], 1.5, delta=0.03)
+        x1, _, x2, y2 = person_box(1.5, pitch_deg=-6.0)        # then it leans 6 deg more
+        self.now += FRAME_S
+        self.app.step(self.frame_id, self.now, [(7, (x1, 0.0, x2, y2), None)], W, H, FRAME_S, 10.0,
+                      tilt_deg=9.0)
+        self.assertAlmostEqual(self.app.view["distance_m"], 1.5, delta=0.05)
+
+    def test_standing_angle_learnt_only_while_balancing(self):
+        # Telemetry runs before the motors start and while it's held up: those
+        # angles aren't how it stands. Held at 12 deg, then balancing at 2 deg.
+        x1, _, x2, y2 = person_box(1.5)
+        me = (7, (x1, 0.0, x2, y2), None)
+        self.robot.angle, self.robot.motors_off = 12.0, 1
+        self.frame([me])
+        self.app.select(self.frame_id, (x1 + x2) / 2, y2 - 50)
+        for _ in range(10):
+            self.frame([me])
+        self.robot.angle, self.robot.motors_off = 2.0, 0
+        for _ in range(5):
+            self.frame([me])
+        self.assertAlmostEqual(self.app.view["lean_deg"], 0.0, delta=0.05)
+        self.assertAlmostEqual(self.app.view["distance_m"], 1.5, delta=0.03)
+
+    def test_box_shrinking_at_once_keeps_the_last_distance(self):
+        # Every 10th frame only leg boxes, ending above the feet: their distance
+        # is off, and no one moves fast enough to shrink their box that much.
+        z = 2.3
+        whole = (7, person_box(z), None)
+        x1, y1, x2, y2 = whole[1]
+        legs_only = (8, (x1 + 10, y1 + 0.45 * (y2 - y1), x2 - 10, y2 - 0.09 * (y2 - y1)), None)
+        self.frame([whole])
+        self.app.select(self.frame_id, (x1 + x2) / 2, (y1 + y2) / 2)
+        for i in range(30):
+            self.frame([legs_only] if i % 10 == 9 else [whole])
+            self.assertAlmostEqual(self.app.view["distance_m"], z, delta=0.02, msg=f"frame {i}")
+
+    def held_distance(self):
+        return follow_person.geometry.distance_m(PERSON[1], W, H, 100.0, 0.4, 0.0)
 
 
 if __name__ == "__main__":

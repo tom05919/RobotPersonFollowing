@@ -104,9 +104,15 @@ async function statusLoop() {
       const cmd = s.command ? signed(s.command[0], 2, " m/s ") + signed(s.command[1], 0, " deg/s")
                             : "none";
       const link = s.link + (s.link_error && s.link === "no robot" ? " (" + s.link_error + ")" : "");
+      // wheels: how fast the robot really goes. Asked to drive but wheels near 0 and
+      // lean well forward: something holds it back (the USB cables at full stretch?).
+      // aim seen: the camera tilt a whole person in view implies (for --pitch).
       statusLine.textContent =
-        `target ${target} | bearing ${signed(s.bearing_deg, 1, " deg")} | distance ${num(s.distance_m, 2, " m")}` +
-        ` | cmd ${cmd} | ${link} | battery ${num(s.battery_v, 2, " V")}` +
+        `target ${target} | bearing ${signed(s.bearing_deg, 1, " deg")}` +
+        ` | distance ${num(s.distance_m, 2, " m")}${s.distance_held ? " (held)" : ""}` +
+        ` | cmd ${cmd} | wheels ${signed(s.wheels_m_s, 2, " m/s")} | lean ${signed(s.lean_deg, 1, " deg")}` +
+        ` | aim seen ${signed(s.aim_seen_deg, 1, " deg")}` +
+        ` | ${link} | battery ${num(s.battery_v, 2, " V")}` +
         ` | latched ${s.latched == null ? "-" : s.latched ? "YES" : "no"} | ${s.fps.toFixed(1)} fps`;
     } catch (e) {
       statusLine.textContent = "no answer from the Jetson";
