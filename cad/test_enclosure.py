@@ -94,26 +94,73 @@ def test_jetson_parts_valid(tray, lid):
         assert len(part.solids().vals()) == 1
 
 
-def test_jetson_standoffs_on_holes(tray):
-    # a thin disc just under each hole must hit standoff material; just beside it, the pilot is empty
-    for x, y in E.JETSON_HOLES:
-        ring = E._cyl_z(E.J_STANDOFF_D - 0.5, -0.5, -0.1, x, y).cut(E._cyl_z(E.M25_PILOT_D + 0.4, -1, 0, x, y))
-        assert overlap(ring, tray) == pytest.approx(ring.val().Volume(), rel=1e-3)
-        assert overlap(E._cyl_z(E.M25_PILOT_D - 0.2, -3, -0.1, x, y), tray) == 0
+def test_base_posts_on_holes(tray):
+    # each stock-base support post is under a mounting hole and ends exactly at the base underside
+    for x, y in E.J_HOLES:
+        disc = E._cyl_z(E.BASE_POST_D - 0.5, E.BASE_BOT - 0.5, E.BASE_BOT - 0.1, x, y)
+        assert overlap(disc, tray) == pytest.approx(disc.val().Volume(), rel=1e-3)
+        assert overlap(E._cyl_z(E.BASE_POST_D + 4, E.BASE_BOT, E.BASE_BOT + 3, x, y), tray) == 0
+
+
+def test_lid_pegs_rest_on_stock_screws(lid):
+    for x, y in E.J_HOLES:
+        disc = E._cyl_z(E.PEG_D - 0.5, E.SCREW_TOP + 0.1, E.SCREW_TOP + 0.5, x, y)
+        assert overlap(disc, lid) == pytest.approx(disc.val().Volume(), rel=1e-3)
+        assert overlap(E._cyl_z(E.PEG_D + 2, E.SCREW_TOP - 2, E.SCREW_TOP, x, y), lid) == 0
 
 
 def test_devkit_fits(tray, lid):
     for part in E.jetson_dummy():
         assert overlap(part, tray) < 0.01, part.val().BoundingBox().center
-        assert overlap(part, lid) < 0.01
+        assert overlap(part, lid) < 0.01, part.val().BoundingBox().center
 
 
-def test_ports_reachable(tray):
-    # a plug-sized box in front of every I/O connector passes through the front wall
-    for name, (x0, x1, h) in E.IO_PORTS.items():
-        plug = E._box(x0 - 0.8, x1 + 0.8, -30, -1.5, E.J_TOP + 0.3, E.J_TOP + h + 0.8)
+def test_ports_reachable(tray, lid):
+    # a plug-sized box in front of every I/O connector clears the tray wall and the lid skirt
+    for name, (x0, x1, h, _) in E.IO_PORTS.items():
+        plug = E._box(x0 - 0.3, x1 + 0.3, -40, E.PORT_FACE_Y, E.PCB_TOP + 0.2, E.PCB_TOP + h + 0.4)
         assert overlap(plug, tray) == 0, name
+        assert overlap(plug, lid) == 0, name
 
+
+# ---- against the MakerWorld case that was printed and tested on a real kit
+REF_CASE = E.HERE.parent / "vendor" / "ref_cases" / "makerworld_3445740" / "jetson_orin_nano_case.step"
+needs_ref = pytest.mark.skipif(not REF_CASE.exists(), reason="reference case STEP not downloaded")
+
+
+@pytest.fixture(scope="module")
+def ref():
+    tray_ref, lid_ref = cq.importers.importStep(str(REF_CASE)).solids().vals()
+    return tray_ref, lid_ref
+
+
+@needs_ref
+def test_kit_space_no_tighter_than_reference(ref, tray, lid):
+    # the space the kit occupied in the proven case: our parts may not take any more of it
+    kit_space = E._box(-6.25, 98.25, -17.3, 72.75, E.BASE_BOT, E.FAN_TOP)
+    tray_ref, lid_ref = ref
+    assert overlap(tray, kit_space) <= overlap(tray_ref, kit_space) + 0.5
+    assert overlap(lid, kit_space) <= overlap(lid_ref, kit_space) + 0.5
+
+
+@needs_ref
+def test_port_openings_no_smaller_than_reference(ref, tray, lid):
+    tray_ref, lid_ref = ref
+    for x0, x1, zb in E.PORT_WINDOWS:
+        opening = E._box(x0 + 0.2, x1 - 0.2, -23, -17.3, E.BASE_BOT + 0.1, zb - 0.1)
+        assert overlap(opening, tray_ref) + overlap(opening, lid_ref) == 0   # it is open in the reference
+        assert overlap(opening, tray) == 0 and overlap(opening, lid) == 0
+
+
+@needs_ref
+def test_posts_pegs_grille_where_reference_has_them(ref):
+    tray_ref, lid_ref = ref
+    for x, y in E.J_HOLES:
+        assert overlap(E._cyl_z(5.0, E.BASE_BOT - 1, E.BASE_BOT - 0.1, x, y), tray_ref) > 15
+        assert overlap(E._cyl_z(4.0, E.SCREW_TOP + 0.1, E.SCREW_TOP + 1, x, y), lid_ref) > 10
+    # reference grille is open over our fan centre
+    core = E._cyl_z(20.0, E.LID_UNDER + 0.2, E.LID_UNDER + 1.8, *E.FAN_CENTER)
+    assert overlap(core, lid_ref) < 0.6 * core.val().Volume()
 
 def test_fan_grille_open(lid):
     # at least half the fan disc is open to the air
@@ -190,3 +237,10 @@ def test_3mf_roundtrip(tmp_path):
                - vs[a][1] * (vs[b][0] * vs[c][2] - vs[b][2] * vs[c][0])
                + vs[a][2] * (vs[b][0] * vs[c][1] - vs[b][1] * vs[c][0])) for a, b, c in tris) / 6
     assert vol == pytest.approx(shp.Volume(), rel=0.01)
+
+
+def test_camera_parts_unchanged():
+    # the camera holder and stand were signed off; case edits must not move them
+    assert E.camera_front().val().Volume() == pytest.approx(8589.8, abs=0.5)
+    assert E.camera_back().val().Volume() == pytest.approx(8754.1, abs=0.5)
+    assert E.stand().val().Volume() == pytest.approx(21665.6, abs=0.5)

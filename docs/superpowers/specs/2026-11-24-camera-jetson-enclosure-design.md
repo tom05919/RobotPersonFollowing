@@ -42,3 +42,13 @@ camera model) and hand-drawing in a GUI CAD tool (not reproducible from the repo
 - Clearances: 0.5 mm around PCBs, 0.3 mm on sliding fits.
 - Camera "up" follows the STEP model's +Z. If the image comes out upside down,
   flip it in software or rotate the board 180° in the shell (the holes are symmetric).
+
+## Revision 2026-11-27: Jetson case redone
+The first tray was sized for the bare 100 x 79 board, so the kit on its stock
+base (103 x 90.5) did not go in. The tray and lid now follow a proven case
+(makerworld.com/en/models/3445740, built against NVIDIA's dev-kit STEP and
+printed on a real kit): the kit stays on its base, the base rests on four posts
+under the mounting holes (86 x 58 pattern), and lid pegs press the stock screws
+down. Port heights, base pocket and fan grille match that case; ours adds 0.5 mm
+on the port tops, 0.25 mm a side in the pocket, a 3 mm lid with nut bosses for
+the camera stand, and no SSD-heatsink bay. Camera parts and stand unchanged.

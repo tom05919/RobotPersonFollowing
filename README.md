@@ -59,9 +59,9 @@ Optional: to use the compiler from your own terminal, add this to `~/.zshrc`:
 6. **Back up the factory flash:** Run Task → **Back up robot flash**.
 7. **Flash your own build:** Run Task → **Flash firmware to robot**.
    (If anything misbehaves, **Flash Yahboom factory firmware** restores it.)
-8. **Balance:** battery charged, power switch on. Standard Mode is the
-   default at power-up, so with no OLED just don't turn the wheels. Press
-   **KEY1** once (selects the mode), hold the robot upright, press **KEY1**
+8. **Balance:** battery charged, power switch on. Our firmware always runs
+   Standard Mode (Yahboom's wheel-turn mode menu is gone). Press
+   **KEY1** once (starts the control loop), hold the robot upright, press **KEY1**
    again (or set it down upright) and let go. Picking it up stops the motors;
    setting it down upright restarts them.
 9. **Move it (Bluetooth, no cable):** Run Task → **Drive robot (Bluetooth)**
@@ -218,7 +218,7 @@ dimension is a constant at the top of the file.
 ```
 python3 -m venv cad/.venv && cad/.venv/bin/pip install -r cad/requirements.txt
 cad/.venv/bin/python cad/enclosure.py     # -> cad/out/*.stl, *.step, *.3mf, all_parts.3mf (one plate), assembly.step, previews
-cad/.venv/bin/python -m pytest cad -q     # fit checks against the real camera STEP
+cad/.venv/bin/python -m pytest cad -q     # fit checks: camera STEP, kit envelope, reference case
 ```
 
 STLs come out already in print orientation (no supports needed); PETG or PLA,
@@ -231,12 +231,17 @@ Hardware:
 | 4 | M2 x 20 socket/pan head | camera front -> through PCB -> self-tap into back cover |
 | 1 | M3 x 20 bolt + M3 nut | tilt pivot (nut sits in the hex pocket; tighten to hold the angle) |
 | 4 | M3 x 10 bolt + M3 nut | stand base -> lid (nuts in the pockets under the lid) |
-| 4 | M3 x 10 self-tapping (or machine screw) | lid -> corner pillars |
-| 4 | M2.5 x 6 self-tapping | Jetson board -> tray standoffs |
+| 4 | M3 x 12 self-tapping (or machine screw) | lid -> tray side walls |
 
-The Jetson mounting holes and port positions were scaled off NVIDIA's
-carrier-board drawings (SP-11324-001, +-1 mm). Check `JETSON_HOLES` and
-`IO_PORTS` against your board with calipers before printing the tray.
+The Jetson stays on its stock black base: lower the kit into the tray (ports
+toward the open edge), the base sits on four posts, and four pegs in the lid
+press on the stock board screws when the lid goes on. Nothing screws into the
+Jetson. The pocket, posts, pegs, port heights and fan grille come from
+[this MakerWorld case](https://makerworld.com/en/models/3445740), which was
+designed against NVIDIA's official dev-kit STEP model and printed on a real
+kit; `pytest cad` checks ours against it when its STEP is in
+`vendor/ref_cases/makerworld_3445740/` (not in git). No opening for the 40-pin
+header.
 
 ## The Jetson
 

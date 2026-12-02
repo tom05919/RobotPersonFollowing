@@ -198,89 +198,91 @@ def _cyl_z(d, z0, z1, x=0.0, y=0.0):
 
 
 # ================================================================ Jetson case
-# Board frame (NVIDIA SP-11324-001 v1.3 Fig 4-1/4-2 orientation): origin at the
-# PCB corner by the DC jack, X along the I/O edge, Y away from it, z = 0 at the
-# PCB bottom. Hole positions and connector spans were scaled off NVIDIA's
-# drawings (+-1 mm) -- check them with calipers before printing.
-J_L, J_W, J_T = 100.0, 79.0, 1.57
-J_TOP = J_T                                   # PCB top surface
-JETSON_HOLES = [(4.1, 17.2), (90.2, 17.2), (4.1, 75.1), (90.2, 75.1)]
-UNDER_CLEAR = 6.0                             # parts under the PCB reach 4.3 mm
-# (x0, x1, height above PCB top) of the I/O-edge connectors; faces poke 1.5 mm past y = 0
-IO_PORTS = {
-    "dc_jack": (1.4, 10.6, 10.9),
-    "displayport": (13.7, 31.8, 6.7),
-    "usb_a_1": (34.9, 50.2, 16.7),
-    "usb_a_2": (51.9, 67.2, 16.7),
-    "rj45": (68.7, 85.2, 13.5),
-    "usb_c": (87.4, 96.6, 3.4),
-}
-PORT_MARGIN = 1.5                             # room for plug overmolds + drawing error
-HEATSINK = (19.2, 77.0, 39.3, 78.6)          # x0, x1, y0, y1
-FAN_CENTER = (48.0, 59.0)
+# Frame: NVIDIA's dev-kit model frame, as used by the MakerWorld case these
+# numbers come from (makerworld.com/en/models/3445740: designed against NVIDIA's
+# official STEP model and printed/tested on a real kit). Origin = the mounting
+# hole by the DC jack on the I/O edge, X along the I/O edge toward USB-C, Y away
+# from the ports, Z up. The kit stays on its stock black base: the base rests on
+# four posts under the mounting holes and pegs in the lid press the stock board
+# screws down, so nothing is screwed into the Jetson itself.
+J_HOLES = [(0.0, 0.0), (86.0, 0.0), (0.0, 58.0), (86.0, 58.0)]
+BASE_BOT = -4.9          # underside of the stock base = top of the support posts
+PCB_TOP = 1.72           # carrier board top surface
+SCREW_TOP = 2.67         # top of the stock board screws (the lid pegs rest on them)
+FAN_CENTER = (44.04, 42.02)
 FAN_D = 37.0
-FAN_TOP = J_TOP + 28.2
-HEADER_40 = (93.3, 98.5, 21.0, 72.0, 8.9)    # x0, x1, y0, y1, height
-BUTTONS = (21.0, 51.0)                       # back-edge button header x span (SD card nearby)
+FAN_TOP = 29.87
+# kit envelope used for fit checks/previews: stock base 103 x 90.5, board 100 x 79,
+# connector faces 1.5 mm past the board edge (NVIDIA SP-11324-001 Fig 4-1/4-2)
+KIT_BASE = (-5.6, 97.4, -18.6, 71.9)
+KIT_PCB = (-4.1, 95.9, -17.2, 61.8)
+PORT_FACE_Y = -18.7
+IO_PORTS = {             # x0, x1, height above PCB top, depth from the face
+    "dc_jack": (-2.7, 6.5, 10.9, 14.0),
+    "displayport": (9.6, 27.7, 6.7, 9.0),
+    "usb_a_1": (30.8, 46.1, 16.7, 17.5),
+    "usb_a_2": (47.8, 63.1, 16.7, 17.5),
+    "rj45": (64.6, 81.1, 13.5, 21.3),
+    "usb_c": (83.3, 92.5, 3.4, 7.5),
+}
+HEATSINK = (15.1, 72.9, 22.1, 61.4)   # x0, x1, y0, y1 (fins below the fan)
+HEADER_40 = (89.2, 94.4, 3.8, 54.8, 8.9)
 
-C_WALL = 2.5
-C_FLOOR = 2.5
-C_SIDE_CLR = 1.0
-C_FRONT_CLR = 2.0                             # connector faces poke out 1.5 mm
-CX0, CX1 = -C_SIDE_CLR, J_L + C_SIDE_CLR      # inner cavity
-CY0, CY1 = -C_FRONT_CLR, J_W + C_SIDE_CLR
-FLOOR_TOP = -UNDER_CLEAR
-FLOOR_BOT = FLOOR_TOP - C_FLOOR
-AIR_GAP = 5.0                                 # above the fan
-LID_UNDER = FAN_TOP + AIR_GAP                 # top of the tray walls
+# ---- case (reference values; ours adds PORT_EXTRA on the port tops and POCKET_EXTRA a side)
+OUT_X = (-13.25, 105.25)
+OUT_Y = (-21.0, 75.15)
+POCKET_EXTRA = 0.25
+POCKET_X = (-6.25 - POCKET_EXTRA, 98.25 + POCKET_EXTRA)
+POCKET_Y = (-17.3, 72.75 + POCKET_EXTRA)
+IO_WALL_Y = (-19.1, -17.3)            # plane of the tray's port wall and the lid skirt
+PORT_EXTRA = 0.5
+# skirt segments: x0, x1, bottom z (reference skirt bottom = just above each port);
+# the end segments run on to the pocket corners
+PORT_WINDOWS = [(-2.95, 8.08, 13.07), (8.08, 29.62, 8.96), (29.62, 64.58, 18.99),
+                (64.58, 82.35, 15.72), (82.35, 93.31, 5.58)]
+SKIRT_CLR = 0.15                      # x gap between skirt ends and the wall notch
+UNDER_BASE = 5.0                      # air under the stock base (feet, antenna leads)
+FLOOR_T = 2.5
+FLOOR_TOP = BASE_BOT - UNDER_BASE
+FLOOR_BOT = FLOOR_TOP - FLOOR_T
+BASE_POST_D = 6.0
+LID_UNDER = FAN_TOP + 5.6             # 5.6 mm air gap above the fan
 LID_T = 3.0
 LID_TOP = LID_UNDER + LID_T
-PILLAR_D = 9.0
-PILLAR_OFF = 1.0                              # pillar centre beyond the outer wall corner
+PEG_D = 5.0
+CASE_SCREWS = [(-9.75, -17.4), (101.75, -17.4), (-9.75, 71.55), (101.75, 71.55)]
 M3_PILOT_D = 2.6
-M25_PILOT_D = 2.2
-J_STANDOFF_D = 6.0
-GRILLE_D = 44.0
+CASE_SCREW_DEPTH = 14.0
+VENT_SIDE_Y = (25.0, 58.0)            # beside the heatsink fins
+VENT_Z = (14.0, 31.0)
+GRILLE_D = FAN_D
 HEX_AF = 5.0
 HEX_WEB = 1.4
-FOOT_W = 12.0                                 # floor tabs for bolting to the car (x sides)
+FOOT_W = 12.0                         # floor tabs for bolting to the car (x sides)
 FOOT_SLOT = (3.4, 12.0)
-STAND_AT = (50.0, 18.0)                       # stand base centre on the lid, port half
-
-
-def _outer():
-    return (CX0 - C_WALL, CX1 + C_WALL, CY0 - C_WALL, CY1 + C_WALL)
-
-
-def _pillar_xy():
-    x0, x1, y0, y1 = _outer()
-    o = PILLAR_OFF / 2 ** 0.5
-    return [(x0 - o, y0 - o), (x1 + o, y0 - o), (x0 - o, y1 + o), (x1 + o, y1 + o)]
-
-
-def _outline(z0, z1):
-    """Case outline (box + corner pillars) extruded z0..z1."""
-    x0, x1, y0, y1 = _outer()
-    s = _box(x0, x1, y0, y1, z0, z1)
-    for x, y in _pillar_xy():
-        s = s.union(_cyl_z(PILLAR_D, z0, z1, x, y))
-    return s
+STAND_AT = (45.0, 2.0)                # stand base centre on the lid, over the port half
 
 
 def jetson_dummy():
-    """Simplified dev kit (board, ports, heatsink+fan, 40-pin) for fit checks and previews."""
-    parts = [_box(0, J_L, 0, J_W, 0, J_T)]
-    for x0, x1, h in IO_PORTS.values():
-        parts.append(_box(x0, x1, -1.5, 14.0, J_TOP, J_TOP + h))
+    """Simplified kit on its stock base, for fit checks and previews."""
+    pcb_bot = PCB_TOP - 1.57
+    x0, x1, y0, y1 = KIT_BASE
+    parts = [_box(x0, x1, y0, y1, BASE_BOT, pcb_bot)]
+    x0, x1, y0, y1 = KIT_PCB
+    parts.append(_box(x0, x1, y0, y1, pcb_bot, PCB_TOP))
+    for px0, px1, h, depth in IO_PORTS.values():
+        parts.append(_box(px0, px1, PORT_FACE_Y, PORT_FACE_Y + depth, PCB_TOP, PCB_TOP + h))
     hx0, hx1, hy0, hy1 = HEATSINK
-    parts.append(_box(hx0, hx1, hy0, hy1, J_TOP + 10.5, FAN_TOP))
+    parts.append(_box(hx0, hx1, hy0, hy1, PCB_TOP + 10.5, FAN_TOP))
+    parts.append(_box(8.9, 78.9, 12.8, 57.8, PCB_TOP, PCB_TOP + 10.5))     # module
     x0, x1, y0, y1, h = HEADER_40
-    parts.append(_box(x0, x1, y0, y1, J_TOP, J_TOP + h))
-    parts.append(_box(13, 83, 30, 75, J_TOP + 3, J_TOP + 10.5))   # module
+    parts.append(_box(x0, x1, y0, y1, PCB_TOP, PCB_TOP + h))
+    for x, y in J_HOLES:                                                  # stock screw heads
+        parts.append(_cyl_z(PEG_D, PCB_TOP, SCREW_TOP, x, y))
     return parts
 
 
-def _vent_slots(axis, fixed0, fixed1, span, z0, z1, w=3.0, pitch=6.0):
+def _vent_slots(axis, fixed0, fixed1, span, z0, z1, w=3.0, pitch=5.0):
     """Vertical slots through a wall. axis='x' -> slots along x in a y-wall."""
     cuts = None
     a, b = span
@@ -295,39 +297,34 @@ def _vent_slots(axis, fixed0, fixed1, span, z0, z1, w=3.0, pitch=6.0):
 
 
 def jetson_tray():
-    x0, x1, y0, y1 = _outer()
-    tray = _outline(FLOOR_BOT, LID_UNDER)
-    tray = tray.cut(_box(CX0, CX1, CY0, CY1, FLOOR_TOP, LID_UNDER + 1))
+    x0, x1 = OUT_X
+    y0, y1 = OUT_Y
+    px0, px1 = POCKET_X
+    py0, py1 = POCKET_Y
+    tray = _box(x0, x1, y0, y1, FLOOR_BOT, LID_UNDER)
+    tray = tray.cut(_box(px0, px1, py0, py1, FLOOR_TOP, LID_UNDER + 1))
+    # in front of the port wall: open (ports sit back 0.4 mm from its face)
+    tray = tray.cut(_box(px0, px1, y0 - 1, IO_WALL_Y[0], FLOOR_TOP, LID_UNDER + 1))
+    # port wall drops to the base level (the stock base overhangs it); the lid skirt fills above
+    tray = tray.cut(_box(px0, px1, y0 - 1, py0 + 0.01, BASE_BOT, LID_UNDER + 1))
+    # posts the stock base sits on
+    for x, y in J_HOLES:
+        tray = tray.union(_cyl_z(BASE_POST_D, FLOOR_TOP - 0.1, BASE_BOT, x, y))
+    # lid screws (M3, self-tapping) in the side walls
+    for x, y in CASE_SCREWS:
+        tray = tray.cut(_cyl_z(M3_PILOT_D, LID_UNDER - CASE_SCREW_DEPTH, LID_UNDER + 1, x, y))
+    # exhaust vents beside the heatsink, both sides, and along the back
+    tray = tray.cut(_vent_slots("y", x0 - 1, px0 + 1, VENT_SIDE_Y, *VENT_Z))
+    tray = tray.cut(_vent_slots("y", px1 - 1, x1 + 1, VENT_SIDE_Y, *VENT_Z))
+    tray = tray.cut(_vent_slots("x", py1 - 1, y1 + 1, (2.0, 84.0), 8.0, VENT_Z[1], pitch=6.0))
     # floor tabs with slots, for bolting the case to the car
     for s, xe in ((-1, x0), (1, x1)):
         tab = _box(min(xe, xe + s * FOOT_W), max(xe, xe + s * FOOT_W), y0 + 10, y1 - 10, FLOOR_BOT, FLOOR_TOP)
         for yc in (y0 + 20, y1 - 20):
-            xc = xe + s * FOOT_W / 2
-            slot = (cq.Workplane("XY", origin=(xc, yc, FLOOR_BOT - 1))
-                    .slot2D(FOOT_SLOT[1], FOOT_SLOT[0], 90).extrude(C_FLOOR + 2))
+            slot = (cq.Workplane("XY", origin=(xe + s * FOOT_W / 2, yc, FLOOR_BOT - 1))
+                    .slot2D(FOOT_SLOT[1], FOOT_SLOT[0], 90).extrude(FLOOR_T + 2))
             tab = tab.cut(slot)
         tray = tray.union(tab)
-    # board standoffs (M2.5 self-tapping)
-    for x, y in JETSON_HOLES:
-        tray = tray.union(_cyl_z(J_STANDOFF_D, FLOOR_TOP - 0.1, 0.0, x, y))
-        tray = tray.cut(_cyl_z(M25_PILOT_D, FLOOR_BOT + 0.8, 1.0, x, y))
-    # lid screw pilots in the pillars
-    for x, y in _pillar_xy():
-        tray = tray.cut(_cyl_z(M3_PILOT_D, LID_UNDER - 12, LID_UNDER + 1, x, y))
-    # I/O edge: one window per connector (overlapping windows merge)
-    for px0, px1, h in IO_PORTS.values():
-        tray = tray.cut(_box(px0 - PORT_MARGIN, px1 + PORT_MARGIN, y0 - 1, CY0 + 1,
-                             0.5, J_TOP + h + PORT_MARGIN))
-    # 40-pin header side: window for jumper wires
-    hx0, hx1, hy0, hy1, hh = HEADER_40
-    tray = tray.cut(_box(CX1 - 1, x1 + 1, hy0 - 2, hy1 + 2, 0.5, J_TOP + hh + 6))
-    # back edge: button header + microSD access
-    tray = tray.cut(_box(BUTTONS[0] - 3, BUTTONS[1] + 3, CY1 - 1, y1 + 1, 0.5, J_TOP + 11))
-    # exhaust vents at heatsink height
-    vz0, vz1 = J_TOP + 13.5, LID_UNDER - 3
-    tray = tray.cut(_vent_slots("y", x0 - 1, CX0 + 1, (CY0 + 6, CY1 - 6), J_TOP + 3, vz1))       # left wall
-    tray = tray.cut(_vent_slots("y", CX1 - 1, x1 + 1, (CY0 + 6, CY1 - 6), vz0 + 4, vz1))        # right wall, above header window
-    tray = tray.cut(_vent_slots("x", CY1 - 1, y1 + 1, (CX0 + 6, CX1 - 6), vz0, vz1))            # back wall
     return tray
 
 
@@ -341,13 +338,13 @@ def _hex_grille(cx, cy, d, z0, z1):
         off = (px / 2) if j % 2 else 0.0
         x = -d / 2 - off
         while x <= d / 2:
-            if (x * x + y * y) ** 0.5 + r_hex <= d / 2:
+            if (x * x + y * y) ** 0.5 - r_hex <= d / 2:
                 pts.append((cx + x, cy + y))
             x += px
         y += py
         j += 1
-    return (cq.Workplane("XY", origin=(0, 0, z0)).pushPoints(pts)
-            .polygon(6, 2 * r_hex).extrude(z1 - z0)), len(pts)
+    hexes = cq.Workplane("XY", origin=(0, 0, z0)).pushPoints(pts).polygon(6, 2 * r_hex).extrude(z1 - z0)
+    return hexes.intersect(_cyl_z(d, z0, z1, cx, cy)), len(pts)
 
 
 def stand_mount():
@@ -367,16 +364,22 @@ def _stand_bolts_board():
 
 
 def jetson_lid():
-    lid = _outline(LID_UNDER, LID_TOP)
-    # locating lip inside the walls
-    lip = _box(CX0 + 0.3, CX1 - 0.3, CY0 + 0.3, CY1 - 0.3, LID_UNDER - 2.0, LID_UNDER + 0.1)
-    lip = lip.cut(_box(CX0 + 1.8, CX1 - 1.8, CY0 + 1.8, CY1 - 1.8, LID_UNDER - 3, LID_UNDER + 1))
-    lid = lid.union(lip)
-    for x, y in _pillar_xy():
+    lid = _box(OUT_X[0], OUT_X[1], OUT_Y[0], OUT_Y[1], LID_UNDER, LID_TOP)
+    for x, y in CASE_SCREWS:
         lid = lid.cut(_cyl_z(M3_CLEAR_D, LID_UNDER - 1, LID_TOP + 1, x, y))
-    # fan intake grille (stays inside the lip)
-    grille, _ = _hex_grille(FAN_CENTER[0], FAN_CENTER[1], GRILLE_D, LID_UNDER - 3, LID_TOP + 1)
-    lid = lid.cut(grille.intersect(_box(CX0 + 2.5, CX1 - 2.5, CY0 + 2.5, CY1 - 2.5, LID_UNDER - 4, LID_TOP + 2)))
+    # pegs that hold the stock board screws down
+    for x, y in J_HOLES:
+        lid = lid.union(_cyl_z(PEG_D, SCREW_TOP, LID_UNDER + 0.1, x, y))
+    # skirt closing the port wall above each connector
+    sy0, sy1 = IO_WALL_Y
+    last = len(PORT_WINDOWS) - 1
+    for i, (wx0, wx1, zb) in enumerate(PORT_WINDOWS):
+        a = POCKET_X[0] + SKIRT_CLR if i == 0 else wx0
+        b = POCKET_X[1] - SKIRT_CLR if i == last else wx1
+        lid = lid.union(_box(a, b, sy0, sy1, zb + PORT_EXTRA, LID_UNDER + 0.1))
+    # fan intake grille
+    grille, _ = _hex_grille(FAN_CENTER[0], FAN_CENTER[1], GRILLE_D, LID_UNDER - 1, LID_TOP + 1)
+    lid = lid.cut(grille)
     # stand bolts: M3 through, hex nut traps in bosses under the lid
     boss_h = 3.0
     for x, y in _stand_bolts_board():
@@ -384,10 +387,7 @@ def jetson_lid():
         lid = lid.cut(_cyl_z(M3_CLEAR_D, LID_UNDER - boss_h - 1, LID_TOP + 1, x, y))
         lid = lid.cut(cq.Workplane("XY", origin=(x, y, LID_UNDER - boss_h - 1))
                       .polygon(6, M3_NUT_AF / 0.8660254).extrude(M3_NUT_H + 1))
-    return lid
-
-
-# ================================================================ assembly / export
+    return lid# ================================================================ assembly / export
 def assembly_parts(tilt_deg=-10.0):
     """[(name, shape in board frame, rgb)] for the full stack."""
     m = stand_mount()
@@ -413,8 +413,8 @@ def print_parts():
 
 
 # where each part's footprint centre goes on a 256 x 256 mm plate (all five fit at once)
-PLATE = {"jetson_tray": (70.5, 53.5), "jetson_lid": (63.7, 160.7), "stand": (168.0, 19.0),
-         "camera_front": (167.5, 70.8), "camera_back": (167.5, 133.5)}
+PLATE = {"jetson_tray": (76.5, 53.5), "jetson_lid": (64.5, 155.0), "stand": (174.0, 19.5),
+         "camera_front": (173.5, 66.5), "camera_back": (151.5, 128.0)}
 
 
 def write_3mf(path, named_shapes):
