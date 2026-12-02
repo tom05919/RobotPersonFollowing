@@ -110,6 +110,28 @@ class TestTrials(unittest.TestCase):
         r = ev.trial(("blind-corner", "1+beacon", 0))
         self.assertGreater(r["beacon_readings"], 150)          # 10 Hz over 20 s
 
+    def test_stack_conditions_plug_in(self):
+        """Conditions 2+ come from jetson/stack.py; a stand-in shows the plumbing."""
+        import types
+        made, fed = [], []
+
+        class Fake(ev.Direct):
+            def beacon(self, reading):
+                fed.append(reading)
+
+        fake = types.ModuleType("stack")
+        fake.make_controller = lambda n: made.append(n) or Fake()
+        sys.modules["stack"] = fake
+        try:
+            self.assertIsNone(ev.available(["5+beacon"])["5+beacon"])
+            r = ev.trial(("hallway", "5+beacon", 0))
+        finally:
+            del sys.modules["stack"]
+        self.assertEqual(made, [5])
+        self.assertTrue(r["success"])
+        self.assertGreater(len(fed), 150)
+        self.assertIsNotNone(ev.available(["5"])["5"])          # gone again: skipped, with why
+
     def test_table(self):
         rows = [ev.trial(("hallway", "1", k)) for k in range(2)]
         text = ev.table(rows, ["hallway"], ["1"])
