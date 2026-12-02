@@ -33,6 +33,12 @@ Grid interface assumed (W0/W5 `Grid`): `origin` (x, y) of cell [0, 0]'s
 corner, `res` in m, and `free()`, `unknown()`, `occupied()` returning bool
 arrays indexed [iy, ix]; `distance_field()` (m to the nearest occupied cell)
 is used when present. `frontiers()` is used when present (list of (iy, ix)).
+
+For integration (W12): W5's `astar.travel_distance(grid, lost_xy, max_dist,
+through_unknown=True)` can replace walk_distance(), and
+`frontiers.find_frontiers()` gives standable viewpoints. W2's sim replays show
+the tracked person's own LiDAR shadow as a frontier; consider dropping
+frontiers inside that wedge while the person is still in view.
 """
 import heapq
 import math
