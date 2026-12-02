@@ -156,7 +156,8 @@ compdb:
 	  echo ']'; } | sed -e ':a' -e 'N' -e '$$!ba' -e 's/},\n]/}\n]/' > compile_commands.json
 	@echo "Wrote compile_commands.json ($(words $(C_SRCS)) files)"
 
-# Host tests for the HAL-free modules (APP/drive_cmd.c, APP/packet_parser.c),
+# Host tests for the HAL-free modules (APP/drive_cmd.c, APP/packet_parser.c,
+# APP/ultra_guard.c),
 # built with the Mac's own compiler, not the ARM one.
 HOST_CC ?= cc
 test:
@@ -164,6 +165,9 @@ test:
 	$(HOST_CC) -std=c11 -Wall -Wextra -IAPP -o $(BUILD)/host/test_drive_cmd \
 	  test/test_drive_cmd.c APP/drive_cmd.c APP/packet_parser.c -lm
 	$(BUILD)/host/test_drive_cmd
+	$(HOST_CC) -std=c11 -Wall -Wextra -IAPP -o $(BUILD)/host/test_ultra_guard \
+	  test/test_ultra_guard.c APP/ultra_guard.c
+	$(BUILD)/host/test_ultra_guard
 
 clean:
 	rm -rf $(BUILD)

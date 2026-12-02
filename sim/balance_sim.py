@@ -278,6 +278,7 @@ class Robot:
             0,       # latency: the sim computes instantly
             firmware.drive.cmd_speed(), firmware.drive.cmd_turn(), firmware.drive.latched(),
             0,       # ultrasonic: the model has no range sensor yet (0 = no reading)
+            0,       # ultrasonic stop: off, as on a robot with no sensor plugged in
         ]))
 
 
