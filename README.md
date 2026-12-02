@@ -155,6 +155,27 @@ and camera see but the robot can't bump.
   you at the blind corner and T-junction and pushes into the chair. That is
   the baseline. Other controllers plug in through `run_scenes.run()`.
 
+### The evaluation table (W13)
+
+`python3 sim/evaluate.py` runs every scenario of the plan (hallway, pillar,
+crossing, blind corner, T-junction, chair, bystander) under every condition,
+10 trials each on all CPUs (about a minute per two conditions), and prints the
+ablation table: success, identity switches, times lost and found again,
+following-distance error, closest approach to walls and obstacles, time
+touching them, and controller step time. `--scenes`, `--conditions`,
+`--trials` and `--out results.json` narrow it or save every trial.
+
+- Condition 1 is today's app (`FollowController`, no map). Conditions 2 to 6
+  come from `jetson/stack.py`'s `make_controller(n)` (W12) and are skipped,
+  with a note, until it exists.
+- `N+beacon` adds the simulated beacon (`sim/sim_beacon.py`): a direction to
+  you through walls, 10 Hz, 10° noise, 3% outliers. `5+beacon` against `5` is
+  the plan's "what the beacon is worth". `1+beacon` just turns toward it with
+  no map, which drives it into the wall at the blind corner.
+- Scoring uses the sim's truth. A controller can offer `estimate()` (who it
+  thinks it is following, odom x, y) for success and identity switches, and
+  `beacon(reading)` to take the beacon. Jetson load and fps are robot-only.
+
 ### Logging the robot and comparing it with the sim
 
 The firmware sends one CSV line every 5 ms on the USB-C port (230400 baud): tilt, gyro,
