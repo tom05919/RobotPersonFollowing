@@ -46,11 +46,14 @@ from sim_link import SimLink                  # noqa: E402
 W, H = 1280, 720
 FPS = 11.0                  # what the Jetson managed on test day
 DELAY = 0.1                 # s from the picture to the command
-# Aimed 10 deg up: you're in the picture head to toe at the follow distance, so
-# the distance comes from your height in it, which the robot's lean barely
-# changes. Level, your head is cut off from 1.9 m in, and the distance comes
-# from where your feet meet the floor, which the lean moves a lot.
-CAMERA = dict(hfov=100.0, height=0.40, pitch=10.0)  # MEASURE: placeholder lens and height
+# Aimed 10 deg down, as the test-day checklist asks for the 0.5 m gap: your
+# shoes stay in the picture down to about 0.45 m (0.55 m with the robot leaning
+# back 5 deg as it brakes). The distance then comes from where your feet meet
+# the floor, so it needs the right --pitch. Your head is cut off inside about
+# 3 m; further off, all of you is in view and the page's "aim seen" works.
+# Aimed 10 deg up (the old setting for 1.5 m), your feet leave the picture
+# inside about 0.9 m and it can only stop short and start again.
+CAMERA = dict(hfov=100.0, height=0.40, pitch=-10.0)  # MEASURE: placeholder lens and height
 APP_CAMERA = CAMERA
 LEVEL = dict(CAMERA, pitch=0.0)
 WALK = 0.4                  # m/s
@@ -95,38 +98,40 @@ class Scenario:
     app_camera: dict = field(default_factory=lambda: APP_CAMERA)  # what the app is told
     settle_after: float = 3.0                # gap checks start this long in
     gap_tolerance: float = 0.4               # ... within this of the follow distance
-    min_gap: float = 1.0                     # never closer than this
+    # Never closer than this. The wheels' front edge is ~0.1 m ahead of the axle
+    # and shoes ~0.15 m ahead of the ankles, so they touch at ~0.25 m.
+    min_gap: float = 0.35
     stall_limit: float = 0.5                 # s standing still with you over 2.2 m away
     aim_seen: float = None                   # the page's "aim seen" should end near this (deg)
 
 
 WALK_TURN = [(2.0, 7.0, 0.0), (7.0, 11.0, 90.0)]
-# Was 0.4. The balance retune of 2026-12-01 (stiffer upright loop) takes ~0.25 s
-# longer to lean into a start, so the robot is 5-7 cm further back while it
-# catches up after you start walking (worst at 5.1 s: 0.43-0.48 m, was 0.36-0.39).
-WALK_GAP = 0.5
+# Behind someone walking at WALK it lags by WALK / SPEED_GAIN = 0.44 m on top of
+# the gap (SPEED_GAIN went from 1.2 to 0.9 with the 0.5 m gap), a little more
+# as it slows for the turn: the gap is 0.95-1.15 m while you walk.
+WALK_GAP = 0.7
 SCENARIOS = [
     Scenario("walk", "you walk ahead, turn left, stop", path((1.5, 0.0), WALK_TURN), 16.0,
              settle_after=5.0, gap_tolerance=WALK_GAP),
     Scenario("far", "you stand 3.5 m away: it comes to you and stops at the gap",
              stand(3.5, 0.0), 12.0, settle_after=8.0, gap_tolerance=0.3),
-    # It brakes for how near you are, not how fast you're coming: walking
-    # straight at it while it drives at you, it gets to ~0.7 m.
+    # Walking straight at it while it drives at you: it brakes ahead for how
+    # fast the gap is shrinking (BRAKE_LOOKAHEAD_S) and stops at ~0.45 m.
     Scenario("come-closer", "you walk up to it from 3 m while it comes to you",
-             path((3.0, 0.0), [(1.0, 4.0, 180.0)]), 12.0, settle_after=8.0, min_gap=0.6),
+             path((3.0, 0.0), [(1.0, 4.0, 180.0)]), 12.0, settle_after=8.0),
     Scenario("renumbered", "the tracker gives you a new number every 2 s",
              path((1.5, 0.0), WALK_TURN), 16.0, detector="renumber", settle_after=5.0,
              gap_tolerance=WALK_GAP),
     Scenario("legs", "close up (head cut off) your legs become two new people, as on test day",
              path((3.0, 0.0), [(1.0, 4.0, 180.0), (7.0, 13.0, 0.0)]), 16.0, detector="legs",
-             settle_after=15.0, min_gap=0.6),
+             settle_after=15.0),
     # Level, the distance comes from the feet, and the leg boxes end a little
     # above them (see detect()): it reads you 10-15% too far close up.
-    # min_gap was 0.5: since the 2026-12-01 balance retune it leans back later
-    # when braking and gets to 0.47 m (was 0.55).
+    # Level, your shoes leave the picture inside ~0.6 m, so it holds a little
+    # further back; it gets to 0.36 m once, braking from your walking at it.
     Scenario("legs-level", "the same with the camera level, as on test day",
              path((3.0, 0.0), [(1.0, 4.0, 180.0), (7.0, 13.0, 0.0)]), 16.0, detector="legs",
-             camera=LEVEL, app_camera=LEVEL, settle_after=15.0, min_gap=0.45, gap_tolerance=0.75),
+             camera=LEVEL, app_camera=LEVEL, settle_after=15.0, gap_tolerance=0.75),
     Scenario("boxes-inside", "extra boxes on your legs inside your box; now and then only them",
              path((1.5, 0.0), WALK_TURN), 16.0, detector="nested", settle_after=5.0,
              gap_tolerance=WALK_GAP),
@@ -134,23 +139,27 @@ SCENARIOS = [
              path((1.5, 0.0), WALK_TURN), 20.0, hidden=(12.0, 15.0), settle_after=5.0,
              gap_tolerance=WALK_GAP),
     # Hidden behind someone it stops (it can't see what it would drive into),
-    # so you're further off when you come back out.
+    # so you're further off when you come back out: 1.5 m at 11 s.
     Scenario("someone-else", "someone in jeans stands in your path; you walk past them",
              path((1.5, 0.0), WALK_TURN), 16.0, someone=stand(3.5, 0.7), settle_after=5.0,
-             gap_tolerance=0.65),
+             gap_tolerance=1.1),
     Scenario("crossing", "someone in jeans walks across 1 m in front, hiding you a while",
              path((2.0, 0.0), [(2.0, 9.0, 0.0)]), 12.0,
              someone=path((3.0, 1.2), [(3.0, 12.0, -90.0)]), settle_after=10.5),
     Scenario("level-camera", "camera left level (as on test day): looser gap, still safe",
              path((1.5, 0.0), WALK_TURN), 16.0, camera=LEVEL, app_camera=LEVEL,
              settle_after=5.0, gap_tolerance=0.75),
-    # A wrong --pitch: it hangs back rather than runs at you, and the page's
-    # "aim seen" shows the right one to pass.
-    Scenario("aim-untold", "camera aimed 10 deg up, app told level: hangs back, aim seen 10",
-             path((1.5, 0.0), WALK_TURN), 16.0, app_camera=LEVEL, settle_after=5.0,
-             gap_tolerance=2.3, stall_limit=99.0, aim_seen=10.0),
-    Scenario("level-told-up", "camera level, app told 10 deg up: still safe, aim seen 0",
-             path((1.5, 0.0), WALK_TURN), 16.0, camera=LEVEL, settle_after=8.0,
+    # A wrong --pitch. The distance comes from your feet close up, so the
+    # error matters most there. Told it's aimed higher than it is, it thinks
+    # you're further and comes in closer: 5 deg off, to 0.38 m. (Not told at
+    # all, i.e. left at the default 0 with the camera 10 deg down, it gets to
+    # 0.25 m: too close. Pass --pitch.) Told lower, it hangs back. You start
+    # 3.5 m off, all of you in view, so the page's "aim seen" shows the right one.
+    Scenario("aim-off", "camera aimed 10 deg down, app told 5 down: a bit close, aim seen -10",
+             path((3.5, 0.0), WALK_TURN), 18.0, app_camera=dict(CAMERA, pitch=-5.0),
+             settle_after=13.0, aim_seen=-10.0),
+    Scenario("level-told-down", "camera level, app told 10 deg down: hangs back, aim seen 0",
+             path((3.5, 0.0), WALK_TURN), 18.0, camera=LEVEL, settle_after=13.0,
              gap_tolerance=0.75, aim_seen=0.0),
 ]
 
@@ -432,7 +441,7 @@ def main():
         r = run(s, verbose=a.verbose)
         bad = failures(s, r)
         bad_any |= bool(bad)
-        print(f"{s.name:13s} {'FAIL: ' + '; '.join(bad) if bad else 'PASS'}"
+        print(f"{s.name:15s} {'FAIL: ' + '; '.join(bad) if bad else 'PASS'}"
               f"   (closest {r['min_gap']:.2f} m, final gap {r['final_gap']:.2f} m)  {s.about}")
     return 1 if bad_any else 0
 
