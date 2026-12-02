@@ -119,13 +119,17 @@ Where the numbers come from (details in the comments of `balance_car.xml` and
 | **Still estimates** | body pitch inertia (the two fits disagreed: 0.0013 and 0.0045 kg·m², kept the 0.0011 box estimate); motor stall torque (datasheet; the fits wanted 0.3-0.5x of it); IMU height; centre of mass front/back |
 | **Not modelled** | gearbox backlash, sensor noise, battery sag, pick-up detection |
 
-How close it is: started from the robot's state with the robot's own motor
-commands, the sim's next 0.3 s is 2.5-6 times closer to the robot than with
-the old guessed model, on both push logs. Standing still, it wobbles at 1.5 Hz
-with 1.2° swings; the robot wobbles at 1.1-2.1 Hz with 0.65-1.4° swings,
-depending on the moment. It stands with its filtered tilt at 1.7° on average,
-the robot at 0.2°. Driving speed is 0.46 m/s (the firmware's target); a
-0.5 s turn tap turns about 30° (the robot about 45°, by eye).
+How close it is (bare robot, gains 9600/48/6200/31; figures and tables in
+`docs/figures/sim_fit/`): started from the robot's state with the robot's own
+motor commands, the sim's next 0.3 s is 2.5-6 times closer to the robot than
+with the old guessed model, on both push logs. Standing still does not match.
+The robot sways smoothly, repeating every 1.3 s, with 0.7° tilt swings and
+2.3 cm of travel. The sim sticks and lurches, repeating every 3.4 s, with 1.2°
+swings and 8 cm of travel, because its low-speed friction and dead-zone model
+is wrong (see `docs/2026-12-01-balance-sim-to-real.md` for what that later
+cost). It stands with its filtered tilt at 1.7° on average, the robot at 0.2°.
+Driving speed is 0.46 m/s (the firmware's target); a 0.5 s turn tap turns
+about 30° (the robot about 45°, by eye).
 
 ### Logging the robot and comparing it with the sim
 
