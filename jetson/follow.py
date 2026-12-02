@@ -18,9 +18,11 @@ def _clamp(v, lo, hi):
 
 
 class FollowController:
-    FOLLOW_DISTANCE = 1.5   # m, the gap it keeps
+    FOLLOW_DISTANCE = 0.5   # m, the gap it keeps
     TURN_GAIN = 2.0         # deg/s of turn per degree off-centre
-    SPEED_GAIN = 1.2        # m/s per metre too far (sim: 0.35 m behind a 0.4 m/s walker)
+    SPEED_GAIN = 0.9        # m/s per metre of gap error
+    BRAKE_LOOKAHEAD_S = 0.8 # allow time for the balancing chassis to slow
+    RANGE_FILTER_S = 0.35   # smooth the frame-to-frame change in estimated distance
     MAX_SPEED = 0.5         # m/s, the firmware's limit too
     MAX_REVERSE = 0.2       # m/s backing away from someone too close
     MAX_TURN = 120.0        # deg/s, the firmware's limit
@@ -29,18 +31,33 @@ class FollowController:
     BEARING_STOP = 45.0     # deg: forward speed shrinks to 0 this far off-centre
 
     def __init__(self):
-        self.speed = 0.0
+        self.reset()
 
     def reset(self):
         self.speed = 0.0
+        self.last_range = None
+        self.range_rate = 0.0
 
     def update(self, target, dt):
         """target: Target, or None when the person isn't seen. Returns (m/s, deg/s)."""
         if target is None:
+            self.last_range = None
+            self.range_rate = 0.0
             wanted, turn = 0.0, 0.0
         else:
             turn = _clamp(self.TURN_GAIN * target.bearing_deg, -self.MAX_TURN, self.MAX_TURN)
-            wanted = _clamp(self.SPEED_GAIN * (target.distance_m - self.FOLLOW_DISTANCE),
+            distance = target.distance_m
+            if self.last_range is not None and dt > 0:
+                # A single jump in box size can imply an impossible closing speed.
+                rate = _clamp((distance - self.last_range) / dt, -1.0, 1.0)
+                self.range_rate += min(dt / self.RANGE_FILTER_S, 1.0) * (rate - self.range_rate)
+            self.last_range = distance
+            error = distance - self.FOLLOW_DISTANCE
+            if error > 0:
+                # Brake earlier if the gap is already shrinking. Reverse only
+                # when the current estimate actually puts them inside the gap.
+                error = max(0.0, error + self.BRAKE_LOOKAHEAD_S * min(0.0, self.range_rate))
+            wanted = _clamp(self.SPEED_GAIN * error,
                             -self.MAX_REVERSE, self.MAX_SPEED)
             wanted *= max(0.0, 1.0 - abs(target.bearing_deg) / self.BEARING_STOP)
         v = self.speed

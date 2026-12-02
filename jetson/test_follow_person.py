@@ -196,11 +196,22 @@ class TestFollower(unittest.TestCase):
         self.frame([PERSON, LEG])
         self.assertEqual([b for _, b, _ in self.app.shown], [PERSON[1]], "one box for one person")
 
-    def test_someone_right_up_close_makes_it_back_away(self):
+    def test_clipped_feet_cancel_a_previous_forward_command(self):
         self.start_following()
         right_up_close = (7, (480.0, 0.0, 800.0, float(H)), None)   # head and feet out of frame
+        before = self.robot.sent[-1][0]
+        self.frame([right_up_close])
+        self.assertLess(self.robot.sent[-1][0], before)
+        self.assertIsNone(self.app.view["distance_m"])
         for _ in range(15):
             self.frame([right_up_close])
+        self.assertEqual(self.robot.sent[-1][0], 0.0)
+
+    def test_clipped_feet_inside_the_requested_gap_make_it_back_away(self):
+        self.start_following()
+        self.app.args.pitch = -20  # bottom of the picture meets the floor inside 0.5 m
+        for _ in range(15):
+            self.frame([(7, (480.0, 0.0, 800.0, float(H)), None)])
         self.assertLess(self.robot.sent[-1][0], 0, "should be backing away")
 
     def test_shows_the_aim_it_sees_but_drives_on_pitch(self):
@@ -217,19 +228,20 @@ class TestFollower(unittest.TestCase):
         self.frame([(7, (x1, 0.0, x2, y2), None)])
         self.assertAlmostEqual(self.app.view["distance_m"], 1.0, delta=0.02)
 
-    def test_a_box_round_one_leg_never_makes_it_drive_at_you(self):
-        # Camera level, 1.2 m away, only one leg boxed (0.22 m wide, hip to
+    def test_one_leg_inside_the_gap_never_makes_it_drive_at_you(self):
+        # Camera level at 0.2 m, person 0.45 m away, one leg boxed (0.22 m wide, hip to
         # feet), for 5 s.
+        self.app.args.cam_height = 0.2
         def row(h):
-            return H / 2 + follow_person.geometry._focal_px(W, 100.0) * (0.4 - h) / 1.2
-        half = follow_person.geometry._focal_px(W, 100.0) * 0.11 / 1.2
+            return max(0.0, H / 2 + follow_person.geometry._focal_px(W, 100.0) * (0.2 - h) / 0.45)
+        half = follow_person.geometry._focal_px(W, 100.0) * 0.11 / 0.45
         leg = (9, (640 - half, row(0.85), 640 + half, row(0.0)), None)
         self.frame([leg])
         self.app.select(self.frame_id, 640, (row(0.85) + row(0.0)) / 2)
         self.app.start_follow()
         for _ in range(50):
             self.frame([leg])
-            self.assertLess(self.app.view["distance_m"], 1.5)
+            self.assertAlmostEqual(self.app.view["distance_m"], 0.45, places=2)
         self.assertLessEqual(max(sp for sp, _ in self.robot.sent), 0.0)
 
     def test_lean_is_measured_from_how_it_stands(self):

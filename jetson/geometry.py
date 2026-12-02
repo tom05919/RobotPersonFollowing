@@ -13,6 +13,7 @@ CAM_HEIGHT_M = 0.40       # MEASURE: lens above the floor (127 mm mast on the Je
 CAM_PITCH_DEG = 0.0       # MEASURE: camera tilt standing still, nose up positive (the follow
                           # page shows the aim a whole person implies: "aim seen")
 EDGE_MARGIN_PX = 4        # a box edge this close to the frame edge counts as cut off
+FOOT_MARGIN = 0.04        # leg boxes can end about 3% of the image above cropped feet
 PART_RATIOS = (0.6, 0.85)  # feet nearer than the box height says by this much: from all of
                           # them (0.85) to only part of them (0.6), blended in between so the
                           # distance never jumps as the lean reading wobbles. Legs: 0.5
@@ -83,7 +84,7 @@ def distance_m(box, frame_w, frame_h, hfov_deg, cam_height_m, pitch_deg):
     f = _focal_px(frame_w, hfov_deg)
     to_range = 1 / math.cos(math.radians(bearing_deg((x1 + x2) / 2, frame_w, hfov_deg)))
     top_cut = y1 <= EDGE_MARGIN_PX
-    bottom_cut = y2 >= frame_h - EDGE_MARGIN_PX
+    bottom_cut = y2 >= frame_h * (1 - FOOT_MARGIN)
     if bottom_cut:
         return None
     from_height = _depth_from_height(y1, y2, frame_h, f, cam_height_m)  # head cut off: the most
@@ -115,12 +116,12 @@ def closer_than(box, frame_w, frame_h, hfov_deg, cam_height_m, pitch_deg):
     and they're nearer than if all of them were the box's height in the picture.
     """
     x1, y1, x2, y2 = box
-    if y2 < frame_h - EDGE_MARGIN_PX or y2 - y1 <= 0:
+    if y2 < frame_h * (1 - FOOT_MARGIN) or y2 - y1 <= 0:
         return None
     f = _focal_px(frame_w, hfov_deg)
     to_range = 1 / math.cos(math.radians(bearing_deg((x1 + x2) / 2, frame_w, hfov_deg)))
     bound = _depth_from_height(y1, y2, frame_h, f, cam_height_m)
-    edge_below_horizon = math.atan((frame_h / 2) / f) - math.radians(pitch_deg)
+    edge_below_horizon = math.atan((min(y2, frame_h) - frame_h / 2) / f) - math.radians(pitch_deg)
     if edge_below_horizon > 0:
         bound = min(bound, cam_height_m / math.tan(edge_below_horizon))
     return bound * to_range

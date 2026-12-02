@@ -189,6 +189,14 @@ class TestCloserThan(unittest.TestCase):
         box = (500.0, 0.0, 780.0, float(H))
         self.assertLess(closer_than(box, W, H, HFOV, 0.40, -10.0), closer_than(box, W, H, HFOV, 0.40, 0.0))
 
+    def test_leg_box_ending_just_above_bottom_gives_only_an_upper_bound(self):
+        y2 = 0.97 * H
+        box = (500.0, 80.0, 710.0, y2)
+        self.assertIsNone(distance_m(box, W, H, HFOV, 0.40, 0.0))
+        depth = 0.40 * F / (y2 - H / 2)
+        bearing = math.radians(bearing_deg(605.0, W, HFOV))
+        self.assertAlmostEqual(closer_than(box, W, H, HFOV, 0.40, 0.0), depth / math.cos(bearing))
+
     def test_bottom_edge_above_the_horizon_falls_back_on_the_height(self):
         box = (500.0, 300.0, 780.0, float(H))                 # camera tilted far up
         self.assertAlmostEqual(closer_than(box, W, H, HFOV, 0.40, 40.0),

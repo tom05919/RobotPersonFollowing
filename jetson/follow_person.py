@@ -267,8 +267,13 @@ class Follower:
                                               pitch - lean)
                 age = now - self.last_distance_at
                 kept = None if self.last_distance is None else self.last_distance - self.driven
-                if distance is None and closer is not None and closer < FollowController.FOLLOW_DISTANCE:
-                    distance = closer          # feet below the picture: too close, back off
+                if closer is not None:
+                    # Feet below the picture give only an upper bound. Brake
+                    # unless even that bound puts the person inside the gap.
+                    self.last_distance = None
+                    self.last_distance_at = float("-inf")
+                    if closer < FollowController.FOLLOW_DISTANCE:
+                        distance = closer
                 elif self._shrunk(box, now) and age <= SHRUNK_HOLD_S:
                     distance, held = kept, True   # only part of them boxed
                 elif distance is not None:

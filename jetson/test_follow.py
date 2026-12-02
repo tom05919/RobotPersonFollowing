@@ -21,7 +21,7 @@ def settle(ctrl, target, seconds=5.0):
 
 class TestFollow(unittest.TestCase):
     def test_centred_at_distance_is_still(self):
-        speed, turn = settle(FollowController(), Target(0.0, FollowController.FOLLOW_DISTANCE))
+        speed, turn = settle(FollowController(), Target(0.0, 0.5))
         self.assertAlmostEqual(speed, 0.0, places=3)
         self.assertAlmostEqual(turn, 0.0, places=3)
 
@@ -46,6 +46,15 @@ class TestFollow(unittest.TestCase):
         speed, _ = settle(FollowController(), Target(0.0, 0.3))
         self.assertLess(speed, 0)
         self.assertGreaterEqual(speed, -FollowController.MAX_REVERSE)
+
+    def test_closing_gap_brakes_before_reaching_half_a_metre(self):
+        ctrl = FollowController()
+        settle(ctrl, Target(0.0, 2.0))
+        for step in range(1, 16):
+            speed, _ = ctrl.update(Target(0.0, 2.0 - 0.07 * step), 0.1)
+            self.assertGreaterEqual(speed, 0)
+        steady, _ = settle(FollowController(), Target(0.0, 0.95))
+        self.assertLess(speed, steady / 2)
 
     def test_off_centre_slows_forward(self):
         ahead, _ = settle(FollowController(), Target(0.0, 3.0))
