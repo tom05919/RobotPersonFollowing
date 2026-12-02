@@ -1,5 +1,9 @@
 # After milestone 1: finding people again and driving around things — roadmap
 
+> **Replaced on 2026-12-02** by `2026-12-02-beacon-free-following-and-search-plan.md`,
+> written once the sensor was chosen (an LD19 2D LiDAR). This file is kept as the
+> earlier reasoning.
+
 Milestone 1 (`docs/superpowers/plans/2026-11-26-milestone1-jetson-drives-robot.md`)
 follows a person the camera can see. This is the plan for the hard part: keep
 following when they leave the view (around a corner, behind something), get
