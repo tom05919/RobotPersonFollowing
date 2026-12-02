@@ -258,7 +258,7 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
 | `jetson/follow_person.py` | Click a person in the browser, the robot follows them |
 | `jetson/topdown.py` | Top-down view data (scan, map, person estimate, route, goal) and its `/world` endpoint; drawn by `topdown.js` on the follow page or `/topdown` |
-| `jetson/topdown_replay.py` | Play a recorded top-down log in the browser, or `--demo` for a made-up run |
+| `jetson/topdown_replay.py` | Play a recorded top-down log in the browser, a sim scene run (`--sim RUN.npz`), or `--demo` |
 | `jetson/setup/ch341.sh` | Builds/installs the USB driver the Jetson lacks for the robot's CH340 chip |
 
 The firmware takes `$V,<speed mm/s>,<turn deg/s>#` (forward and left

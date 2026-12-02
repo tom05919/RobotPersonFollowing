@@ -3,12 +3,21 @@
     python3 jetson/topdown_replay.py RUN.jsonl [--speed 2] [--port 8001]
     python3 jetson/topdown_replay.py --demo
     python3 jetson/topdown_replay.py --demo --write demo.jsonl     # just save it
+    python3 jetson/topdown_replay.py --sim logs/scenes/blind-corner.npz
 
 then open http://localhost:8001. The run loops.
 
 RUN.jsonl is what topdown.Feed(record_to=...) writes: one /world snapshot a
 line (see topdown.py). The sim (W2) and the evaluation runs (W13) can write
 the same file with Feed, so any run can be looked at here.
+
+--sim plays a run saved by the sim's scene runner (sim/run_scenes.py --log):
+its simulated LD19 scans, the robot's pose, and a log-odds map built from the
+scans here (rays the sim says hit a person stay out of it; floor hits from
+the lean go in, as they would without a tilt filter). There's no person
+estimator or goal selector yet, so the person drawn is the sim's truth, amber
+whenever the sim's camera can't see them, and no goal or route is drawn. Read
+with numpy only, so it needs nothing from sim/.
 
 --demo makes up a run with no physics: an L-shaped hallway with a chair and a
 bystander, a person walking round the corner at 0.5 m/s, and a robot trailing
@@ -117,8 +126,12 @@ def legs(centre, heading):
     return [(tuple(c + side), LEG_R), (tuple(c - side), LEG_R)]
 
 
-def mark(grid, origin, odom_angles, ranges, people_xy):
-    """Log-odds update: each beam's cells free, its end occupied (not on people)."""
+def mark(grid, origin, odom_angles, ranges, people_xy=(), skip=None):
+    """Log-odds update: each beam's cells free, its end occupied (not on people).
+
+    people_xy: ends this close to a person aren't marked; skip: a mask over the
+    rays whose ends aren't marked either (the sim says they hit a person).
+    """
     ok = np.isfinite(ranges)
     a, r = odom_angles[ok], ranges[ok]
     step = grid.res / 2
@@ -130,7 +143,7 @@ def mark(grid, origin, odom_angles, ranges, people_xy):
     rc = rc[grid.in_bounds(rc)]
     grid.log_odds[rc[:, 0], rc[:, 1]] -= 0.4
     ends = origin + r[:, None] * dirs
-    near = np.zeros(len(ends), bool)
+    near = np.zeros(len(ends), bool) if skip is None else np.asarray(skip, bool)[ok]
     for p in people_xy:                  # people stay out of the static map
         near |= np.hypot(*(ends - np.asarray(p)).T) < 0.35
     rc = np.unique(grid.to_cell(ends[~near]), axis=0)
@@ -205,6 +218,69 @@ def demo_run(seconds=26.0):
     return snaps
 
 
+# ------------------------------------------------------------ a sim run (W2)
+
+SIM_HIDDEN = {0: "none", 1: "pedestrian", 2: "structure", 3: "out of view"}  # run_scenes HIDDEN_CODES
+SIM_GRID_MARGIN = 0.5                   # m of map round everything the run visits or sees
+SIM_GRID_MAX = 20.0                     # m: the map's side at most (400 x 400 cells)
+
+
+def _latest(rows, t):
+    """Index of the last row with rows[:, 0] <= t (rows sorted by time), or None (use row 0)."""
+    i = int(np.searchsorted(rows[:, 0], t, side="right")) - 1
+    return i if i >= 0 else None
+
+
+def sim_run(path, rate=RATE):
+    """Snapshots from a sim/run_scenes.py log (.npz), one per LiDAR scan (10 a second)."""
+    z = np.load(path, allow_pickle=False)
+    scene = json.loads(str(z["scene"]))
+    pose_rows, people_rows, sight = z["pose"], z["people"], z["sight"]
+    ids = sorted({int(i) for i in people_rows[:, 1]})
+    per_person = {i: people_rows[people_rows[:, 1] == i] for i in ids}
+    you = per_person.get(0)
+    you_sight = sight[sight[:, 1] == 0] if len(sight) else sight
+
+    # The map covers everything the run visits or the LiDAR sees (up to SIM_GRID_MAX).
+    xy = [pose_rows[:, 1:3]] + [p[:, 2:4] for p in per_person.values()]
+    for k in range(len(z["scan_t0"])):
+        row = pose_rows[_latest(pose_rows, z["scan_t0"][k]) or 0]
+        a, r = z["scan_angles"][k] + row[3], z["scan_ranges"][k]
+        ok = np.isfinite(r)
+        xy.append(np.column_stack((row[1] + r[ok] * np.cos(a[ok]), row[2] + r[ok] * np.sin(a[ok]))))
+    xy = [a for a in xy if len(a)]
+    lo, hi = np.min([a.min(axis=0) for a in xy], axis=0), np.max([a.max(axis=0) for a in xy], axis=0)
+    size = min(float(np.max(hi - lo)) + 2 * SIM_GRID_MARGIN, SIM_GRID_MAX)
+    grid = Grid.empty(center=tuple((lo + hi) / 2), size_m=size)
+
+    snaps, trail = [], []
+    for k, t0 in enumerate(z["scan_t0"]):
+        row = pose_rows[_latest(pose_rows, t0) or 0]
+        pose = Pose2D(*row)
+        scan = Scan(t0=t0, angles=z["scan_angles"][k], ranges=z["scan_ranges"][k],
+                    strength=z["scan_strength"][k], stamps=z["scan_stamps"][k])
+        odom = scan.angles + pose.heading
+        mark(grid, np.array([pose.x, pose.y]), odom, scan.ranges, skip=z["scan_person"][k] >= 0)
+
+        person, others = None, []
+        for i, rows in per_person.items():
+            _, _, x, y, heading, speed = rows[_latest(rows, t0) or 0]
+            if i != 0:
+                others.append((x, y))
+                continue
+            s = _latest(you_sight, t0) if len(you_sight) else None
+            seen = bool(you_sight[s, 2]) if s is not None else False
+            hidden = SIM_HIDDEN.get(int(you_sight[s, 3]), "none") if s is not None else "none"
+            trail = [p for p in trail if p[0] >= t0 - TRAIL_S] + [(t0, x, y)]
+            person = {"mean": [x, y, speed * math.cos(heading), speed * math.sin(heading)],
+                      "cov": np.diag([0.03 ** 2, 0.03 ** 2, 0.05 ** 2, 0.05 ** 2]),
+                      "seen": seen, "hidden_by": "none" if seen else hidden, "trail": list(trail)}
+        snaps.append(topdown.snapshot(
+            t=t0, pose=pose, scan=scan, grid=grid, person=person, people=others,
+            status=f"sim {scene['name']}: person is the sim's truth (no estimator yet)"))
+    return snaps
+
+
 # ------------------------------------------------------------------ playback
 
 def play(snaps, feed, speed=1.0, stop=None):
@@ -249,17 +325,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("log", nargs="?", help="a JSON-lines file from topdown.Feed")
     parser.add_argument("--demo", action="store_true", help="a made-up run instead of a log")
+    parser.add_argument("--sim", help="a run saved by sim/run_scenes.py --log (.npz)")
     parser.add_argument("--write", help="save the run as JSON lines and exit")
     parser.add_argument("--speed", type=float, default=1.0)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
-    if args.demo == bool(args.log):
-        parser.error("give a log file or --demo")
-    snaps = demo_run() if args.demo else list(topdown.read_log(args.log))
+    if sum(map(bool, (args.log, args.demo, args.sim))) != 1:
+        parser.error("give one of: a log file, --sim RUN.npz, --demo")
+    if args.demo:
+        snaps = demo_run()
+    elif args.sim:
+        snaps = sim_run(args.sim)
+    else:
+        snaps = list(topdown.read_log(args.log))
     if not snaps:
         parser.error("the log has no snapshots")
     if args.write:
+        Path(args.write).unlink(missing_ok=True)       # Feed appends; --write starts afresh
         feed = topdown.Feed(record_to=args.write)
         for s in snaps:
             feed.publish(s)
