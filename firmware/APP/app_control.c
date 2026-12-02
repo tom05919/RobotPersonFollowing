@@ -33,7 +33,9 @@ u16 get_time_int(void)
  * USART1 (the USB-C port), e.g. "T,1234,1,0,-152,...". Record it on the Mac
  * with tools/log_robot.py; jetson/link.py names the columns. 0 turns it off.
  * Lines are sent by interrupt so the control loop never waits; if the
- * previous line is still going out, this one is skipped (gaps in tick). */
+ * previous line is still going out, this one is skipped (gaps in tick).
+ * The last column is the ultrasonic distance (g_distance, mm). TIM6 pings it
+ * every 10 ms and it keeps its last reading when no echo comes back. */
 #define TELEMETRY_EVERY 1	// every 5 ms tick = 200 lines/s, about half the 230400 baud link
 
 /* CPU cycle counter (72 per microsecond), started on first use. */
@@ -52,12 +54,13 @@ static void Telemetry_Send(u32 tick, u8 motors_off, int encoder_left, int encode
                            int balance_pwm, int velocity_pwm, int turn_pwm, u32 latency_us)
 {
 	char line[128];
-	int len = snprintf(line, sizeof(line), "T,%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lu,%d,%d,%d\r\n",
+	int len = snprintf(line, sizeof(line), "T,%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lu,%d,%d,%d,%lu\r\n",
 		(unsigned long)tick, (int)g_newcarstate, motors_off,
 		(int)(Angle_Balance*100), (int)Gyro_Balance, (int)Gyro_Turn,
 		encoder_left, encoder_right, balance_pwm, velocity_pwm, turn_pwm,
 		Motor_Left, Motor_Right, (int)(battery*1000), (unsigned long)latency_us,
-		DriveCmd_CmdSpeed(), DriveCmd_CmdTurn(), DriveCmd_Latched());
+		DriveCmd_CmdSpeed(), DriveCmd_CmdTurn(), DriveCmd_Latched(),
+		(unsigned long)g_distance);   // ultrasonic, mm (0 = no sensor or no echo yet)
 	if(len > 0 && len < (int)sizeof(line))
 		USART1_Send_Nonblocking(line, len);
 }

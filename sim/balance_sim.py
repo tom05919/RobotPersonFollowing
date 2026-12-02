@@ -277,6 +277,7 @@ class Robot:
             12000,   # battery: the model's motors are rated at 12 V
             0,       # latency: the sim computes instantly
             firmware.drive.cmd_speed(), firmware.drive.cmd_turn(), firmware.drive.latched(),
+            0,       # ultrasonic: the model has no range sensor yet (0 = no reading)
         ]))
 
 

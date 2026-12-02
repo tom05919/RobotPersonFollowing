@@ -18,8 +18,9 @@ import sys
 import threading
 
 # Columns of the firmware's "T,..." telemetry line (Telemetry_Send() in
-# firmware/APP/app_control.c), after the "T". Logs from before the Jetson
-# command have only the first 15.
+# firmware/APP/app_control.c), after the "T". Older firmware sends fewer:
+# the first 15 (before the Jetson command) or the first 18 (before the
+# ultrasonic column); parse_line() leaves the missing columns out of the row.
 COLUMNS = [
     "tick",           # 5 ms loop count since power-up (gaps = skipped lines)
     "state",          # g_newcarstate: 0 stop, 1 forward, 2 back, 3 left, 4 right, 5/6 spin left/right, 14 Jetson
@@ -39,8 +40,10 @@ COLUMNS = [
     "cmd_speed",      # Jetson command in use, mm/s (0 when not driving)
     "cmd_turn",       # Jetson command in use, deg/s left +
     "latched",        # 1 = a key press is holding off the Jetson's commands
+    "ultrasonic_mm",  # g_distance: forward ultrasonic, mm (0 = no sensor or no echo yet;
+                      # holds its last reading when nothing echoes)
 ]
-OLD_COLUMNS = 15
+OLD_COLUMNS = (15, 18)    # column counts of older firmware, still accepted
 STATE_VELOCITY = 14
 SPEED_LIMIT_MM_S = 500    # firmware clamps to these too (DRIVE_SPEED_LIMIT, DRIVE_TURN_LIMIT)
 TURN_LIMIT_DPS = 120
@@ -60,7 +63,7 @@ def velocity_packet(speed_mps, turn_dps):
 def parse_line(line):
     """One telemetry line (bytes) -> {column: int}, or None if it isn't one."""
     fields = line.strip().split(b",")
-    if not fields or fields[0] != b"T" or len(fields) - 1 not in (OLD_COLUMNS, len(COLUMNS)):
+    if not fields or fields[0] != b"T" or len(fields) - 1 not in (*OLD_COLUMNS, len(COLUMNS)):
         return None
     try:
         return dict(zip(COLUMNS, (int(f) for f in fields[1:])))
