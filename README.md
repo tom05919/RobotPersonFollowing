@@ -279,6 +279,8 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/link.py` | `RobotLink`: send `drive(m/s, deg/s)` over the USB cable, read telemetry (`latest`). Also the telemetry column list |
 | `jetson/follow.py` | Follow controller: person's bearing + distance -> speed + turn rate |
 | `jetson/step_test.py` | Speed/turn steps, asked vs measured, after a gyro-sign check (`--sim` for the sim) |
+| `jetson/odometry.py` | `Odometry`: pose (x, y, heading) from the telemetry's encoders and turn gyro; `RobotLink(on_row=odo.update)` |
+| `jetson/square_test.py` | Drives a 2 m square by odometry; how far from the start it really ends is the odometry's error (`--sim` for the sim) |
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
 | `jetson/follow_person.py` | Click a person in the browser, the robot follows them |
 | `jetson/topdown.py` | Top-down view data (scan, map, person estimate, route, goal) and its `/world` endpoint; drawn by `topdown.js` on the follow page or `/topdown` |
