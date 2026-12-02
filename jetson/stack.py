@@ -1,0 +1,422 @@
+"""The whole following-and-search stack in one object (workstream W12).
+
+Each cycle: clean the scan (W1), find legs (W4), update the person filter
+(W4), the map (W5), pick a goal (W7), plan a route (W5), blend the RMPs (W6),
+and pass the result through the safety gate (W8):
+
+    camera + LiDAR -> PersonTracker -> GoalSelector -> A* -> RMPNavigator -> SafetyGate -> Command
+
+The same object runs on the robot (jetson/follow_person.py feeds it the
+camera's TargetLock box and the LD19's scans) and in the sim
+(sim/run_scenes.py, through make_controller()). No camera, serial port or
+threads in here, like follow.py.
+
+The plan's evaluation conditions (docs/superpowers/specs/2026-12-02-beacon-
+free-following-and-search-plan.md, "Evaluation") are switches on it:
+
+    1  direct following: today's FollowController on the camera's box
+    2  predictive following: the Kalman filter keeps predicting (follow,
+       predicted, then the last trail point); no map, no avoiding; stops when
+       the prediction runs out
+    3  2 + obstacle-aware navigation: map, A*, RMP obstacle terms, LiDAR stop zone
+    4  3 + simple search (go to where they were last seen, look +-90 deg)
+    5  4 + frontier search (RPF-Search)
+
+make_controller(condition) gives the sim's controller interface,
+step(t, pose, scan, detections, dt) -> Command, plus estimate() and beacon()
+for the evaluation harness (W13).
+"""
+import math
+from dataclasses import dataclass, field
+from typing import Optional
+
+import numpy as np
+
+import astar
+import grid as gridlib
+from follow import FollowController, Target
+from goals import GoalSelector
+from legs import detect_people
+from person import PersonTracker, Sighting
+from rmp import DistanceField, Mover, RMPNavigator
+from safety import SafetyGate
+from scan import ScanCleaner
+from search import FrontierSearch
+from world import Command, Goal, wrap_angle
+
+CONDITIONS = (1, 2, 3, 4, 5)
+LEGS_WAIT_S = 0.12          # a scan's legs wait this long for a camera frame to fuse with
+POSE_HISTORY_S = 0.5        # pose samples kept for deskewing and tilt-filtering a scan
+
+
+@dataclass
+class StackConfig:
+    """One robot's settings. MEASURE the starred ones on the robot."""
+    condition: int = 5
+    lidar_height: float = 0.30          # * m, scan plane above the floor
+    level_pitch: float = 0.0            # * rad: Pose2D.pitch at which the scan plane is level.
+                                        #   On the robot, the firmware angle with the LiDAR level;
+                                        #   in the sim, minus the rest pitch (pose pitch is relative)
+    lidar_offset: tuple = (0.0, 0.0)    # * m, LiDAR (forward, left) of the axle centre
+    lidar_mask: list = field(default_factory=list)   # * (start, end) blind wedges, rad (scan.learn_mask)
+    body_radius: float = 0.10           # m: returns this close are the robot itself
+    tilt_margin: float = math.radians(0.5)
+    plan_period: float = 0.3            # s between A* plans (the plan: 2-5 a second)
+    replan_goal_move: float = 0.3       # m: plan again at once when the goal moves this far
+    use_gate: bool = True               # LiDAR stop zone and search time limit (W8)
+    gate_limits: Optional[dict] = None  # watchdog limits; {} turns the watchdog off (sim)
+    search_limit_s: float = GoalSelector.SEARCH_LIMIT_S
+
+
+class W5FrontierSearch(FrontierSearch):
+    """W7's RPF-Search scoring, with W5's grid search for where the person
+    could have walked (astar.travel_distance: same metric, around walls grown
+    by a person's half-width, through unknown cells)."""
+
+    CLEARANCE = 0.15
+
+    def walk_distance(self, grid, occupied, start, t):
+        key = (round(start[0], 2), round(start[1], 2), occupied.shape, grid.origin)
+        if (self._dist is not None and key == self._dist_key
+                and t - self._dist_t < self.REPLAN_S):
+            return self._dist
+        d = astar.travel_distance(grid, start, clearance=self.CLEARANCE, through_unknown=True)
+        self._dist, self._dist_key, self._dist_t = d, key, t
+        return d
+
+
+class Stack:
+    """Feed it once per cycle with update(); read what it decided from its attributes
+    (estimate, goal, route, grid, scan, reasons, status) for the page and the logs."""
+
+    def __init__(self, config=None):
+        self.cfg = config or StackConfig()
+        if self.cfg.condition not in CONDITIONS:
+            raise ValueError(f"condition must be one of {CONDITIONS}, got {self.cfg.condition}")
+        c = self.cfg
+        self.cleaner = ScanCleaner(height=c.lidar_height, mask=list(c.lidar_mask),
+                                   body_radius=c.body_radius, tilt_margin=c.tilt_margin,
+                                   level_pitch=c.level_pitch)
+        self.uses_map = c.condition >= 3
+        self.selector = GoalSelector(searcher=W5FrontierSearch() if c.condition >= 5 else None)
+        self.selector.SEARCH_LIMIT_S = c.search_limit_s
+        self.nav = RMPNavigator()
+        self.direct = FollowController()
+        self.gate = None
+        self.reset()
+
+    # ------------------------------------------------------------ state
+
+    def reset(self, t=None):
+        """Forget the person and the map (a new click). Keeps the settings."""
+        self.tracker = PersonTracker()
+        self.selector.reset()
+        if self.selector.searcher is not None:
+            self.selector.searcher.reset()
+        self.nav.reset()
+        self.direct.reset()
+        self.mapper = None
+        self.grid = None
+        self.field = None
+        self.scan = None                # the newest cleaned scan
+        self.scan_pose = None           # the pose at its last point
+        self.estimate = None            # PersonEstimate
+        self.goal = None
+        self.route = None               # A* waypoints [(x, y)], odom
+        self.others = []                # odom (x, y) of other people
+        self.reasons = []               # why the safety gate changed the last command
+        self.status = "idle"
+        self.command = Command.stop()
+        self._poses = []
+        self._pending_legs = None       # (t, [odom xy and legs count]) from the newest scan
+        self._plan_t = -math.inf
+        self._plan_goal = None
+        if self.cfg.use_gate and self.cfg.condition >= 3:
+            now = 0.0 if t is None else t
+            self.gate = SafetyGate(now, use_scan=True, use_camera=False,
+                                   limits=self.cfg.gate_limits,
+                                   search_limit_s=self.cfg.search_limit_s + 5.0)
+        else:
+            self.gate = None
+
+    def _remember_pose(self, pose):
+        if self._poses and pose.t <= self._poses[-1].t:
+            return
+        self._poses.append(pose)
+        while self._poses and pose.t - self._poses[0].t > POSE_HISTORY_S:
+            self._poses.pop(0)
+
+    # ------------------------------------------------------------- inputs
+
+    def on_scan(self, scan, pose_at=None):
+        """A new LiDAR turn (world.Scan, robot frame). pose_at(t) -> Pose2D gives
+        the pose at any recent time (odometry.pose_at on the robot); without it
+        the poses seen by update() are interpolated."""
+        if pose_at is not None:
+            n = 8
+            ts = np.linspace(scan.stamps[0], scan.stamps[-1], n) if len(scan) else []
+            poses = [p for p in (pose_at(float(t)) for t in ts) if p is not None]
+        else:
+            poses = [p for p in self._poses if scan.stamps[0] - 0.05 <= p.t <= scan.stamps[-1] + 0.05] \
+                if len(scan) else []
+        clean = self.cleaner.clean(scan, poses or None)
+        end_t = float(scan.stamps[-1]) if len(scan) else scan.t0
+        pose = pose_at(end_t) if pose_at is not None else None
+        if pose is None:
+            pose = min(poses, key=lambda p: abs(p.t - end_t)) if poses else (
+                self._poses[-1] if self._poses else None)
+        if pose is None:
+            return
+        self.scan, self.scan_pose = clean, pose
+        # Leg candidates, kept in odom so they survive the robot moving before
+        # the next camera frame.
+        legs = detect_people(_shifted(clean, self.cfg.lidar_offset))
+        odom = [(tuple(pose.to_odom((c.x, c.y))), c) for c in legs]
+        self._pending_legs = (end_t, odom)
+        if self.gate is not None:
+            self.gate.on_scan(_points(clean, self.cfg.lidar_offset), end_t)
+        if self.uses_map:
+            if self.mapper is None:
+                self.mapper = gridlib.Mapper(center=(pose.x, pose.y),
+                                             sensor_offset=self.cfg.lidar_offset)
+            people = list(self.others)
+            if self.estimate is not None:
+                people.append(self.estimate.xy)
+            self.grid = self.mapper.update(clean, pose, people=people)
+            self.field = DistanceField(gridlib.distance_field(self.grid, max_dist=1.0),
+                                       self.grid.origin, self.grid.res, far=1.0)
+
+    def beacon(self, t, pose, bearing, sigma):
+        """A simulated beacon's reading: the direction to the person (rad, robot
+        frame) through walls, 1-sigma sigma (rad). A bearing-only EKF update,
+        like ETH's angle-of-arrival sensor."""
+        tr = self.tracker
+        if not tr.started:
+            return
+        tr.predict(t)
+        dx, dy = tr.x[0] - pose.x, tr.x[1] - pose.y
+        d2 = dx * dx + dy * dy
+        if d2 < 0.01:
+            return
+        H = np.array([[-dy / d2, dx / d2, 0.0, 0.0]])
+        S = float((H @ tr.P @ H.T)[0, 0]) + sigma ** 2
+        innov = wrap_angle(pose.heading + bearing - math.atan2(dy, dx))
+        if innov * innov / S > 9.21:
+            return
+        K = (tr.P @ H.T) / S
+        tr.x = tr.x + K[:, 0] * innov
+        tr.P = (np.eye(4) - K @ H) @ tr.P
+        tr.P = (tr.P + tr.P.T) / 2
+
+    # ------------------------------------------------------------ one cycle
+
+    def update(self, t, pose, dt, frame=False, target=None, others=()):
+        """One control cycle. Returns the Command to send.
+
+        t: now (same clock as the scans). pose: world.Pose2D now. dt: s since
+        the last cycle. frame: a camera frame was processed this cycle; then
+        target is the followed person's Sighting (or None if not seen) and
+        others the Sightings of everyone else. Scans come in through on_scan().
+        """
+        self._remember_pose(pose)
+        if self.cfg.condition == 1:
+            return self._direct(frame, target, dt)
+
+        legs = None
+        pending = self._pending_legs
+        if pending is not None and (frame or t - pending[0] > LEGS_WAIT_S):
+            legs = [_to_robot(pose, xy, c) for xy, c in pending[1]]
+            self._pending_legs = None
+        if frame or legs is not None:
+            if not frame:
+                target, others = None, ()
+            est = self.tracker.update(t, pose, target=target, others=others, legs=legs)
+            self.others = list(self.tracker.others)
+        else:
+            est = self.tracker.update(t, pose) if self.tracker.started else None
+            if est is not None:
+                self.tracker.others = self.others
+        self.estimate = est
+
+        goal = self.selector.update(est, pose, t, self.grid)
+        if goal is not None and goal.kind == "viewpoint" and self.cfg.condition < 4:
+            goal = Goal("stop", pose.x, pose.y)          # no search in conditions 2-3
+        self.goal = goal
+
+        route, field_ = None, None
+        if self.uses_map and self.grid is not None and goal is not None and goal.kind != "stop":
+            route = self._route(t, pose, goal)
+            field_ = self.field
+        else:
+            self.route = None
+        movers = [Mover(x, y) for x, y in self.others] if self.uses_map else []
+        cmd = self.nav.update(pose, goal, dt, route=route, field=field_, people=movers,
+                              person=est if goal is not None and goal.kind != "stop" else None)
+
+        self.reasons = []
+        if self.gate is not None:
+            keep_out = []
+            if est is not None:
+                keep_out.append(tuple(pose.to_robot(est.xy)))
+            searching = goal is not None and goal.kind not in ("follow", "stop")
+            cmd, self.reasons = self.gate.limit(cmd, t, searching=searching, keep_out=keep_out)
+            self.nav.speed = cmd.speed_mps       # the limiter starts from what was really sent
+        self.command = cmd
+        self.status = self._status(est, goal)
+        return cmd
+
+    def _route(self, t, pose, goal):
+        moved = (self._plan_goal is None
+                 or math.hypot(goal.x - self._plan_goal[0], goal.y - self._plan_goal[1])
+                 > self.cfg.replan_goal_move)
+        if moved or t - self._plan_t >= self.cfg.plan_period:
+            plan = astar.plan(self.grid, (pose.x, pose.y), goal.xy)
+            self.route = plan.waypoints if plan is not None else None
+            self._plan_t, self._plan_goal = t, goal.xy
+        return self.route
+
+    def _direct(self, frame, target, dt):
+        """Condition 1: today's FollowController on the camera alone."""
+        if frame:
+            self._direct_target = None
+            if target is not None and target.box_range is not None:
+                self._direct_target = Target(math.degrees(target.bearing), target.box_range)
+        speed, turn = self.direct.update(getattr(self, "_direct_target", None), dt)
+        self.command = Command(speed, turn)
+        self.status = "following" if getattr(self, "_direct_target", None) else "not seen"
+        return self.command
+
+    def _status(self, est, goal):
+        if est is None:
+            return "waiting for the person"
+        kind = goal.kind if goal is not None else "none"
+        text = {"follow": "following", "predicted": f"hidden ({est.hidden_by}): going where they should be",
+                "trail": "hidden: going to the end of their trail",
+                "viewpoint": "lost: searching", "stop": "lost: stopped"}.get(kind, kind)
+        if self.selector.mode == "stop":
+            text = "search time limit: stopped, click them again"
+        if self.reasons:
+            text += " [" + ", ".join(self.reasons) + "]"
+        return text
+
+
+# ------------------------------------------------------------------ helpers
+
+def _shifted(scan, offset):
+    """The scan seen from the axle: only matters for the leg finder's ranges.
+    With a zero offset (the default) the scan itself."""
+    if not offset or (offset[0] == 0 and offset[1] == 0):
+        return scan
+    pts = np.column_stack((scan.ranges * np.cos(scan.angles) + offset[0],
+                           scan.ranges * np.sin(scan.angles) + offset[1]))
+    from world import Scan
+    return Scan(t0=scan.t0, angles=np.arctan2(pts[:, 1], pts[:, 0]),
+                ranges=np.hypot(pts[:, 0], pts[:, 1]), strength=scan.strength, stamps=scan.stamps)
+
+
+def _points(scan, offset):
+    p = scan.points()
+    if offset and (offset[0] or offset[1]):
+        p = p + np.asarray(offset, dtype=float)
+    return p
+
+
+@dataclass
+class _Cand:
+    """A leg candidate moved into the robot frame at a later pose (legs.LegCandidate's shape)."""
+    x: float
+    y: float
+    legs: int
+    width: float
+
+    @property
+    def range(self):
+        return math.hypot(self.x, self.y)
+
+    @property
+    def bearing(self):
+        return math.atan2(self.y, self.x)
+
+
+def _to_robot(pose, xy, c):
+    x, y = pose.to_robot(xy)
+    return _Cand(float(x), float(y), c.legs, c.width)
+
+
+# ------------------------------------------------------------- the sim's side
+
+class SimController:
+    """The stack behind the sim's controller interface (sim/run_scenes.py):
+    step(t, pose, scan, detections, dt) -> Command.
+
+    The sim hands perfect detections with tracker numbers and a likeness
+    score instead of camera boxes, so TargetLock's part is played by a small
+    rule: keep the number locked on; once it's gone, take only a detection
+    that clearly looks like them (likeness >= RELOCK_LIKENESS), as the plan's
+    "a clear identity match before following again".
+    """
+    RELOCK_LIKENESS = 0.7
+
+    def __init__(self, condition=5, config=None, rest_pitch=None):
+        cfg = config or sim_config(condition, rest_pitch)
+        cfg.condition = condition
+        self.stack = Stack(cfg)
+        self.track = None
+        self.last_pose = None
+
+    def _pick(self, detections):
+        mine = [d for d in detections if self.track is not None and d.track_id == self.track]
+        if not mine:
+            alike = [d for d in detections if d.likeness >= self.RELOCK_LIKENESS]
+            mine = sorted(alike, key=lambda d: -d.likeness)[:1]
+        if not mine:
+            return None, [_sighting(d) for d in detections]
+        me = mine[0]
+        self.track = me.track_id
+        return _sighting(me), [_sighting(d) for d in detections if d is not me]
+
+    def step(self, t, pose, scan, detections, dt):
+        self.last_pose = pose
+        if scan is not None:
+            self.stack._remember_pose(pose)
+            self.stack.on_scan(scan)
+        frame = detections is not None
+        target, others = self._pick(detections) if frame else (None, ())
+        return self.stack.update(t, pose, dt, frame=frame, target=target, others=others)
+
+    def estimate(self):
+        est = self.stack.estimate
+        return None if est is None else est.xy
+
+    def beacon(self, reading):
+        """reading: t, bearing (rad, robot frame) and sigma (rad)."""
+        if self.last_pose is not None:
+            self.stack.beacon(reading.t, self.last_pose, reading.bearing, reading.sigma)
+
+
+def _sighting(d):
+    return Sighting(bearing=d.bearing, box_range=d.range, track_id=d.track_id, likeness=d.likeness)
+
+
+# The sim's LiDAR (sim/sim_lidar.py MOUNT): 0.23 m above the axle, which is a
+# wheel radius (33.5 mm) off the floor. Its blind wedge: 8 deg either side of
+# straight back.
+SIM_LIDAR_HEIGHT = 0.23 + 0.0335
+SIM_REST_PITCH_DEG = -2.8          # the sim robot stands leaning back this much
+SIM_MASK = [(math.radians(172.0), math.radians(-172.0))]
+
+
+def sim_config(condition=5, rest_pitch_deg=None):
+    """StackConfig for the sim robot. Its Pose2D pitch is relative to how it
+    stands, and it stands leaning back about 2.8 deg, so the scan plane is
+    level at a relative pitch of +2.8 deg. Without that, the floor seen
+    behind it at rest and while braking stays in the map."""
+    rest = SIM_REST_PITCH_DEG if rest_pitch_deg is None else rest_pitch_deg
+    return StackConfig(condition=condition, lidar_height=SIM_LIDAR_HEIGHT,
+                       level_pitch=math.radians(-rest), lidar_mask=list(SIM_MASK),
+                       gate_limits={"scan": 1.0})
+
+
+def make_controller(condition=5, **kw):
+    """The sim controller for an evaluation condition (1-5); see the module doc."""
+    return SimController(condition, **kw)
