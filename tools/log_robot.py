@@ -60,10 +60,11 @@ def main():
                         if line:
                             print(f"  robot: {line}")   # boot messages etc.
                         continue
-                    values = parse_line(raw)
-                    if values is None:
-                        bad += 1                        # corrupted line
+                    parsed = parse_line(raw)
+                    if parsed is None:
+                        bad += 1                        # corrupted line (values keeps the last good one)
                         continue
+                    values = parsed
                     if len(values) < len(COLUMNS):      # firmware from before the Jetson command
                         values.update(cmd_speed=0, cmd_turn=0, latched=0)
                     tick = values["tick"]

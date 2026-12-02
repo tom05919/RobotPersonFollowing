@@ -6,6 +6,10 @@
     python3 sim/balance_sim.py --check    no window: scripted drive, prints results
     python3 sim/balance_sim.py --check --log logs/sim.csv
                                           ... and save it like tools/log_robot.py does
+    python3 sim/balance_sim.py --check --payload 350,180
+                                          ... with 350 g bolted on 180 mm above the axle
+    mjpython sim/balance_sim.py --payload 379,180
+                                          the viewer with the Jetson payload (green box)
 
 The robot model is sim/balance_car.xml. Every 5 ms (the MPU6050 interrupt rate)
 Firmware.update() runs the same maths as HAL_GPIO_EXTI_Callback() in
@@ -47,8 +51,9 @@ ANGLE_MAX = 40                     # Turn_Off(): motors off beyond +/-40 deg (ap
 MID_ANGLE = 0                      # Set_Mid_Angle() for Normal mode
 
 # Normal-mode gains: Set_PID() and Set_control_speed() in APP/mode/app_mode.c
-BALANCE_KP, BALANCE_KD = 9600, 48
-VELOCITY_KP, VELOCITY_KI = 6200, 31
+BALANCE_KP, BALANCE_KD = 27000, 150
+BALANCE_GYRO_LPF = 0.24            # low-pass on the D term's gyro, 10 Hz (pid_control.c)
+VELOCITY_KP, VELOCITY_KI = 13000, 65
 TURN_KP, TURN_KD = 1700, 20
 CAR_TARGET_VELOCITY = 30
 CAR_TURN_AMPLITUDE_SPEED = 18
@@ -79,13 +84,15 @@ class Firmware:
         self.drive = DriveCmd()          # Jetson speed/turn commands, APP/drive_cmd.c
         self.encoder_bias = 0.0          # statics inside Velocity_PI()
         self.encoder_integral = 0.0
+        self.gyro_filtered = 0.0         # static inside Balance_PD()
 
     def motors_off(self, angle):         # Turn_Off(), ignoring the battery check
         return angle < -40 or angle > ANGLE_MAX
 
     def balance_pd(self, angle, gyro):   # Balance_PD(), APP/PID/pid_control.c
+        self.gyro_filtered += BALANCE_GYRO_LPF * (gyro - self.gyro_filtered)
         angle_bias = MID_ANGLE - angle
-        gyro_bias = 0 - gyro
+        gyro_bias = 0 - self.gyro_filtered
         return int(-BALANCE_KP / 100 * angle_bias - gyro_bias * BALANCE_KD / 100)
 
     def velocity_pi(self, encoder_left, encoder_right, angle):   # Velocity_PI()
@@ -190,9 +197,15 @@ class Robot:
     IMU (through the firmware's Kalman filter) and encoders in firmware
     units, and the motor driver."""
 
-    def __init__(self):
-        self.model = mujoco.MjModel.from_xml_path(str(MODEL))
+    def __init__(self, payload=None, drivetrain=None):
+        """payload: (grams, mm above the axle) bolted on top, e.g. the Jetson + camera.
+        drivetrain: dict of the hardware effects in build_model(); None = the plain model."""
+        self.model = build_model(drivetrain, payload)
         self.data = mujoco.MjData(self.model)
+        if payload and not (drivetrain and drivetrain.get("mount_hz")):
+            add_payload(self.model, payload[0] / 1000, payload[1] / 1000)
+        # The encoders sit on the motor shafts, so with gearbox play they read the rotors.
+        self.encoder_joints = ("left_rotor", "right_rotor") if drivetrain else ("left_wheel", "right_wheel")
         self.firmware = Firmware()
         self.reset()
 
@@ -233,7 +246,7 @@ class Robot:
     def encoder_counts(self):
         # From the joint positions, not the sensors: after mj_step those are 1 ms old.
         return [math.floor(self.data.joint(name).qpos[0] / (2 * math.pi) * COUNTS_PER_REV)
-                for name in ("left_wheel", "right_wheel")]
+                for name in self.encoder_joints]
 
     def tick(self):
         """Read sensors, run the firmware once, then simulate 5 ms.
@@ -267,6 +280,85 @@ class Robot:
         ]))
 
 
+PAYLOAD_SIZE = (.103, .0905, .05)       # the Jetson kit on its stock base, in its case
+CHASSIS_TOP = .138                       # top of the chassis box above the axle (balance_car.xml)
+
+
+def build_model(drivetrain=None, payload=None):
+    """The MuJoCo model, plus hardware effects the plain model leaves out, which
+    the robot's 8-19 Hz shakes with the Jetson on point to (drivetrain dict, all
+    optional; sim/fit_drivetrain.py fits them to the robot's logs):
+
+      backlash_deg      total gearbox play, at the wheel. The motor (and its
+                        encoder) is a separate rotor joint, joined to the wheel
+                        by a tendon spring with this dead band.
+      gear_stiffness    N*m/rad of that spring once the play is taken up
+      gear_damping      N*m*s/rad, the same
+      motor_lag_ms      the motor's current lags the PWM (winding inductance)
+      mount_hz          the payload rocks on its mount (case, mast) at this
+                        frequency, as its own body on a sprung hinge at the
+                        chassis top. Needs payload.
+      mount_zeta        that hinge's damping ratio
+    """
+    if not drivetrain:
+        return mujoco.MjModel.from_xml_path(str(MODEL))
+    dt = {**dict(backlash_deg=0.0, gear_stiffness=30.0, gear_damping=0.02, motor_lag_ms=0.0,
+                 mount_hz=0.0, mount_zeta=0.1), **drivetrain}
+    xml = MODEL.read_text().replace('meshdir="meshes"', f'meshdir="{MODEL.parent / "meshes"}"')
+    gear = 'armature="1.27e-3" damping="2.09e-3" frictionloss=".0173"'
+    xml = xml.replace(f'<joint type="hinge" axis="0 1 0" {gear}/>',
+                      '<joint type="hinge" axis="0 1 0"/>\n    </default>\n'
+                      f'    <default class="rotor">\n      <joint type="hinge" axis="0 1 0" {gear}/>')
+    extra = ""
+    for side, y in (("left", .064), ("right", -.064)):
+        extra += (f'<body name="{side}_rotor" pos="0 {y} 0"><joint name="{side}_rotor" class="rotor"/>'
+                  '<inertial pos="0 0 0" mass="1e-3" diaginertia="1e-8 1e-8 1e-8"/></body>\n')
+    if dt["mount_hz"]:
+        mass, height = payload[0] / 1000, payload[1] / 1000
+        lx, ly, lz = PAYLOAD_SIZE
+        arm = height - CHASSIS_TOP
+        pitch_inertia = mass / 12 * (lx**2 + lz**2) + mass * arm**2    # about the hinge
+        k = pitch_inertia * (2 * math.pi * dt["mount_hz"]) ** 2
+        c = 2 * dt["mount_zeta"] * math.sqrt(k * pitch_inertia)
+        extra += (f'<body name="payload" pos="0 0 {CHASSIS_TOP}">'
+                  f'<joint name="mount" type="hinge" axis="0 1 0" stiffness="{k}" damping="{c}"/>'
+                  f'<inertial pos="0 0 {arm}" mass="{mass}" diaginertia="'
+                  f'{mass / 12 * (ly**2 + lz**2)} {mass / 12 * (lx**2 + lz**2)} {mass / 12 * (lx**2 + ly**2)}"/>'
+                  '</body>\n')
+    xml = xml.replace('<body name="left_wheel"', extra + '      <body name="left_wheel"', 1)
+    play = math.radians(dt["backlash_deg"]) / 2
+    tendons = "".join(
+        f'<fixed name="{side}_gear" springlength="{-play} {play}" stiffness="{dt["gear_stiffness"]}" '
+        f'damping="{dt["gear_damping"]}"><joint joint="{side}_wheel" coef="1"/>'
+        f'<joint joint="{side}_rotor" coef="-1"/></fixed>' for side in ("left", "right"))
+    xml = xml.replace("<actuator>", f"<tendon>{tendons}</tendon>\n  <actuator>")
+    lag = f'dyntype="filter" dynprm="{dt["motor_lag_ms"] / 1000}" ' if dt["motor_lag_ms"] else ""
+    for side in ("left", "right"):
+        xml = xml.replace(f'joint="{side}_wheel" ctrlrange', f'joint="{side}_rotor" {lag}ctrlrange')
+    return mujoco.MjModel.from_xml_string(xml)
+
+
+def add_payload(model, mass, height, size=PAYLOAD_SIZE):
+    """Fix a solid box of `mass` kg, centred `height` m above the axle, to the chassis.
+    The default size is the Jetson kit on its stock base, in its case."""
+    body = model.body("chassis").id
+    m0, c0, i0 = model.body_mass[body], model.body_ipos[body].copy(), model.body_inertia[body].copy()
+    c1 = np.array([0, 0, height])
+    lx, ly, lz = size
+    i1 = mass / 12 * np.array([ly**2 + lz**2, lx**2 + lz**2, lx**2 + ly**2])
+    total = m0 + mass
+    com = (m0 * c0 + mass * c1) / total
+
+    def about_com(inertia, m, pos):     # parallel axis (diagonal terms only)
+        d = pos - com
+        return inertia + m * np.array([d[1]**2 + d[2]**2, d[0]**2 + d[2]**2, d[0]**2 + d[1]**2])
+
+    model.body_mass[body] = total
+    model.body_ipos[body] = com
+    model.body_inertia[body] = about_com(i0, m0, c0) + about_com(i1, mass, c1)
+    mujoco.mj_setConst(model, mujoco.MjData(model))
+
+
 def motor_driver(pwm):
     """PWM count -> duty cycle the motor effectively sees, after the driver's dead zone."""
     effective = max(abs(pwm) - DRIVER_DEAD_ZONE, 0) / (PWM_PERIOD - DRIVER_DEAD_ZONE)
@@ -284,12 +376,14 @@ def write_log(rows, path):
             out.write(",".join(str(row[c]) for c in COLUMNS) + "\n")
 
 
-def check(log_path=None):
-    robot = Robot()
+def check(log_path=None, payload=None):
+    robot = Robot(payload)
     robot.reset(tilt_deg=5)
     rows = []
     plan = [("stop", 3.0), ("forward", 3.0), ("stop", 3.0), ("right", 0.5), ("stop", 2.0),
             ("back", 2.0), ("stop", 3.0), ("spin left", 1.0), ("stop", 2.0)]
+    if payload:
+        print(f"Payload: {payload[0]:g} g, {payload[1]:g} mm above the axle.")
     print("Starts leaning 5 deg forward, then follows this script:\n")
     print(f"{'command':<11}{'secs':>5}{'max tilt':>10}{'speed':>11}{'turned':>9}{'moved':>9}")
     ok = True
@@ -318,13 +412,13 @@ def check(log_path=None):
 
 # ---- Viewer + keyboard -------------------------------------------------------
 
-async def run_viewer():
+async def run_viewer(payload=None):
     import mujoco.viewer
     from drive import control_loop      # same keys, packets and hold-to-drive as the robot
 
     import queue
 
-    robot = Robot()
+    robot = Robot(payload)
     model, data = robot.model, robot.data
     keys = asyncio.current_task()
     window_keys = queue.Queue()             # keys typed into the 3D window
@@ -355,6 +449,14 @@ async def run_viewer():
                     while data.time < time.perf_counter() - start:   # keep up with the clock
                         robot.tick()
                 last_time = data.time
+                if payload:                            # draw the payload: its mass is in the chassis
+                    chassis = data.body("chassis")
+                    rot = chassis.xmat.reshape(3, 3)
+                    viewer.user_scn.ngeom = 1
+                    mujoco.mjv_initGeom(viewer.user_scn.geoms[0], mujoco.mjtGeom.mjGEOM_BOX,
+                                        np.array(PAYLOAD_SIZE) / 2,
+                                        chassis.xpos + rot @ [0, 0, payload[1] / 1000],
+                                        chassis.xmat, np.array([.2, .6, .3, 1], np.float32))
                 viewer.sync()
                 await asyncio.sleep(0.01)
         keys.cancel()                                  # window closed: stop reading keys
@@ -369,6 +471,10 @@ async def run_viewer():
 
 
 if __name__ == "__main__":
+    def option(name):
+        return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
+    payload = option("--payload")
+    payload = payload and tuple(float(v) for v in payload.split(","))
     if "--check" in sys.argv:
-        sys.exit(check(sys.argv[sys.argv.index("--log") + 1] if "--log" in sys.argv else None))
-    asyncio.run(run_viewer())
+        sys.exit(check(option("--log"), payload))
+    asyncio.run(run_viewer(payload))

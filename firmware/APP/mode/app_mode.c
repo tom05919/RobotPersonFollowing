@@ -4,20 +4,19 @@ uint8_t angle_max = 40;
 Car_Mode mode = Normal;//Normal; //模式为正常
 
 
-//模式选择 用手拧轮子来进行模式切换
-//Mode selection: Use the hand to twist the wheel to switch modes
+//Always Standard mode. Yahboom picked the mode by turning the wheels before the
+//first KEY1 press; handling the robot (heavier with the Jetson) turned them
+//enough to pick a line-following mode, which spins in place.
 void Mode_select(void)
 {
-	int16_t mode_cnt = 0;
 	OLED_Draw_Line("1.Standard Mode", 1, true, true);
 
-	while(!Key1_State(1)) 
+	while(!Key1_State(1))
 	{
-		mode_cnt +=Read_Encoder(MOTOR_ID_ML);
-		mode_cnt +=-Read_Encoder(MOTOR_ID_MR);
-		car_mode(mode_cnt);//模式选择 Mode selection
+		Read_Encoder(MOTOR_ID_ML);	//keep the counters at 0 while waiting, as before
+		Read_Encoder(MOTOR_ID_MR);
 		show_mode_oled();//oled显示模式 oled display mode
-		
+
 	}
 	
 	Set_Mid_Angle();//模式设置好后,设置机械中值 After setting the mode, set the mechanical median value
@@ -29,31 +28,6 @@ void Mode_select(void)
 
 }
 
-
-void car_mode(int16_t cnt)
-{
-	static int16_t cnt_old ;
-	
-	if(myabs(myabs(cnt)-myabs(cnt_old))>250)
-	{
-		if(cnt < cnt_old)
-		{
-			mode = (Car_Mode)((mode - 1) %Mode_Max); //大到小 枚举(u8) -1即为255  Large to small   enumeration (u8) -1 is 255
-			if(mode > Mode_Max)
-			{
-				mode = (Car_Mode)(Mode_Max -1);
-			}
-		}
-		else
-		{
-			mode = (Car_Mode)((mode + 1) %Mode_Max); //小到大  Small to Large
-		}
-		
-		cnt_old = cnt; //赋值  Assignment
-//		printf("%d\r\n",mode);
-	}
-	
-}
 
 
 //根据模式设置机械中值 Set the mechanical median according to the mode
@@ -181,11 +155,17 @@ void Set_PID(void)
 	}
 	else if(mode == Normal || mode == PS2_Control || mode == LiDar_Patrol)
 	{
-		Balance_Kp =9600;
-		Balance_Kd =48 ;
+		// Was 9600 / 48 / 6200 / 31: too weak for the Jetson + camera on top (rocks
+		// harder each swing and falls). Tuned in the sim (balance_sim.py --payload).
+		// On the robot with the Jetson payload (2026-12-01) these, with the gyro
+		// low-pass in Balance_PD() and MOTOR_IGNORE_PULSE 1300, stand still and
+		// recover from pushes. The 8-19 Hz shakes on the way there came from
+		// MOTOR_IGNORE_PULSE 1400, not these gains (docs/2026-12-01-balance-sim-to-real.md).
+		Balance_Kp =27000;
+		Balance_Kd =150 ;
 
-		Velocity_Kp =6200;
-		Velocity_Ki =31;
+		Velocity_Kp =13000;
+		Velocity_Ki =65;
 
 		Turn_Kp =1700;
 		Turn_Kd =20;

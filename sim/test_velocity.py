@@ -17,21 +17,23 @@ import balance_sim as bs   # noqa: E402
 TICKS_PER_S = 200
 SEND_EVERY = 20            # one $V packet per 0.1 s, the slowest the Jetson may send
 
-# `python3 sim/balance_sim.py --check` before the Jetson command existed, with the
-# turn gyro's offset (GYRO_TURN_OFFSET, added at the same time) set to 0.
+# `python3 sim/balance_sim.py --check` with the turn gyro's offset (GYRO_TURN_OFFSET)
+# set to 0: the Jetson command must not change the key commands. Re-recorded
+# 2026-12-01 for the retuned balance gains, dead zone and D-term gyro filter
+# (app_mode.c, app_motor.c, pid_control.c).
 KEY_TABLE_BEFORE = """\
 Starts leaning 5 deg forward, then follows this script:
 
 command     secs  max tilt      speed   turned    moved
-stop         3.0     8.6 deg   0.03 m/s      0 deg   0.03 m
-forward      3.0     6.3 deg   0.46 m/s      0 deg   1.14 m
-stop         3.0    10.0 deg   0.09 m/s      0 deg   0.22 m
-right        0.5     4.9 deg   0.02 m/s    -30 deg   0.03 m
-stop         2.0     4.0 deg   0.00 m/s     -3 deg   0.03 m
-back         2.0    13.2 deg  -0.48 m/s      0 deg   0.73 m
-stop         3.0     5.5 deg  -0.09 m/s     -0 deg   0.21 m
-spin left    1.0     4.4 deg   0.07 m/s    317 deg   0.04 m
-stop         2.0     6.5 deg  -0.08 m/s     31 deg   0.01 m
+stop         3.0     5.6 deg   0.03 m/s      0 deg   0.07 m
+forward      3.0     3.1 deg   0.47 m/s      0 deg   1.09 m
+stop         3.0     7.8 deg  -0.00 m/s      0 deg   0.30 m
+right        0.5     2.3 deg   0.03 m/s    -27 deg   0.01 m
+stop         2.0     3.0 deg   0.00 m/s     -4 deg   0.05 m
+back         2.0     8.2 deg  -0.50 m/s     -0 deg   0.61 m
+stop         3.0     3.5 deg   0.01 m/s      0 deg   0.31 m
+spin left    1.0     3.6 deg   0.13 m/s    317 deg   0.03 m
+stop         2.0     5.4 deg  -0.12 m/s     32 deg   0.06 m
 
 Balanced the whole time.
 """

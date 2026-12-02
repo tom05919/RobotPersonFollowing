@@ -101,9 +101,13 @@ class Scenario:
 
 
 WALK_TURN = [(2.0, 7.0, 0.0), (7.0, 11.0, 90.0)]
+# Was 0.4. The balance retune of 2026-12-01 (stiffer upright loop) takes ~0.25 s
+# longer to lean into a start, so the robot is 5-7 cm further back while it
+# catches up after you start walking (worst at 5.1 s: 0.43-0.48 m, was 0.36-0.39).
+WALK_GAP = 0.5
 SCENARIOS = [
     Scenario("walk", "you walk ahead, turn left, stop", path((1.5, 0.0), WALK_TURN), 16.0,
-             settle_after=5.0),
+             settle_after=5.0, gap_tolerance=WALK_GAP),
     Scenario("far", "you stand 3.5 m away: it comes to you and stops at the gap",
              stand(3.5, 0.0), 12.0, settle_after=8.0, gap_tolerance=0.3),
     # It brakes for how near you are, not how fast you're coming: walking
@@ -111,19 +115,24 @@ SCENARIOS = [
     Scenario("come-closer", "you walk up to it from 3 m while it comes to you",
              path((3.0, 0.0), [(1.0, 4.0, 180.0)]), 12.0, settle_after=8.0, min_gap=0.6),
     Scenario("renumbered", "the tracker gives you a new number every 2 s",
-             path((1.5, 0.0), WALK_TURN), 16.0, detector="renumber", settle_after=5.0),
+             path((1.5, 0.0), WALK_TURN), 16.0, detector="renumber", settle_after=5.0,
+             gap_tolerance=WALK_GAP),
     Scenario("legs", "close up (head cut off) your legs become two new people, as on test day",
              path((3.0, 0.0), [(1.0, 4.0, 180.0), (7.0, 13.0, 0.0)]), 16.0, detector="legs",
              settle_after=15.0, min_gap=0.6),
     # Level, the distance comes from the feet, and the leg boxes end a little
     # above them (see detect()): it reads you 10-15% too far close up.
+    # min_gap was 0.5: since the 2026-12-01 balance retune it leans back later
+    # when braking and gets to 0.47 m (was 0.55).
     Scenario("legs-level", "the same with the camera level, as on test day",
              path((3.0, 0.0), [(1.0, 4.0, 180.0), (7.0, 13.0, 0.0)]), 16.0, detector="legs",
-             camera=LEVEL, app_camera=LEVEL, settle_after=15.0, min_gap=0.5, gap_tolerance=0.75),
+             camera=LEVEL, app_camera=LEVEL, settle_after=15.0, min_gap=0.45, gap_tolerance=0.75),
     Scenario("boxes-inside", "extra boxes on your legs inside your box; now and then only them",
-             path((1.5, 0.0), WALK_TURN), 16.0, detector="nested", settle_after=5.0),
+             path((1.5, 0.0), WALK_TURN), 16.0, detector="nested", settle_after=5.0,
+             gap_tolerance=WALK_GAP),
     Scenario("step-out", "you stop, are hidden for 3 s and come back with a new number",
-             path((1.5, 0.0), WALK_TURN), 20.0, hidden=(12.0, 15.0), settle_after=5.0),
+             path((1.5, 0.0), WALK_TURN), 20.0, hidden=(12.0, 15.0), settle_after=5.0,
+             gap_tolerance=WALK_GAP),
     # Hidden behind someone it stops (it can't see what it would drive into),
     # so you're further off when you come back out.
     Scenario("someone-else", "someone in jeans stands in your path; you walk past them",

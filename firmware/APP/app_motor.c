@@ -3,6 +3,10 @@
 float Velocity_Left,Velocity_Right;	//车轮速度(mm/s)  Wheel speed (mm/s)
 
 #define MOTOR_IGNORE_PULSE (1300)//死区  1450 25Khz   此值需要看静止状态微调   Dead zone   1450 25Khz   This value needs to be fine-tuned in static state
+// Keep 1300. 1400 (the driver's measured dead zone 1350 plus ~50 gearbox friction,
+// which the sim liked) made the robot shake at 8-19 Hz with the Jetson on: each
+// reversal through this jump overshot the dead zone and kicked the gearbox. With
+// 1300 it stands still (logs/jetson_deadzone1300_1.csv, 2026-12-01).
 
 //过滤死区 Filter dead zone
 int PWM_Ignore(int pulse)

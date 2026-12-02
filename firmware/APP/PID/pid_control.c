@@ -57,12 +57,18 @@ Output  : balance：Vertical control PWM
 入口参数：Angle:角度；Gyro：角速度
 返回  值：balance：直立控制PWM
 **************************************************************************/	
+// Low-pass on the gyro for the D term only: 10 Hz at the 5 ms loop. With the
+// Jetson on, the D term drove an 18.5 Hz shake (gearbox play, flex); this cuts
+// it 0.43x there while keeping full damping for the 1-3 Hz rocking.
+#define BALANCE_GYRO_LPF 0.24f
 int Balance_PD(float Angle,float Gyro)
-{  
+{
    float Angle_bias,Gyro_bias;
+	 static float Gyro_Filtered;
 	 int balance;
+	 Gyro_Filtered += BALANCE_GYRO_LPF*(Gyro-Gyro_Filtered);
 	 Angle_bias=Mid_Angle-Angle;                       				//求出平衡的角度中值 和机械相关 Find the median angle and mechanical correlation for equilibrium
-	 Gyro_bias=0-Gyro; 
+	 Gyro_bias=0-Gyro_Filtered;
 	 balance=-Balance_Kp/100*Angle_bias-Gyro_bias*Balance_Kd/100; //计算平衡控制的电机PWM  PD控制   kp是P系数 kd是D系数  Calculate the motor PWM PD control for balance control kp is the P coefficient kd is the D coefficient
 	
 	if(mode == Weight_M)
