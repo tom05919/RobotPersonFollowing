@@ -258,6 +258,13 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
 | `jetson/follow_person.py` | Click a person in the browser, the robot follows them |
 | `jetson/setup/ch341.sh` | Builds/installs the USB driver the Jetson lacks for the robot's CH340 chip |
+| `jetson/record_run.py` | Record a real run (frames, tracked boxes, telemetry) into `~/carlab/runs/<name>/` (`run_files.py`: the format) |
+| `jetson/label_run.py` | On the Mac: click who the target is every few frames of a run |
+| `jetson/reid_compare.py` | `TargetLock` colour matching vs OSNet x0.25 (and the tracker alone) on labelled runs |
+| `jetson/bench_yolo.py` | Export YOLO to TensorRT and time it against the `.pt`, with and without BoT-SORT's ReID |
+| `jetson/camera_check.py` | Measure the camera's field of view (and where the height goes) |
+
+What to run on the robot for these: `docs/2026-12-02-w9-perception-checks.md`.
 
 The firmware takes `$V,<speed mm/s>,<turn deg/s>#` (forward and left
 positive, up to 500 mm/s and 120 deg/s) in Standard mode, and stops by
