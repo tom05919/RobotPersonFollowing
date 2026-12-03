@@ -40,4 +40,18 @@ EXTRA_SCENES = {s.name: s for s in [
            wall(1.5, 0.8, 1.5, 5.6), wall(6.5, 0.8, 6.5, 4.0),
            wall(1.5, 4.0, 5.0, 4.0), wall(5.9, 4.0, 10.0, 4.0),                  # door out the back
            wall(1.5, 5.6, 10.0, 5.6), wall(10.0, 4.0, 10.0, 5.6)]),
+    # A side corridor goes straight on to a dead end; you step through a door
+    # off it, round a partition in the room, and stand behind it. Wherever you
+    # were last seen, the partition hides you, and the prediction and trail
+    # point the wrong way; only a search that goes on to the open gap past the
+    # partition (a frontier) finds you.
+    Scene("branch-room", "you go up a side corridor, through a door, and round a partition in a room", 35.0,
+          [Route([(1.2, 0.0), (3.0, 0.0), (3.0, 4.55), (4.6, 4.55), (4.6, 6.4), (6.3, 6.4), (6.3, 4.2)],
+                 speed=FAST, start=1.0)],
+          [wall(-1.0, -0.8, 6.0, -0.8), wall(6.0, -0.8, 6.0, 0.8), wall(-1.0, -0.8, -1.0, 0.8),
+           wall(-1.0, 0.8, 2.2, 0.8), wall(3.8, 0.8, 6.0, 0.8),                  # corridor opening
+           wall(2.2, 0.8, 2.2, 9.0), wall(2.2, 9.0, 3.8, 9.0),
+           wall(3.8, 0.8, 3.8, 4.1), wall(3.8, 5.0, 3.8, 9.0),                  # door into the room
+           wall(3.8, 3.5, 7.0, 3.5), wall(7.0, 3.5, 7.0, 7.0), wall(7.0, 7.0, 3.8, 7.0),
+           wall(5.3, 3.5, 5.3, 5.8)]),                                         # the partition
 ]}
