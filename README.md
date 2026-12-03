@@ -131,6 +131,30 @@ cost). It stands with its filtered tilt at 1.7° on average, the robot at 0.2°.
 Driving speed is 0.46 m/s (the firmware's target); a 0.5 s turn tap turns
 about 30° (the robot about 45°, by eye).
 
+### Scenes with walls and the simulated LiDAR
+
+`python3 sim/run_scenes.py` runs the following-and-search scenes headless and
+prints a line for each; `--log logs/scenes` saves each run as an `.npz`
+(`run_scenes.load_run()` reads it back as `jetson/world.py` types). The scenes
+(`sim/sim_world.py`) are a hallway, a pillar, a blind corner, a T-junction, a
+chair in the way, someone crossing, a bystander, and a hard stop. Walls and
+furniture are solid; people are two leg cylinders and a torso that the LiDAR
+and camera see but the robot can't bump.
+
+- `sim/sim_lidar.py`: a simulated LD19, 450 rays a turn at 10 Hz, cast from a
+  point on the chassis so the scan plane tilts with the body and hits the
+  floor when the robot leans. Points come clockwise, each at its own time and
+  pose, already in the robot frame. Every point has a truth label (floor,
+  wall, obstacle, person, mast wedge). Mount height and the mast's blind
+  wedge are placeholders until the sensor is here.
+- Detections: each camera frame (11 fps, 100° wide) gives a `Detection` for
+  each person the camera can see past the walls, with the true range, a
+  tracker number and a likeness. A scene can add dropouts and ID swaps, and
+  someone hidden and seen again gets a new number, like BoT-SORT.
+- The robot follows with today's `FollowController` (no map), so it loses
+  you at the blind corner and T-junction and pushes into the chair. That is
+  the baseline. Other controllers plug in through `run_scenes.run()`.
+
 ### Logging the robot and comparing it with the sim
 
 The firmware sends one CSV line every 5 ms on the USB-C port (230400 baud): tilt, gyro,

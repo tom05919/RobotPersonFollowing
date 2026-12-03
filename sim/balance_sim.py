@@ -197,10 +197,11 @@ class Robot:
     IMU (through the firmware's Kalman filter) and encoders in firmware
     units, and the motor driver."""
 
-    def __init__(self, payload=None, drivetrain=None):
+    def __init__(self, payload=None, drivetrain=None, scene=None):
         """payload: (grams, mm above the axle) bolted on top, e.g. the Jetson + camera.
-        drivetrain: dict of the hardware effects in build_model(); None = the plain model."""
-        self.model = build_model(drivetrain, payload)
+        drivetrain: dict of the hardware effects in build_model(); None = the plain model.
+        scene: MJCF put in the worldbody beside the robot (walls, people; sim/sim_world.py)."""
+        self.model = build_model(drivetrain, payload, scene)
         self.data = mujoco.MjData(self.model)
         if payload and not (drivetrain and drivetrain.get("mount_hz")):
             add_payload(self.model, payload[0] / 1000, payload[1] / 1000)
@@ -286,7 +287,7 @@ PAYLOAD_SIZE = (.103, .0905, .05)       # the Jetson kit on its stock base, in i
 CHASSIS_TOP = .138                       # top of the chassis box above the axle (balance_car.xml)
 
 
-def build_model(drivetrain=None, payload=None):
+def build_model(drivetrain=None, payload=None, scene=None):
     """The MuJoCo model, plus hardware effects the plain model leaves out, which
     the robot's 8-19 Hz shakes with the Jetson on point to (drivetrain dict, all
     optional; sim/fit_drivetrain.py fits them to the robot's logs):
@@ -301,12 +302,18 @@ def build_model(drivetrain=None, payload=None):
                         frequency, as its own body on a sprung hinge at the
                         chassis top. Needs payload.
       mount_zeta        that hinge's damping ratio
+
+    scene: MJCF elements added to the worldbody (walls, obstacles, people).
     """
-    if not drivetrain:
+    if not drivetrain and not scene:
         return mujoco.MjModel.from_xml_path(str(MODEL))
+    xml = MODEL.read_text().replace('meshdir="meshes"', f'meshdir="{MODEL.parent / "meshes"}"')
+    if scene:
+        xml = xml.replace('<body name="chassis"', scene + '\n    <body name="chassis"', 1)
+    if not drivetrain:
+        return mujoco.MjModel.from_xml_string(xml)
     dt = {**dict(backlash_deg=0.0, gear_stiffness=30.0, gear_damping=0.02, motor_lag_ms=0.0,
                  mount_hz=0.0, mount_zeta=0.1), **drivetrain}
-    xml = MODEL.read_text().replace('meshdir="meshes"', f'meshdir="{MODEL.parent / "meshes"}"')
     gear = 'armature="1.27e-3" damping="2.09e-3" frictionloss=".0173"'
     xml = xml.replace(f'<joint type="hinge" axis="0 1 0" {gear}/>',
                       '<joint type="hinge" axis="0 1 0"/>\n    </default>\n'
