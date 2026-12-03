@@ -182,5 +182,43 @@ class TestDemoRun(unittest.TestCase):
         self.assertGreater(int((cells == topdown.OCCUPIED).sum()), 200)
 
 
+class TestSimRun(unittest.TestCase):
+    """A tiny log in sim/run_scenes.py's .npz layout, made here (no MuJoCo needed)."""
+
+    def test_reads_a_scene_runner_log(self):
+        n, pts = 3, 8
+        angles = np.tile(np.linspace(-math.pi, math.pi, pts, endpoint=False), (n, 1))
+        ranges = np.full((n, pts), 2.0)
+        ranges[:, 1] = np.nan                                   # no return
+        person = np.full((n, pts), -1, np.int16)
+        person[:, 4] = 0                                        # straight ahead: the person
+        t = np.arange(n) * 0.1
+        pose = np.array([(ti, 0.1 * ti, 0.0, 0.0, 0.1, 0.0, 0.0) for ti in np.arange(0, 0.3, 0.005)])
+        people = np.array([(ti, i, 2.0 + 0.5 * ti, 0.0 + i, 0.0, 0.5)
+                           for ti in np.arange(0.005, 0.3, 0.005) for i in (0, 1)])
+        sight = np.array([(0.0, 0, 1, 0, 1), (0.15, 0, 0, 2, 1)])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scene.npz"
+            np.savez(path, scan_t0=t, scan_angles=angles, scan_ranges=ranges,
+                     scan_strength=np.full((n, pts), 200.0), scan_stamps=t[:, None] + np.zeros((n, pts)),
+                     scan_person=person, pose=pose, people=people, sight=sight,
+                     scene=json.dumps({"name": "tiny"}))
+            snaps = topdown_replay.sim_run(path)
+        self.assertEqual(len(snaps), 3)
+        self.assertEqual(len(snaps[0]["scan"]), 2 * (pts - 1))
+        self.assertTrue(snaps[0]["person"]["seen"])
+        self.assertFalse(snaps[2]["person"]["seen"])
+        self.assertEqual(snaps[2]["person"]["hidden_by"], "structure")
+        self.assertEqual(len(snaps[2]["people"]), 1)            # the other person
+        cells = np.frombuffer(base64.b64decode(snaps[-1]["grid"]["cells"]), np.uint8)
+        self.assertGreater(int((cells == topdown.OCCUPIED).sum()), 0)
+        # The ray that hit the person isn't in the map: no occupied cell 2 m straight ahead.
+        g = snaps[-1]["grid"]
+        grid = cells.reshape(g["h"], g["w"])
+        row = int((0.0 - g["origin"][1]) / g["res"])
+        col = int((0.02 + 2.0 - g["origin"][0]) / g["res"])
+        self.assertFalse((grid[row - 1:row + 2, col - 1:col + 2] == topdown.OCCUPIED).any())
+
+
 if __name__ == "__main__":
     unittest.main()
