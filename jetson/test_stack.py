@@ -50,6 +50,23 @@ class TestStack(unittest.TestCase):
         run(s, 1.0)
         self.assertAlmostEqual(s.estimate.xy[0], 2.0, delta=0.15)
 
+    def test_a_mapped_post_is_not_taken_for_legs(self):
+        # A 10 cm post stays put, so it builds up in the map; the person's
+        # legs are kept out of it and still count.
+        s = Stack(config(3))
+        post = (1.5, 1.0)
+        for k in range(20):
+            t = k * 0.1
+            pose = Pose2D(t=t)
+            s._remember_pose(pose)
+            s.on_scan(fake_scan.scan(circles=fake_scan.person(2.0, 0.0) + [(*post, 0.05)], t0=t - 0.1))
+            s.update(t, pose, 0.1, frame=True,
+                     target=Sighting(bearing=0.0, box_range=2.4, track_id=1, likeness=0.9))
+        s.on_scan(fake_scan.scan(circles=fake_scan.person(2.0, 0.0) + [(*post, 0.05)], t0=1.9))
+        kept = [xy for xy, _ in s._pending_legs[1]]
+        self.assertFalse(any(math.dist(xy, post) < 0.2 for xy in kept))
+        self.assertTrue(any(math.dist(xy, (2.0, 0.0)) < 0.2 for xy in kept))
+
     def test_turns_toward_a_person_on_the_left(self):
         s = Stack(config(3))
         cmd = run(s, 1.0, person_xy=(1.0, 1.0))

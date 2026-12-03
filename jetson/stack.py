@@ -47,6 +47,11 @@ from world import Command, Goal, wrap_angle
 CONDITIONS = (1, 2, 3, 4, 5)
 LEGS_WAIT_S = 0.12          # a scan's legs wait this long for a camera frame to fuse with
 POSE_HISTORY_S = 0.5        # pose samples kept for deskewing and tilt-filtering a scan
+WALL_CHECK_CELLS = 2        # a leg candidate within this many cells (10 cm) of a wall cell is the wall
+WALL_LOG_ODDS = 0.85        # ... a cell the map holds as occupied (world.Grid.OCCUPIED_ABOVE)
+NEAR_PERSON_M = 0.8         # m: leg pieces this near the person's estimate are kept out of the map
+ARRIVE_RADIUS = 0.5         # m: a trail point or search spot counts as reached this close. Goals
+                            # by a wall sit about 0.3 m off it once A* keeps the robot clear
 
 
 @dataclass
@@ -100,6 +105,7 @@ class Stack:
         self.uses_map = c.condition >= 3
         self.selector = GoalSelector(searcher=W5FrontierSearch() if c.condition >= 5 else None)
         self.selector.SEARCH_LIMIT_S = c.search_limit_s
+        self.selector.ARRIVE_RADIUS = ARRIVE_RADIUS
         self.nav = RMPNavigator()
         self.direct = FollowController()
         self.gate = None
@@ -172,6 +178,8 @@ class Stack:
         # the next camera frame.
         legs = detect_people(_shifted(clean, self.cfg.lidar_offset))
         odom = [(tuple(pose.to_odom((c.x, c.y))), c) for c in legs]
+        all_legs = [xy for xy, _ in odom]
+        odom = [(xy, c) for xy, c in odom if not self._on_wall(xy)]
         self._pending_legs = (end_t, odom)
         if self.gate is not None:
             self.gate.on_scan(_points(clean, self.cfg.lidar_offset), end_t)
@@ -179,12 +187,35 @@ class Stack:
             if self.mapper is None:
                 self.mapper = gridlib.Mapper(center=(pose.x, pose.y),
                                              sensor_offset=self.cfg.lidar_offset)
+            # People stay out of the static map: the others, the person, and any
+            # leg piece near the person (or every one, before there's an
+            # estimate), so a person standing still never becomes a wall that
+            # _on_wall() would then throw their legs away for.
             people = list(self.others)
             if self.estimate is not None:
-                people.append(self.estimate.xy)
+                ex, ey = self.estimate.xy
+                people.append((ex, ey))
+                people += [xy for xy in all_legs if math.hypot(xy[0] - ex, xy[1] - ey) < NEAR_PERSON_M]
+            else:
+                people += all_legs
             self.grid = self.mapper.update(clean, pose, people=people)
             self.field = DistanceField(gridlib.distance_field(self.grid, max_dist=1.0),
                                        self.grid.origin, self.grid.res, far=1.0)
+
+    def _on_wall(self, xy):
+        """A leg-sized piece on a cell the map already holds as a wall (a door
+        jamb, a wall seen edge-on and broken into short pieces) isn't a person.
+        People's own returns are kept out of the map, so they never count."""
+        g = self.grid
+        if g is None:
+            return False
+        r, c = (int(v) for v in g.to_cell(xy))
+        k = WALL_CHECK_CELLS
+        rows, cols = g.shape
+        if not (0 <= r < rows and 0 <= c < cols):
+            return False
+        patch = g.log_odds[max(r - k, 0):r + k + 1, max(c - k, 0):c + k + 1]
+        return bool((patch > WALL_LOG_ODDS).any())
 
     def beacon(self, t, pose, bearing, sigma):
         """A simulated beacon's reading: the direction to the person (rad, robot
