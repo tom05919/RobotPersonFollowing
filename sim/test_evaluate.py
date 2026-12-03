@@ -106,6 +106,12 @@ class TestTrials(unittest.TestCase):
         self.assertLess(r["gap_err"], 0.7)
         self.assertEqual(r["touch_s"], 0.0)
 
+    def test_really_lost_scenes_lose_the_baseline(self):
+        for name in ("side-room", "two-doors"):
+            r = ev.trial((name, "1", 0))
+            self.assertEqual((r["lost"], r["found"], r["success"]), (1, 0, False), name)
+            self.assertEqual(r["touch_s"], 0.0, name)
+
     def test_beacon_reaches_the_controller(self):
         r = ev.trial(("blind-corner", "1+beacon", 0))
         self.assertGreater(r["beacon_readings"], 150)          # 10 Hz over 20 s

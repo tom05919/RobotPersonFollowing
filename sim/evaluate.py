@@ -54,11 +54,15 @@ sys.path.insert(0, str(HERE.parent / "jetson"))
 from follow import FollowController, Target       # noqa: E402
 from run_scenes import CONTROL_DT, DirectFollow, run  # noqa: E402
 from sim_beacon import SimBeacon                   # noqa: E402
-from sim_world import SCENES                       # noqa: E402
+from eval_scenes import EXTRA_SCENES               # noqa: E402
+from sim_world import SCENES as SIM_SCENES          # noqa: E402
 from world import Command                          # noqa: E402
 
-# The plan's scenarios (the scripted braking scene isn't one).
-SCENARIOS = ["hallway", "pillar", "crossing", "blind-corner", "t-junction", "chair", "bystander"]
+SCENES = {**SIM_SCENES, **EXTRA_SCENES}
+# The plan's scenarios (the scripted braking scene isn't one), then the ones
+# where the person is really gone (eval_scenes.py), which measure search.
+SCENARIOS = ["hallway", "pillar", "crossing", "blind-corner", "t-junction", "chair", "bystander",
+             "side-room", "two-doors"]
 DEFAULT_CONDITIONS = ["1", "1+beacon", "2", "3", "4", "5", "5+beacon"]
 TRIALS = 10
 
