@@ -46,9 +46,10 @@ class GoalSelector:
     PEDESTRIAN_MAX_S = 4.0     # a passing pedestrian hides them at most this long
     ARRIVE_RADIUS = 0.3        # m: a goal counts as reached inside this
     LOOK_ANGLE = math.radians(90)   # simple search looks this far each side ...
-    LOOK_DWELL_S = 1.5              # ... holding each look this long
-    LOOK_TIMEOUT_S = 5.0            # ... and skipping a look it can't turn to in this long
+    LOOK_DWELL_S = 1.0              # ... holding each look this long
+    LOOK_TIMEOUT_S = 3.0            # ... and skipping a look it can't turn to in this long
     TRAIL_SPAN = 0.4           # m of trail that gives their heading at loss
+    TRAIL_JUMP_SPEED = 2.5     # m/s: a trail step faster than this is a bad estimate, not walking
     TURN_DISAGREE = math.radians(45)  # trail vs filter heading: past this, trust the trail
     SEARCH_LIMIT_S = 30.0      # from losing them to giving up
 
@@ -98,17 +99,24 @@ class GoalSelector:
         return math.sqrt(max(0.0, (float(c[0][0]) + float(c[1][1])) / 2))
 
     def _trail_heading(self, trail):
-        """Heading of their last TRAIL_SPAN metres of path, or None."""
-        if len(trail) < 2:
-            return None
-        _, x1, y1 = _xy(trail[-1])
-        for p in reversed(trail[:-1]):
-            _, x0, y0 = _xy(p)
-            if math.hypot(x1 - x0, y1 - y0) >= self.TRAIL_SPAN:
+        """Heading of their last TRAIL_SPAN metres of path, or None.
+
+        Adds up the trail's steps, newest first, skipping any step faster than
+        TRAIL_JUMP_SPEED: a wrong range (a leg cluster picked on a door jamb)
+        makes the estimate, and so the trail, jump sideways."""
+        dx = dy = walked = 0.0
+        for i in range(len(trail) - 1, 0, -1):
+            t1, x1, y1 = _xy(trail[i])
+            t0, x0, y0 = _xy(trail[i - 1])
+            step = math.hypot(x1 - x0, y1 - y0)
+            if step > self.TRAIL_JUMP_SPEED * max(t1 - t0, 1e-3):
+                continue
+            dx, dy, walked = dx + x1 - x0, dy + y1 - y0, walked + step
+            if walked >= self.TRAIL_SPAN:
                 break
-        if math.hypot(x1 - x0, y1 - y0) < 1e-3:
+        if math.hypot(dx, dy) < 1e-3:
             return None
-        return math.atan2(y1 - y0, x1 - x0)
+        return math.atan2(dy, dx)
 
     def _remember_lost(self, est, t):
         """Where they were and which way they were going. The filter's
