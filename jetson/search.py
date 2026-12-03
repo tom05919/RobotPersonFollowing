@@ -22,8 +22,12 @@ and drives to the best. Ours, per the plan (method section 4):
 - V_e, V_g, V_c and V_p are each scaled to 0..1 so the unit weights in
   eq. 2 mean something; the paper gives no normalisation.
 - A travel-cost term is subtracted (the plan's list; not in the paper).
-- A viewpoint the robot reached and looked from is dropped; a frontier the
-  robot has seen past disappears from the grid by itself.
+- The viewpoint is not the frontier cell itself but the nearest cell within
+  STAND_REACH that is seen-free and STAND_CLEARANCE from walls and unknown
+  cells, facing the frontier: a frontier cell can sit on an unseen door jamb.
+- A viewpoint the robot reached and looked from is dropped, and so is one it
+  hasn't reached in VIEWPOINT_TIMEOUT_S; a frontier the robot has seen past
+  disappears from the grid by itself.
 
 The Dijkstra reachability is a plain-Python grid search through every cell
 that isn't occupied (the person may be in unknown space), recomputed at most
@@ -59,7 +63,13 @@ class FrontierSearch:
     TRAVEL_WEIGHT = 0.3      # per TRAVEL_SCALE metres of straight-line distance
     TRAVEL_SCALE = 5.0
     MIN_CLUSTER = 3          # frontier cells; smaller clusters are noise
-    LOOKED_RADIUS = 0.4      # m: a reached viewpoint drops frontiers this close
+    LOOKED_RADIUS = 0.5      # m: a viewpoint counts as reached, and its frontier as looked at, this close
+    STAND_CLEARANCE = 0.22   # m from walls AND unknown cells: where the robot can stand to look
+    STAND_REACH = 1.0        # m: how far from its frontier a viewpoint may be
+    SAME_VIEWPOINT = 0.5     # m: a viewpoint this close to the last one is the same one
+    SWITCH_MARGIN = 0.3      # score another viewpoint must beat the current one by
+    START_CLEARANCE = 0.2    # m: the walk-distance search starts this far from walls
+    VIEWPOINT_TIMEOUT_S = 12.0   # a viewpoint not reached in this long is given up
     REPLAN_S = 1.0           # Dijkstra refresh, and how often the choice is rescored
 
     def __init__(self):
@@ -72,6 +82,7 @@ class FrontierSearch:
         self._dist_key = None
         self._dist_t = None
         self._pick = None            # (t, (x, y, face)) of the last choice
+        self._parent_since = None    # when the current viewpoint was first chosen
 
     # ---- grid helpers --------------------------------------------------
     @staticmethod
@@ -161,6 +172,25 @@ class FrontierSearch:
         self._dist, self._dist_key, self._dist_t = d, key, t
         return d
 
+    def _walk_start(self, grid, clear, lost):
+        """Where they were lost, moved to the nearest cell at least
+        START_CLEARANCE from walls: the filter's last estimate can sit on a
+        door jamb, and a planner that grows walls finds nothing reachable
+        from inside one."""
+        x, y = lost[1], lost[2]
+        iy, ix = self._xy_cell(grid, x, y)
+        h, w = clear.shape
+        if 0 <= iy < h and 0 <= ix < w and clear[iy, ix] >= self.START_CLEARANCE:
+            return x, y
+        r = max(1, int(round(self.STAND_REACH / grid.res)))
+        y0, y1 = max(0, iy - r), min(h, iy + r + 1)
+        x0, x1 = max(0, ix - r), min(w, ix + r + 1)
+        cy, cx = np.nonzero(clear[y0:y1, x0:x1] >= self.START_CLEARANCE)
+        if not len(cy):
+            return x, y
+        k = int(np.argmin((cy + y0 - iy) ** 2 + (cx + x0 - ix) ** 2))
+        return self._cell_xy(grid, int(cy[k]) + y0, int(cx[k]) + x0)
+
     # ---- the terms -----------------------------------------------------
     def prediction_field(self, lost, est, xs, ys):
         """V_e (eqs. 7-9) at points xs, ys, scaled so its peak is 1."""
@@ -206,7 +236,15 @@ class FrontierSearch:
             clear = np.asarray(grid.distance_field(), float)
         else:
             clear = self.clearance(occupied, grid.res)
-        walk = self.walk_distance(grid, occupied, (lost[1], lost[2]), t)
+        # Where the robot can stand: clear of walls and of unknown cells (an
+        # unseen door jamb is unknown, not occupied).
+        if hasattr(grid, "distance_field"):
+            stand = np.asarray(grid.distance_field(unknown_is_obstacle=True), float)
+        else:
+            stand = self.clearance(occupied | unknown, grid.res)
+        stand_ok = free & (stand >= self.STAND_CLEARANCE)
+        r_stand = max(1, int(round(self.STAND_REACH / grid.res)))
+        walk = self.walk_distance(grid, occupied, self._walk_start(grid, clear, lost), t)
         reach = (t - lost[0]) * self.V_MAX
         r_info = max(1, int(round(self.INFO_RADIUS / grid.res)))
         h, w = free.shape
@@ -225,20 +263,37 @@ class FrontierSearch:
             cy, cx = gy.mean(), gx.mean()
             k = int(np.argmin((gy - cy) ** 2 + (gx - cx) ** 2))
             iy, ix = int(gy[k]), int(gx[k])
-            x, y = self._cell_xy(grid, iy, ix)
-            if any(math.hypot(x - lx, y - ly) < self.LOOKED_RADIUS for lx, ly in self.looked):
+            fx, fy = self._cell_xy(grid, iy, ix)
+            # The viewpoint: the nearest cell the robot can stand on, back
+            # from the frontier in seen-free space. None nearby: skip it.
+            sy0, sy1 = max(0, iy - r_stand), min(h, iy + r_stand + 1)
+            sx0, sx1 = max(0, ix - r_stand), min(w, ix + r_stand + 1)
+            vy_, vx_ = np.nonzero(stand_ok[sy0:sy1, sx0:sx1])
+            if not len(vy_):
                 continue
-            # Face the unknown side.
+            vy_, vx_ = vy_ + sy0, vx_ + sx0
+            k = int(np.argmin((vy_ - iy) ** 2 + (vx_ - ix) ** 2))
+            if math.hypot(int(vy_[k]) - iy, int(vx_[k]) - ix) * grid.res > self.STAND_REACH:
+                continue
+            x, y = self._cell_xy(grid, int(vy_[k]), int(vx_[k]))
+            if any(math.hypot(x - lx, y - ly) < self.LOOKED_RADIUS
+                   or math.hypot(fx - lx, fy - ly) < self.LOOKED_RADIUS
+                   for lx, ly in self.looked):
+                continue
+            # Face the unknown side of the frontier.
             y0, y1 = max(0, iy - r_info), min(h, iy + r_info + 1)
             x0, x1 = max(0, ix - r_info), min(w, ix + r_info + 1)
             uy, ux = np.nonzero(unknown[y0:y1, x0:x1])
-            face = math.atan2((uy + y0 - iy).mean(), (ux + x0 - ix).mean()) if len(uy) else None
+            if math.hypot(fx - x, fy - y) > 0.15:
+                face = math.atan2(fy - y, fx - x)
+            else:
+                face = math.atan2((uy + y0 - iy).mean(), (ux + x0 - ix).mean()) if len(uy) else None
             # eq. 4 with p = 0.5 on unknown cells and ~0 entropy on known ones.
             vg = len(uy) / float((y1 - y0) * (x1 - x0))
             vc = min(float(clear[iy, ix]) / self.SAFE_CLEARANCE, 1.0)
             eta = 1.0 if walk[iy, ix] <= reach else 0.0
             travel = math.hypot(x - robot.x, y - robot.y)
-            cands.append(dict(x=x, y=y, face=face, eta=eta, Vg=vg, Vc=vc,
+            cands.append(dict(x=x, y=y, fx=fx, fy=fy, face=face, eta=eta, Vg=vg, Vc=vc,
                               travel=travel, walk=float(walk[iy, ix])))
         if not cands:
             return []
@@ -262,8 +317,9 @@ class FrontierSearch:
         Returns (x, y, face) or None when no frontier is worth going to."""
         if self.parent is not None:
             px, py, _ = self.parent
-            if math.hypot(robot.x - px, robot.y - py) < self.LOOKED_RADIUS:
-                self.looked.append((px, py))     # got there and looked: drop it
+            reached = math.hypot(robot.x - px, robot.y - py) < self.LOOKED_RADIUS
+            if reached or t - self._parent_since >= self.VIEWPOINT_TIMEOUT_S:
+                self.looked.append((px, py))     # looked from there, or can't get there: drop it
                 self.parent = None
                 self._pick = None
         if self._pick is not None and t - self._pick[0] < self.REPLAN_S:
@@ -274,6 +330,16 @@ class FrontierSearch:
             self._pick = None
             return None
         best = cands[0]
+        if self.parent is not None:
+            # Hysteresis: keep driving to the current viewpoint while its
+            # frontier is still there, unless another is clearly better.
+            px, py, _ = self.parent
+            same = [c for c in cands if math.hypot(c["x"] - px, c["y"] - py) < self.SAME_VIEWPOINT]
+            if same and best["W"] < same[0]["W"] + self.SWITCH_MARGIN:
+                best = same[0]
+        if self.parent is None or math.hypot(best["x"] - self.parent[0],
+                                             best["y"] - self.parent[1]) > 0.3:
+            self._parent_since = t
         # V_p's parent score, scaled to 0..1 against the other terms' max of 4.
         self.parent = (best["x"], best["y"], min(max(best["W"], 0.0) / 4.0, 1.0))
         self._pick = (t, (best["x"], best["y"], best["face"]))
