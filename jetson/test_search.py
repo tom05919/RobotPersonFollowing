@@ -110,18 +110,21 @@ class TestWithSelector(unittest.TestCase):
         seen = PersonEstimate(0.0, (2.25, 0.3, 0.0, 0.5), np.diag([0.01] * 4), seen=True)
         sel.update(seen, ROBOT, 0.0, grid=g)
         hidden = dict(seen=False, hidden_by="structure", trail=[(0.0, 2.25, 0.3)])
-        goal = None
         robot = Pose2D(0.0, x=0.5, y=0.0)
-        for k in range(1, 60):
+        first = None
+        for k in range(1, 120):
             t = 0.1 * k
             est = PersonEstimate(t, (2.25, 0.3 + 0.5 * t, 0.0, 0.5),
                                  np.diag([0.05 + 0.5 * t] * 2 + [0.1] * 2), **hidden)
             goal = sel.update(est, robot, t, grid=g)
-            if goal.kind == "trail":
-                robot = Pose2D(t, x=goal.x, y=goal.y)   # pretend it drove there
-        self.assertEqual(goal.kind, "viewpoint")
-        self.assertTrue(2.0 <= goal.x <= 2.5 and goal.y > 0.5, goal)
-
+            if goal.kind == "viewpoint" and (goal.x, goal.y) != (2.25, 0.3):
+                first = goal                            # the first frontier it picks
+                break
+            if goal.kind in ("trail", "viewpoint"):     # pretend it drives and turns at once
+                robot = Pose2D(t, x=goal.x, y=goal.y, heading=goal.face or 0.0)
+        self.assertIsNotNone(first)
+        self.assertGreater(t, 4.5)                      # after looking round (3 x 1.5 s)
+        self.assertTrue(2.0 <= first.x <= 2.5 and first.y > 0.5, first)
 
 if __name__ == "__main__":
     unittest.main()

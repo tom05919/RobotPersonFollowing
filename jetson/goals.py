@@ -10,8 +10,8 @@ only decides what it drives to:
     trail      hidden by a structure, prediction run out: the last point on
                their trail, facing the way they were going
     viewpoint  lost: simple search (stage 3: go to where they were last seen
-               and look +-90 deg) or, with a map, RPF-Search's frontier
-               viewpoint (search.py, stage 5)
+               and look ahead and +-90 deg), then, with a map, RPF-Search's
+               frontier viewpoints (search.py, stage 5)
     stop       the search time limit ran out; the page should say so
 
 Hysteresis: leaving `follow` needs the person unseen for LOST_GRACE_S, coming
@@ -47,6 +47,9 @@ class GoalSelector:
     ARRIVE_RADIUS = 0.3        # m: a goal counts as reached inside this
     LOOK_ANGLE = math.radians(90)   # simple search looks this far each side ...
     LOOK_DWELL_S = 1.5              # ... holding each look this long
+    LOOK_TIMEOUT_S = 5.0            # ... and skipping a look it can't turn to in this long
+    TRAIL_SPAN = 0.4           # m of trail that gives their heading at loss
+    TURN_DISAGREE = math.radians(45)  # trail vs filter heading: past this, trust the trail
     SEARCH_LIMIT_S = 30.0      # from losing them to giving up
 
     def __init__(self, searcher=None):
@@ -63,8 +66,9 @@ class GoalSelector:
         self.unseen_since = None
         self.lost_at = None        # (t, x, y, heading of travel) when they were last seen
         self.looks = None          # simple-search look headings still to do
-        self.look_since = None
-        self.reached_trail = False
+        self.look_since = None     # when the robot came to face the current look
+        self.look_start = None     # when the current look was asked for
+        self.looks_done = False
 
     # ---- helpers -------------------------------------------------------
     def _set(self, mode, t):
@@ -93,14 +97,30 @@ class GoalSelector:
         c = est.cov
         return math.sqrt(max(0.0, (float(c[0][0]) + float(c[1][1])) / 2))
 
+    def _trail_heading(self, trail):
+        """Heading of their last TRAIL_SPAN metres of path, or None."""
+        if len(trail) < 2:
+            return None
+        _, x1, y1 = _xy(trail[-1])
+        for p in reversed(trail[:-1]):
+            _, x0, y0 = _xy(p)
+            if math.hypot(x1 - x0, y1 - y0) >= self.TRAIL_SPAN:
+                break
+        if math.hypot(x1 - x0, y1 - y0) < 1e-3:
+            return None
+        return math.atan2(y1 - y0, x1 - x0)
+
     def _remember_lost(self, est, t):
+        """Where they were and which way they were going. The filter's
+        velocity lags a turn (it still points down the hallway a second after
+        they step through a door), so when the trail's last stretch disagrees
+        with it by more than TURN_DISAGREE, the trail wins."""
         px, py, vx, vy = (float(v) for v in est.mean[:4])
         travel = math.atan2(vy, vx) if math.hypot(vx, vy) > 0.05 else None
-        trail = getattr(est, "trail", None) or []
-        if travel is None and len(trail) >= 2:
-            (_, x0, y0), (_, x1, y1) = _xy(trail[-2]), _xy(trail[-1])
-            if math.hypot(x1 - x0, y1 - y0) > 1e-3:
-                travel = math.atan2(y1 - y0, x1 - x0)
+        by_trail = self._trail_heading(getattr(est, "trail", None) or [])
+        if by_trail is not None and (
+                travel is None or abs(_wrap(by_trail - travel)) > self.TURN_DISAGREE):
+            travel = by_trail
         self.lost_at = (t, px, py, travel)
 
     def _trail_goal(self, est):
@@ -118,12 +138,16 @@ class GoalSelector:
             return Goal(VIEWPOINT, lx, ly, face)
         if self.looks is None:
             self.looks = [face, _wrap(face + self.LOOK_ANGLE), _wrap(face - self.LOOK_ANGLE)]
-            self.look_since = None
+            self.look_since, self.look_start = None, t
         if self.look_since is None and abs(_wrap(robot.heading - self.looks[0])) < math.radians(15):
             self.look_since = t
-        if self.look_since is not None and t - self.look_since >= self.LOOK_DWELL_S and len(self.looks) > 1:
-            self.looks.pop(0)
-            self.look_since = None
+        looked = self.look_since is not None and t - self.look_since >= self.LOOK_DWELL_S
+        if looked or t - self.look_start >= self.LOOK_TIMEOUT_S:
+            if len(self.looks) > 1:
+                self.looks.pop(0)
+                self.look_since, self.look_start = None, t
+            else:
+                self.looks_done = True
         return Goal(VIEWPOINT, lx, ly, self.looks[0])
 
     # ---- the step ------------------------------------------------------
@@ -148,7 +172,7 @@ class GoalSelector:
         if est.seen and (self.mode in (None, FOLLOW)
                          or t - self.seen_since >= self.REACQUIRE_S):
             if self.mode != FOLLOW:
-                self.lost_at, self.looks, self.reached_trail = None, None, False
+                self.lost_at, self.looks, self.looks_done = None, None, False
             self._set(FOLLOW, t)
             self._remember_lost(est, t)        # kept fresh while seen
             return self._follow_point(est, robot)
@@ -191,7 +215,10 @@ class GoalSelector:
         if self.mode == TRAIL:
             return self._trail_goal(est)
 
-        if self.searcher is not None and grid is not None:
+        # Look round where they were last seen first (stage 3), then hand
+        # over to the frontier search: the door they stepped through is
+        # usually right there.
+        if self.searcher is not None and grid is not None and self.looks_done:
             pick = self.searcher.choose(grid, est, robot, t, self.lost_at)
             if pick is not None:
                 x, y, face = pick
