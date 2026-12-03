@@ -214,10 +214,12 @@ SCENES = {s.name: s for s in [
           [Route([(1.5, 0.0), (8.0, 0.0)], start=1.0),
            Route([(3.0, 3.0), (3.0, -3.5)], speed=0.6, start=2.0)],
           OPEN_ROOM, swaps=(Swap(7.0, 0),)),
-    Scene("bystander", "a bystander walks in first, then stands near your path", 18.0,
-          [Route([(2.5, 0.4), (8.0, 0.4)], start=4.0, face=math.pi),
-           Route([(2.0, -3.0), (2.0, -0.6)], speed=0.6, start=0.0)],
-          OPEN_ROOM, swaps=(Swap(9.0, 0, 1),)),
+    # The bystander is in view first; you walk in from the left, and the
+    # tracker swaps your numbers while you're both in view.
+    Scene("bystander", "a bystander stands ahead; you walk in from the left; numbers swap", 18.0,
+          [Route([(1.5, 2.5), (2.5, 0.4), (8.0, 0.4)], speed=0.6, start=0.5),
+           Route([(2.2, -1.2), (2.2, -0.5)], speed=0.6, start=0.0)],
+          OPEN_ROOM, swaps=(Swap(3.5, 0, 1),)),
     # No following: drive at 0.5 m/s and stop hard, to see the floor hits.
     Scene("braking", "drives at 0.5 m/s toward a wall 8 m off and stops hard", 9.0,
           [stand(9.0, 3.0)], OPEN_ROOM,
