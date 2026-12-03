@@ -47,9 +47,15 @@ from world import Command, Goal, wrap_angle
 CONDITIONS = (1, 2, 3, 4, 5)
 LEGS_WAIT_S = 0.12          # a scan's legs wait this long for a camera frame to fuse with
 POSE_HISTORY_S = 0.5        # pose samples kept for deskewing and tilt-filtering a scan
-WALL_CHECK_CELLS = 2        # a leg candidate within this many cells (10 cm) of a wall cell is the wall
+WALL_CHECK_CELLS = 3        # a leg candidate within this many cells (15 cm) of a wall cell is the wall
+WALL_LOG_ODDS_AFTER = 1.5   # ... checked again after the scan is mapped: at least two hits
 WALL_LOG_ODDS = 0.85        # ... a cell the map holds as occupied (world.Grid.OCCUPIED_ABOVE)
 NEAR_PERSON_M = 0.8         # m: leg pieces this near the person's estimate are kept out of the map
+FUSE_GATE_MAX_SIGMA = 0.30  # m: only a filter this sure vetoes leg pieces at the camera's bearing ...
+FUSE_GATE_M = 0.35          # ... more than this (plus 3 sigma) from its prediction
+FUSE_GATE_BEARING = math.radians(15.0)
+HOLD_CLEARANCE = 0.20       # m: the hold point keeps this far from walls (body radius 0.12 + margin)
+HOLD_SETTLE = 0.10          # m: within this of the hold point, turn on the spot; farther, drive there
 HOLD_TURN_GAIN = 2.0        # rad/s per rad off the look direction, holding at a search spot
 ARRIVE_RADIUS = 0.5         # m: a trail point or search spot counts as reached this close. Goals
                             # by a wall sit about 0.3 m off it once A* keeps the robot clear
@@ -202,9 +208,11 @@ class Stack:
         # the next camera frame.
         legs = detect_people(_shifted(clean, self.cfg.lidar_offset))
         odom = [(tuple(pose.to_odom((c.x, c.y))), c) for c in legs]
-        all_legs = [xy for xy, _ in odom]
+        # Pieces on cells the map already holds as walls are walls: dropped,
+        # and mapped as usual. The rest may be people, so they stay out of
+        # the map below.
         odom = [(xy, c) for xy, c in odom if not self._on_wall(xy)]
-        self._pending_legs = (end_t, odom)
+        all_legs = [xy for xy, _ in odom]
         if self.gate is not None:
             self.gate.on_scan(_points(clean, self.cfg.lidar_offset), end_t)
         if self.uses_map:
@@ -225,8 +233,13 @@ class Stack:
             self.grid = self.mapper.update(clean, pose, people=people)
             self.field = DistanceField(gridlib.distance_field(self.grid, max_dist=1.0),
                                        self.grid.origin, self.grid.res, far=1.0)
+            # Checked again on the updated map: a door jamb first seen edge-on
+            # in this very scan now has its wall cells next to it (two hits
+            # or more, so a person seen once never counts).
+            odom = [(xy, c) for xy, c in odom if not self._on_wall(xy, WALL_LOG_ODDS_AFTER)]
+        self._pending_legs = (end_t, odom)
 
-    def _on_wall(self, xy):
+    def _on_wall(self, xy, log_odds=None):
         """A leg-sized piece on a cell the map already holds as a wall (a door
         jamb, a wall seen edge-on and broken into short pieces) isn't a person.
         People's own returns are kept out of the map, so they never count."""
@@ -239,7 +252,7 @@ class Stack:
         if not (0 <= r < rows and 0 <= c < cols):
             return False
         patch = g.log_odds[max(r - k, 0):r + k + 1, max(c - k, 0):c + k + 1]
-        return bool((patch > WALL_LOG_ODDS).any())
+        return bool((patch > (WALL_LOG_ODDS if log_odds is None else log_odds)).any())
 
     def beacon(self, t, pose, bearing, sigma):
         """A simulated beacon's reading: the direction to the person (rad, robot
@@ -285,6 +298,8 @@ class Stack:
         if frame or legs is not None:
             if not frame:
                 target, others = None, ()
+            if target is not None and legs:
+                legs = self._gate_target_legs(t, pose, target, legs)
             est = self.tracker.update(t, pose, target=target, others=others, legs=legs)
             self.others = list(self.tracker.others)
         else:
@@ -312,14 +327,18 @@ class Stack:
         if (goal is not None and goal.kind in ("trail", "viewpoint")
                 and (self._hold_at is not None
                      or math.hypot(goal.x - pose.x, goal.y - pose.y) <= ARRIVE_RADIUS)):
-            if self._hold_at is None:      # latched until the goal moves, so the wall's
-                self._held_spot, self._hold_at = spot, (pose.x, pose.y)   # push can't undo it
+            if self._hold_at is None:      # latched until the goal moves, so the wall's push
+                here = (pose.x, pose.y)    # can't undo it; on clear floor, so turning can't hit it
+                if self.grid is not None:
+                    here = _clear_of_walls(self.grid, here, HOLD_CLEARANCE, reach=0.4)
+                self._held_spot, self._hold_at = spot, here
             # Arrived at a trail point or search spot: hold here and only turn
             # to look. Such a spot often sits on a door jamb, and driving the
             # last few cm into it makes the goal pull and the wall push fight,
             # so the robot rocks and never finishes its look round.
             nav_goal = Goal(goal.kind, self._hold_at[0], self._hold_at[1], goal.face)
-        if self._hold_at is not None:
+        if self._hold_at is not None and math.hypot(self._hold_at[0] - pose.x,
+                                                    self._hold_at[1] - pose.y) <= HOLD_SETTLE:
             cmd = self._turn_in_place(pose, goal.face, dt)
         else:
             cmd = self.nav.update(pose, nav_goal, dt, route=route, field=field_, people=movers,
@@ -336,6 +355,29 @@ class Stack:
         self.command = cmd
         self.status = self._status(est, goal)
         return cmd
+
+    def _gate_target_legs(self, t, pose, target, legs):
+        """Drop leg pieces the camera's bearing could fuse with that are far
+        from where a confident filter says the person is. The camera's word
+        restarts the filter at whatever it fuses with, so a door jamb next to
+        their bearing would otherwise yank the estimate onto the wall; without
+        such a piece the box range is used and the filter's own gate judges it."""
+        tr = self.tracker
+        if not tr.started:
+            return legs
+        sigma = math.sqrt(max(np.linalg.eigvalsh(tr.P[:2, :2]).max(), 0.0))
+        if sigma > FUSE_GATE_MAX_SIGMA:
+            return legs
+        dt = max(0.0, t - tr.t)
+        pred = np.array([tr.x[0] + tr.x[2] * dt, tr.x[1] + tr.x[3] * dt])
+        reach = FUSE_GATE_M + 3.0 * sigma
+        keep = []
+        for c in legs:
+            near_bearing = abs(wrap_angle(c.bearing - target.bearing)) <= FUSE_GATE_BEARING
+            far = float(np.hypot(*(np.asarray(pose.to_odom((c.x, c.y))) - pred))) > reach
+            if not (near_bearing and far):
+                keep.append(c)
+        return keep
 
     def _turn_in_place(self, pose, face, dt):
         """Holding at a search spot: stop (within the braking limit) and turn
