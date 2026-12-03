@@ -1,8 +1,14 @@
 # Carlab final project: Yahboom STM32 balance car
 
-Goal: the robot balances itself and takes steering/speed commands from an
-onboard Jetson Nano. The firmware is Yahboom's factory balance code, built
-with GCC on macOS so you can change it.
+Goal: the robot balances itself and follows a person, using an onboard
+Jetson Orin Nano with a camera and a 2D LiDAR. It keeps them while they're
+hidden and finds them again when they're lost
+(`docs/superpowers/specs/2026-12-02-beacon-free-following-and-search-plan.md`).
+The firmware is Yahboom's factory balance code, built with GCC on macOS so
+you can change it.
+
+**Taking over the work?** Start with `AGENTS.md`: where things stand, what's
+next, and the gotchas.
 
 ## What's here
 
@@ -158,16 +164,17 @@ and camera see but the robot can't bump.
 ### The evaluation table (W13)
 
 `python3 sim/evaluate.py` runs every scenario of the plan (hallway, pillar,
-crossing, blind corner, T-junction, chair, bystander) under every condition,
+crossing, blind corner, T-junction, chair, bystander), plus four where the
+person is really gone, to measure search (`sim/eval_scenes.py`: side-room,
+two-doors, through-room, branch-room), under every condition,
 10 trials each on all CPUs (about a minute per two conditions), and prints the
 ablation table: success, identity switches, times lost and found again,
 following-distance error, closest approach to walls and obstacles, time
 touching them, and controller step time. `--scenes`, `--conditions`,
 `--trials` and `--out results.json` narrow it or save every trial.
 
-- Condition 1 is today's app (`FollowController`, no map). Conditions 2 to 6
-  come from `jetson/stack.py`'s `make_controller(n)` (W12) and are skipped,
-  with a note, until it exists.
+- Condition 1 is today's app (`FollowController`, no map). Conditions 2 to 5
+  come from `jetson/stack.py`'s `make_controller(n)`.
 - `N+beacon` adds the simulated beacon (`sim/sim_beacon.py`): a direction to
   you through walls, 10 Hz, 10° noise, 3% outliers. `5+beacon` against `5` is
   the plan's "what the beacon is worth". `1+beacon` just turns toward it with
@@ -179,7 +186,8 @@ touching them, and controller step time. `--scenes`, `--conditions`,
 ### Logging the robot and comparing it with the sim
 
 The firmware sends one CSV line every 5 ms on the USB-C port (230400 baud): tilt, gyro,
-encoders, each PID term, motor PWM, battery voltage and loop latency.
+encoders, each PID term, motor PWM, battery voltage, loop latency, the Jetson
+command in use, and the ultrasonic distance and stop state.
 `Telemetry_Send()` in `APP/app_control.c` sends it; `TELEMETRY_EVERY` sets
 the rate (0 = off). The columns are listed in `tools/log_robot.py`.
 
@@ -307,6 +315,8 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/square_test.py` | Drives a 2 m square by odometry; how far from the start it really ends is the odometry's error (`--sim` for the sim) |
 | `jetson/follow_person.py` | Click a person in the browser, the robot follows them. `--controller stack --condition 2-5` runs the following-and-search stack; the default is today's direct following |
 | `jetson/stack.py` | The whole following-and-search stack in one object: scan cleanup, legs, person filter, map, goal, A*, RMPs, safety gate. `make_controller(condition)` for the sim and the evaluation |
+| `jetson/world.py`, `scan.py`, `legs.py`, `person.py`, `grid.py`, `astar.py`, `frontiers.py`, `rmp.py`, `goals.py`, `search.py` | The stack's parts, in order: shared types, scan cleanup (tilt filter, deskew, mask), leg finder, person filter, occupancy grid, A*, frontiers, RMPs, goal choice, frontier search. Each has a `test_*.py` |
+| `jetson/ld19.py` | Reads the LD19 LiDAR (finds its CP2102 adapter). `python3 jetson/ld19.py` prints scans/s, points/s and the range ahead; `--record` / `--replay` save and play the raw bytes |
 | `jetson/camera_lidar_calib.py` | Fits the camera's position, yaw and field of view against the LD19 from a person standing at a few spots; saves `calib/camera_lidar.json` |
 | `jetson/topdown.py` | Top-down view data (scan, map, person estimate, route, goal) and its `/world` endpoint; drawn by `topdown.js` on the follow page or `/topdown` |
 | `jetson/topdown_replay.py` | Play a recorded top-down log in the browser, a sim scene run (`--sim RUN.npz`), or `--demo` |
@@ -339,6 +349,7 @@ stand-in with `jetson/follow.py`.
 | `APP/PID/pid_control.c` | `Balance_PD` (upright), `Velocity_PI` (speed), `Turn_PD` (steering) and their gains |
 | `BSP/Bluetooth/app_bluetooth.c` | `deal_bluetooth` (Bluetooth) and `deal_usb` (cable) collect `$...#` packets, each in its own buffer; `Protocol` parses key packets into movement commands / PID updates |
 | `APP/drive_cmd.c` | The Jetson's `$V,<speed mm/s>,<turn deg/s>#` command: drive state 14, 0.3 s timeout, stop latch, turn-rate loop. No HAL: `make test` runs `test/test_drive_cmd.c` on the Mac; `sim/drive_cmd.py` is its copy |
+| `APP/ultra_guard.c` | The ultrasonic stop: slows the Jetson's forward speed from 45 cm and stops it at 25 cm. No HAL, `make test` covers it; bench test in `docs/2026-12-02-ultrasonic-stop-bench-test.md` |
 | `BSP/myenum.h` | Movement states (`enRUN`, `enBACK`, …) and mode list |
 | `APP/mode/app_mode.c` | Mode selection menu and per-mode gains |
 | `BSP/Usart1/bsp_usart.c` | USART1 = the USB-C port (230400 baud; flashing still uses 115200): drive commands in, telemetry out (the Jetson's commands arrive here) |
