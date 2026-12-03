@@ -140,9 +140,51 @@ class TestReacquire(unittest.TestCase):
         s.update(est(0.0, 2, 0), Pose(), 0.0)
         s.mode, s.mode_since = "viewpoint", 0.0
         s.lost_at = (0.0, 2.0, 0.0, 0.0)
-        g = s.update(est(1.0, 2, 0, seen=False, std=2.0, hidden_by="structure"),
-                     Pose(), 1.0, grid=object())
+        hidden = dict(seen=False, std=2.0, hidden_by="structure")
+        robot = Pose(x=2.0, y=0.0)
+        # First it looks round where they were lost, ahead, left, right ...
+        t, faces = 1.0, []
+        g = s.update(est(t, 2, 0, **hidden), robot, t, grid=object())
+        while g.x == 2.0 and t < 20:
+            if not faces or faces[-1] != round(math.degrees(g.face)):
+                faces.append(round(math.degrees(g.face)))
+            robot.heading = g.face
+            t += DT
+            g = s.update(est(t, 2, 0, **hidden), robot, t, grid=object())
+        self.assertEqual(faces, [0, 90, -90])
+        # ... then hands over to the frontier search.
         self.assertEqual((g.kind, g.x, g.y, g.face), ("viewpoint", 5.0, 1.0, 0.3))
+
+    def test_look_it_cannot_turn_to_is_skipped(self):
+        s = GoalSelector()
+        s.update(est(0.0, 2, 0), Pose(), 0.0)
+        s.mode, s.mode_since = "viewpoint", 0.0
+        s.lost_at = (0.0, 2.0, 0.0, 0.0)
+        robot = Pose(x=2.0, y=0.0)                 # never turns
+        hidden = dict(seen=False, std=2.0, hidden_by="structure")
+        faces = set()
+        for k in range(200):
+            g = s.update(est(1 + k * DT, 2, 0, **hidden), robot, 1 + k * DT)
+            faces.add(round(math.degrees(g.face)))
+        self.assertEqual(faces, {0, 90, -90})
+        self.assertTrue(s.looks_done)
+
+
+class TestHeadingAtLoss(unittest.TestCase):
+    def test_trail_beats_a_lagging_velocity(self):
+        # Walked south (-y), then turned east (+x) through a door: the filter
+        # still says mostly south, the trail says east.
+        trail = [(0.1 * k, 0.0, -0.1 * k) for k in range(10)]
+        trail += [(1.0 + 0.1 * k, 0.1 * (k + 1), -0.9) for k in range(5)]
+        s = GoalSelector()
+        s.update(est(1.5, 0.5, -0.9, vx=0.2, vy=-0.4, trail=trail), Pose(), 1.5)
+        self.assertAlmostEqual(s.lost_at[3], 0.0, places=3)
+
+    def test_velocity_kept_when_trail_agrees(self):
+        trail = [(0.1 * k, 0.1 * k, 0.0) for k in range(10)]
+        s = GoalSelector()
+        s.update(est(1.0, 0.9, 0.0, vx=0.5, vy=0.1, trail=trail), Pose(), 1.0)
+        self.assertAlmostEqual(s.lost_at[3], math.atan2(0.1, 0.5))
 
 
 if __name__ == "__main__":

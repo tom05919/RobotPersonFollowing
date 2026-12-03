@@ -164,10 +164,13 @@ class FrontierSearch:
     # ---- the terms -----------------------------------------------------
     def prediction_field(self, lost, est, xs, ys):
         """V_e (eqs. 7-9) at points xs, ys, scaled so its peak is 1."""
-        _, lx, ly, _ = lost
+        _, lx, ly, travel = lost
         vx, vy = float(est.mean[2]), float(est.mean[3])
         speed = math.hypot(vx, vy)
         phi = math.atan2(vy, vx)
+        if travel is not None:          # the selector's heading at loss (trail-checked)
+            phi = travel
+            vx, vy = speed * math.cos(phi), speed * math.sin(phi)
         c, s = math.cos(phi), math.sin(phi)
         along = max(speed, 0.3) * self.SOCIAL_DIST    # eq. 7: diag(v d_s, d_s)
         across = self.SOCIAL_DIST
