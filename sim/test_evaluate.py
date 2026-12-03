@@ -130,7 +130,14 @@ class TestTrials(unittest.TestCase):
         self.assertEqual(made, [5])
         self.assertTrue(r["success"])
         self.assertGreater(len(fed), 150)
-        self.assertIsNotNone(ev.available(["5"])["5"])          # gone again: skipped, with why
+
+    def test_missing_stack_is_skipped_with_why(self):
+        sys.modules["stack"] = None                   # makes "import stack" fail
+        try:
+            why = ev.available(["5"])["5"]
+        finally:
+            del sys.modules["stack"]
+        self.assertIn("stack.py not available", why)
 
     def test_table(self):
         rows = [ev.trial(("hallway", "1", k)) for k in range(2)]
