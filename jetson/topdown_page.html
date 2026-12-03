@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Top-down view</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { height: 100%; }
+  body { margin: 0; background: #111; color: #ddd; font: 15px/1.4 system-ui, sans-serif;
+         display: flex; flex-direction: column; gap: 8px; padding: 8px; box-sizing: border-box; }
+  #map { flex: 1; min-height: 0; width: 100%; background: #111; display: block; }
+  #bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  button { font: inherit; padding: 6px 14px; border: 0; border-radius: 6px; cursor: pointer;
+           background: #333; color: #eee; }
+  button.on { background: #1f7a33; }
+  #status { font-family: ui-monospace, monospace; font-size: 13px; text-align: center; }
+  .key { font-size: 13px; color: #aaa; }
+  .key b { font-weight: 600; }
+</style>
+</head>
+<body>
+<canvas id="map" aria-label="top-down view"></canvas>
+<div id="bar">
+  <button id="out">−</button>
+  <button id="in">+</button>
+  <button id="up">Heading up (H)</button>
+  <span class="key"><b style="color:#ff5a36">scan</b> · <b style="color:#3ddc84">person seen</b> /
+    <b style="color:#f0b400">hidden</b> (2σ ellipse, trail, 1 s arrow) · <b style="color:#9a9a9a">other people</b> ·
+    <b style="color:#3db8ff">route</b> · <b style="color:#e05cff">goal</b></span>
+</div>
+<div id="status">connecting...</div>
+<script src="topdown.js"></script>
+<script>
+const view = new TopDown(document.getElementById("map"), {
+  statusEl: document.getElementById("status"),
+  onAvailable: (ok) => { if (!ok) document.getElementById("status").textContent = "no /world yet"; },
+});
+const up = document.getElementById("up");
+const toggle = () => { view.toggleHeadingUp(); up.classList.toggle("on", view.headingUp); };
+document.getElementById("in").onclick = () => view.zoom(1.25);
+document.getElementById("out").onclick = () => view.zoom(0.8);
+up.onclick = toggle;
+document.addEventListener("keydown", (e) => {
+  if (e.key === "h" || e.key === "H") toggle();
+  else if (e.key === "+" || e.key === "=") view.zoom(1.25);
+  else if (e.key === "-") view.zoom(0.8);
+});
+window.addEventListener("resize", () => view.draw());
+view.start();
+</script>
+</body>
+</html>
