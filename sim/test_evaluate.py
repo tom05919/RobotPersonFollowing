@@ -107,7 +107,7 @@ class TestTrials(unittest.TestCase):
         self.assertEqual(r["touch_s"], 0.0)
 
     def test_really_lost_scenes_lose_the_baseline(self):
-        for name in ("side-room", "two-doors"):
+        for name in ("side-room", "two-doors", "through-room"):
             r = ev.trial((name, "1", 0))
             self.assertEqual((r["lost"], r["found"], r["success"]), (1, 0, False), name)
             self.assertEqual(r["touch_s"], 0.0, name)

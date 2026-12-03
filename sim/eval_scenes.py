@@ -29,4 +29,15 @@ EXTRA_SCENES = {s.name: s for s in [
            wall(-1.0, 0.8, 2.0, 0.8), wall(2.9, 0.8, 5.0, 0.8), wall(5.9, 0.8, 10.0, 0.8),  # doors
            wall(1.0, 0.8, 1.0, 3.5), wall(1.0, 3.5, 7.0, 3.5), wall(3.95, 0.8, 3.95, 3.5),
            wall(7.0, 0.8, 7.0, 3.5)]),
+    # Through a room and out its far door into a back corridor, then 3.5 m on:
+    # they stop well past where a look round the last-seen point can see, so
+    # only going on to search (frontiers) finds them.
+    Scene("through-room", "you go through a room, out its far door, and 3.5 m along a back corridor", 35.0,
+          [Route([(1.2, 0.0), (3.45, 0.0), (3.45, 1.5), (5.45, 3.0), (5.45, 4.8), (9.0, 4.8)],
+                 speed=FAST, start=1.0)],
+          [wall(-1.0, -0.8, 8.0, -0.8), wall(8.0, -0.8, 8.0, 0.8), wall(-1.0, -0.8, -1.0, 0.8),
+           wall(-1.0, 0.8, 3.0, 0.8), wall(3.9, 0.8, 8.0, 0.8),                  # door into the room
+           wall(1.5, 0.8, 1.5, 5.6), wall(6.5, 0.8, 6.5, 4.0),
+           wall(1.5, 4.0, 5.0, 4.0), wall(5.9, 4.0, 10.0, 4.0),                  # door out the back
+           wall(1.5, 5.6, 10.0, 5.6), wall(10.0, 4.0, 10.0, 5.6)]),
 ]}

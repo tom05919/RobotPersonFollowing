@@ -62,7 +62,7 @@ SCENES = {**SIM_SCENES, **EXTRA_SCENES}
 # The plan's scenarios (the scripted braking scene isn't one), then the ones
 # where the person is really gone (eval_scenes.py), which measure search.
 SCENARIOS = ["hallway", "pillar", "crossing", "blind-corner", "t-junction", "chair", "bystander",
-             "side-room", "two-doors"]
+             "side-room", "two-doors", "through-room"]
 DEFAULT_CONDITIONS = ["1", "1+beacon", "2", "3", "4", "5", "5+beacon"]
 TRIALS = 10
 
