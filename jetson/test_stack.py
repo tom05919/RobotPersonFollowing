@@ -1,0 +1,131 @@
+"""stack.py: the integrated stack, cycle by cycle, on hand-made scans.
+
+The sim scenes (sim/test_stack_sim.py) check it end to end.
+"""
+import math
+import unittest
+from types import SimpleNamespace
+
+import fake_scan
+from person import Sighting
+from stack import Stack, StackConfig, make_controller
+from world import Pose2D
+
+
+def config(condition, **kw):
+    return StackConfig(condition=condition, gate_limits={"scan": 1.0}, **kw)
+
+
+def run(stack, seconds, person_xy=(2.0, 0.0), seen=True, scans=True, walls=()):
+    """Stand the robot at the origin and feed camera frames at 20 Hz and scans at 10 Hz."""
+    cmd = None
+    pose = Pose2D(t=0.0)
+    for k in range(int(seconds * 20)):
+        t = k * 0.05
+        pose = Pose2D(t=t)
+        stack._remember_pose(pose)
+        if scans and k % 2 == 0:
+            s = fake_scan.scan(circles=fake_scan.person(*person_xy) if person_xy else (),
+                               walls=walls, t0=t - 0.1)
+            stack.on_scan(s)
+        target = None
+        if seen and person_xy:
+            target = Sighting(bearing=math.atan2(person_xy[1], person_xy[0]),
+                              box_range=math.hypot(*person_xy) * 1.2, track_id=1, likeness=0.9)
+        cmd = stack.update(t, pose, 0.05, frame=True, target=target)
+    return cmd
+
+
+class TestStack(unittest.TestCase):
+    def test_follows_a_person_ahead(self):
+        s = Stack(config(5))
+        cmd = run(s, 1.5)
+        self.assertEqual(s.goal.kind, "follow")
+        self.assertGreater(cmd.speed_mps, 0.1)
+        self.assertTrue(s.estimate.seen)
+
+    def test_leg_range_beats_box_range(self):
+        # The box says 2.4 m; the legs say 2.0 m (plus the legs' radius).
+        s = Stack(config(3))
+        run(s, 1.0)
+        self.assertAlmostEqual(s.estimate.xy[0], 2.0, delta=0.15)
+
+    def test_turns_toward_a_person_on_the_left(self):
+        s = Stack(config(3))
+        cmd = run(s, 1.0, person_xy=(1.0, 1.0))
+        self.assertGreater(cmd.turn_dps, 5)
+
+    def test_lost_without_search_stops_in_condition_3(self):
+        s = Stack(config(3))
+        run(s, 1.0)
+        # Gone from camera and scan: predicted, trail, then stop (no search).
+        for k in range(20, 20 + 20 * 12):
+            t = k * 0.05
+            pose = Pose2D(t=t)
+            s._remember_pose(pose)
+            s.update(t, pose, 0.05, frame=True, target=None)
+        self.assertIn(s.goal.kind, ("stop", "trail", "predicted"))
+        self.assertNotEqual(s.goal.kind, "viewpoint")
+
+    def test_condition_1_is_the_follow_controller(self):
+        s = Stack(config(1))
+        cmd = run(s, 1.0, scans=False)
+        self.assertGreater(cmd.speed_mps, 0.1)
+        self.assertIsNone(s.estimate)
+
+    def test_safety_gate_stops_for_a_wall_ahead(self):
+        # A wall 0.25 m ahead, the person beyond it on the camera only.
+        s = Stack(config(3))
+        cmd = run(s, 1.5, person_xy=(2.0, 0.0), walls=[(0.35, -1.0, 0.35, 1.0)])
+        self.assertLessEqual(cmd.speed_mps, 0.05)
+
+    def test_stale_scans_stop_it(self):
+        s = Stack(config(3))
+        run(s, 1.0)
+        pose = Pose2D(t=3.0)
+        cmd = s.update(3.0, pose, 0.05, frame=True,
+                       target=Sighting(bearing=0.0, box_range=2.0, track_id=1, likeness=0.9))
+        self.assertEqual(cmd.speed_mps, 0.0)
+        self.assertIn("stale scan", s.reasons)
+
+    def test_beacon_keeps_the_estimate_tight(self):
+        def hidden_sigma(with_beacon):
+            s = Stack(config(2))
+            run(s, 1.0)
+            for k in range(20, 60):
+                t = k * 0.05
+                pose = Pose2D(t=t)
+                s._remember_pose(pose)
+                if with_beacon and k % 2 == 0:
+                    s.beacon(t, pose, 0.0, math.radians(3))
+                s.update(t, pose, 0.05, frame=True, target=None)
+            return s.estimate.position_sigma
+        self.assertLess(hidden_sigma(True), hidden_sigma(False))
+
+    def test_bad_condition(self):
+        with self.assertRaises(ValueError):
+            Stack(config(7))
+
+
+class TestSimController(unittest.TestCase):
+    def test_locks_on_the_most_alike_and_keeps_its_number(self):
+        c = make_controller(3)
+        det = lambda tid, like, b: SimpleNamespace(t=0.0, bearing=b, range=2.0, track_id=tid, likeness=like)
+        me, others = c._pick([det(5, 0.3, 0.5), det(7, 0.9, 0.0)])
+        self.assertEqual(me.track_id, 7)
+        # Its number stays locked even when it looks less alike for a moment.
+        me, others = c._pick([det(5, 0.3, 0.5), det(7, 0.5, 0.0)])
+        self.assertEqual(me.track_id, 7)
+        # Gone: someone unlike them is not taken instead.
+        me, others = c._pick([det(5, 0.3, 0.5)])
+        self.assertIsNone(me)
+        self.assertEqual(len(others), 1)
+
+    def test_estimate_and_beacon(self):
+        c = make_controller(2)
+        self.assertIsNone(c.estimate())
+        c.beacon(SimpleNamespace(t=0.0, bearing=0.0, sigma=0.05))   # nothing to update yet: no error
+
+
+if __name__ == "__main__":
+    unittest.main()
