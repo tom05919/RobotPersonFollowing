@@ -180,6 +180,15 @@ class TestHeadingAtLoss(unittest.TestCase):
         s.update(est(1.5, 0.5, -0.9, vx=0.2, vy=-0.4, trail=trail), Pose(), 1.5)
         self.assertAlmostEqual(s.lost_at[3], 0.0, places=3)
 
+    def test_trail_jump_is_ignored(self):
+        # Walking east, then a bad range throws the estimate 0.7 m north in
+        # one step, and it drifts back south: the heading is still eastish.
+        trail = [(0.1 * k, 0.1 * k, 0.0) for k in range(5)]
+        trail += [(0.5, 0.4, 0.7), (0.6, 0.42, 0.62), (0.7, 0.44, 0.54)]
+        s = GoalSelector()
+        s.update(est(0.7, 0.44, 0.54, vx=0.14, vy=-0.46, trail=trail), Pose(), 0.7)
+        self.assertLess(abs(s.lost_at[3]), math.radians(45))
+
     def test_velocity_kept_when_trail_agrees(self):
         trail = [(0.1 * k, 0.1 * k, 0.0) for k in range(10)]
         s = GoalSelector()
