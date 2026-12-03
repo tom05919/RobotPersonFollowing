@@ -12,6 +12,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import link   # noqa: E402
 
+ROW_20 = b"T,1200,14,0,-152,71,8,3,4,500,-20,-35,1800,1870,12400,1710,300,-45,0,812,2\r\n"
+ROW_19 = b"T,1200,14,0,-152,71,8,3,4,500,-20,-35,1800,1870,12400,1710,300,-45,0,812\r\n"
 ROW_18 = b"T,1200,14,0,-152,71,8,3,4,500,-20,-35,1800,1870,12400,1710,300,-45,0\r\n"
 ROW_15 = b"T,23180,0,1,7793,71,8,0,0,7515,0,0,2600,2600,5089,1710\r\n"
 
@@ -40,17 +42,25 @@ class TestPackets(unittest.TestCase):
             link.velocity_packet(float("nan"), 0)
 
     def test_parse_line(self):
-        row = link.parse_line(ROW_18)
-        self.assertEqual(len(link.COLUMNS), 18)
+        row = link.parse_line(ROW_20)
+        self.assertEqual(len(link.COLUMNS), 20)
         self.assertEqual(row["state"], link.STATE_VELOCITY)
         self.assertEqual((row["cmd_speed"], row["cmd_turn"], row["latched"]), (300, -45, 0))
+        self.assertEqual(row["ultrasonic_mm"], 812)
+        self.assertEqual(link.ULTRA_STATES[row["ultra_state"]], "slowing")
+        no_stop = link.parse_line(ROW_19)                 # logs from before the ultrasonic stop
+        self.assertEqual(no_stop["ultrasonic_mm"], 812)
+        self.assertNotIn("ultra_state", no_stop)
+        before = link.parse_line(ROW_18)                  # logs from before the ultrasonic column
+        self.assertEqual(before["cmd_speed"], 300)
+        self.assertNotIn("ultrasonic_mm", before)
         old = link.parse_line(ROW_15)                     # logs from before the Jetson command
         self.assertEqual(old["angle_x100"], 7793)
         self.assertNotIn("cmd_speed", old)
 
     def test_parse_line_rejects_junk(self):
         for junk in (b"", b"\r\n", b"$OK#\r\n", b"T,1,2,3\r\n", b"T,1,2,x" + b",0" * 15 + b"\r\n",
-                     b"M,1,2,3,4,5,6\r\n", ROW_18[:40]):
+                     b"M,1,2,3,4,5,6\r\n", ROW_18[:40], ROW_20.replace(b"\r\n", b",7\r\n")):
             with self.subTest(junk=junk):
                 self.assertIsNone(link.parse_line(junk))
 

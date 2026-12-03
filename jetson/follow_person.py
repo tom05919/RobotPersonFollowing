@@ -20,6 +20,19 @@ person out of view, so a key press on the remote always latches the robot
 and turns Follow off. Follow also turns off when the robot's link drops or
 the page stops polling /status. With Follow off nothing is sent (the firmware
 holds still 0.3 s after the last command).
+
+Two controllers:
+    --controller direct     today's FollowController on the camera's box (default)
+    --controller stack      the following-and-search stack (stack.py): the LD19's
+                            legs give the distance, a Kalman filter keeps the
+                            person while hidden, the map, A* and RMPs drive round
+                            obstacles, and frontier search looks for them when
+                            lost. --condition 2-5 picks how much of it runs (the
+                            plan's evaluation conditions); without the LD19 it
+                            falls back to condition 2.
+Either way the LD19 (if plugged in) and the wheel odometry feed the top-down
+view on the page (/world, /topdown), and the camera's bearing is corrected by
+the camera-to-LiDAR calibration (camera_lidar_calib.py) when it's saved.
 """
 import argparse
 import csv
@@ -33,14 +46,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import math
+
 import cv2
 from ultralytics import YOLO
 
 import geometry
+import target_lock
+import topdown
 from camera import Camera, tailscale_ip
+from camera_lidar_calib import CameraLidarCalib
 from follow import FollowController, Target
 from link import RobotLink
+from odometry import TICK, Odometry
+from person import Sighting, freeze_looks
+from rmp import limit_speed
+from stack import Stack, StackConfig
 from target_lock import TargetLock, look, whole_people
+from world import Pose2D
 
 HERE = Path(__file__).resolve().parent
 MODELS = HERE.parent / "models"            # ~/carlab/models on the Jetson
@@ -66,9 +89,34 @@ LOG_COLUMNS = ["t", "frame", "people", "target", "x1", "y1", "x2", "y2", "bearin
                "distance_m", "distance_held", "tilt_deg", "lean_deg", "aim_seen_deg", "cmd_speed",
                "cmd_turn", "follow",
                "robot_state", "angle_x100", "encoder_left", "encoder_right", "velocity_pwm",
-               "robot_cmd_speed", "latched", "battery_mv"]
+               "robot_cmd_speed", "latched", "battery_mv",
+               # the stack's side (empty with --controller direct, except the pose)
+               "pose_x", "pose_y", "pose_heading_deg", "goal", "goal_x", "goal_y",
+               "est_x", "est_y", "est_seen", "hidden_by", "gate"]
+STACK_LOST_S = 40.0                        # with the stack, TargetLock keeps their looks this long:
+                                           # past the search's 30 s, so a person found again is known
 
 GREEN, ORANGE, WHITE, BLACK = (0, 200, 0), (0, 140, 255), (255, 255, 255), (0, 0, 0)
+
+
+class TickClock:
+    """The robot's 5 ms tick count -> this computer's time.monotonic(), so the
+    odometry's poses line up with the LiDAR's and the camera's times. Rows
+    arrive in bursts, so the offset follows the earliest arrival (least
+    delay), creeping up slowly to follow the two clocks' drift."""
+    CREEP = 0.001
+
+    def __init__(self):
+        self.offset, self.last_tick = None, None
+
+    def __call__(self, tick, now):
+        o = now - tick * TICK
+        if self.offset is None or o < self.offset or (self.last_tick is not None and tick < self.last_tick):
+            self.offset = o
+        else:
+            self.offset += self.CREEP * (o - self.offset)
+        self.last_tick = tick
+        return tick * TICK + self.offset
 
 
 class Follower:
@@ -102,6 +150,21 @@ class Follower:
         # Newest annotated JPEG, for /frame.
         self.jpeg, self.jpeg_id = None, 0
         self.jpeg_ready = threading.Condition()
+        # The stack (--controller stack), odometry, LiDAR and top-down view.
+        self.calib = getattr(args, "calib", None)          # CameraLidarCalib or None
+        self.odo = Odometry()
+        self.odo_lock = threading.Lock()                   # rows come in on the link's thread
+        self.tick_clock = TickClock()
+        self.lidar = getattr(args, "lidar", None)          # ld19.LD19 or None
+        self.lidar_count = 0
+        self.stack = None
+        if getattr(args, "controller", "direct") == "stack":
+            self.stack = Stack(StackConfig(
+                condition=args.condition if self.lidar is not None else 2,
+                lidar_height=args.lidar_height, level_pitch=math.radians(args.level_pitch),
+                lidar_offset=(args.lidar_x, 0.0),
+                gate_limits={"scan": 0.35, "telemetry": 0.10}))
+        self.feed = topdown.Feed(record_to=getattr(args, "topdown_log", None))
 
     # --- robot link -----------------------------------------------------
 
@@ -111,7 +174,7 @@ class Follower:
             return
         self.next_connect = time.monotonic() + RECONNECT_S
         try:
-            link = RobotLink(port=self.args.port)
+            link = RobotLink(port=self.args.port, on_row=self._on_row)
         except Exception as e:             # no robot, no driver, port busy
             if str(e) != self.link_error:
                 print(f"No robot: {e}", flush=True)
@@ -121,6 +184,29 @@ class Follower:
             self.link, self.link_error = link, None
             self.rest_tilt = None          # a new KEY1 start can stand at another angle
         print(f"Robot connected on {link.port.port}", flush=True)
+
+    def _on_row(self, row):
+        """Every telemetry row (the link's reader thread): odometry, and the
+        stack's telemetry watchdog."""
+        now = self.clock()
+        with self.odo_lock:
+            self.odo.update(row, self.tick_clock(row["tick"], now))
+        stack = self.stack
+        if stack is not None and stack.gate is not None and "telemetry" in stack.gate.watchdog.limits:
+            stack.gate.on_telemetry(row, now)
+
+    def pose(self, now):
+        """The robot's pose now (odometry; standing at the origin without a robot)."""
+        with self.odo_lock:
+            if self.odo.history:
+                p = self.odo.pose
+                return Pose2D(t=now, x=p.x, y=p.y, heading=p.heading, v=p.v, omega=p.omega,
+                              pitch=p.pitch)
+        return Pose2D(t=now)
+
+    def _pose_at(self, t):
+        with self.odo_lock:
+            return self.odo.pose_at(t)
 
     def _drop_link(self, error):
         print(f"Robot link lost: {error}", flush=True)
@@ -195,6 +281,8 @@ class Follower:
                 self.target.lock(next(p for p in people if p[0] == track_id), entry[1])
                 self.last_distance, self.last_distance_at = None, float("-inf")
                 self.heights.clear()
+                if self.stack is not None:
+                    self.stack.reset()     # a new person: a fresh filter (and map)
                 self.note = f"selected #{track_id}"
             return {"track_id": track_id}
 
@@ -209,6 +297,9 @@ class Follower:
                         "error": "robot latched by a key press: let go and try again"}
             if not self.follow:
                 self.controller.reset()
+                if self.stack is not None:
+                    self.stack.nav.reset()
+                    self.sent_speed = 0.0
                 self.follow = True
                 self.last_poll = self.clock()
                 self.note = f"following #{self.selected}"
@@ -218,6 +309,9 @@ class Follower:
         with self.lock:
             self.follow = False
             self.controller.reset()
+            if self.stack is not None:
+                self.stack.nav.reset()
+                self.sent_speed = 0.0
             self._stop_robot()
             self.view["command"] = None
             self.note = "stopped"
@@ -245,6 +339,10 @@ class Follower:
             while now - self.history[0][1] > HISTORY_S:
                 self.history.popleft()
 
+            if self.stack is not None:
+                self._take_scan()
+                if self.target.locked:
+                    freeze_looks(self.target, people)   # no new looks while someone overlaps them
             was = self.target.track_id
             box = self.target.update(people, now)
             if was is not None and not self.target.locked:
@@ -292,17 +390,90 @@ class Follower:
                 self.follow = False        # page closed or unreachable: its Stop button is gone
                 self.note = "page stopped polling: follow off"
 
-            if not self.follow:
-                target = None              # ramp down whatever is left (after Clear)
-            command = None
-            if self.follow or self.controller.speed != 0:
-                command = self.controller.update(target, dt)
-                self._drive(*command)
-            self.driven += self.controller.speed * dt     # a kept distance shrinks as it drives
+            if self.stack is not None:
+                command = self._stack_step(now, dt, box, distance, people, frame_w)
+            else:
+                if not self.follow:
+                    target = None          # ramp down whatever is left (after Clear)
+                command = None
+                if self.follow or self.controller.speed != 0:
+                    command = self.controller.update(target, dt)
+                    self._drive(*command)
+            self.driven += (self.controller.speed if self.stack is None else self.sent_speed) * dt
             self.view = {"frame_id": frame_id, "people": len(self.shown), "seen": box is not None,
                          "box": box, "bearing_deg": bearing, "distance_m": distance,
                          "distance_held": held, "command": command, "fps": fps,
-                         "tilt_deg": tilt_deg, "lean_deg": lean, "aim_seen_deg": self.aim_seen()}
+                         "tilt_deg": tilt_deg, "lean_deg": lean, "aim_seen_deg": self.aim_seen(),
+                         "controller": "direct" if self.stack is None else f"stack {self.stack.cfg.condition}",
+                         "stack_status": None if self.stack is None else self.stack.status}
+
+    # --- the stack (--controller stack) ----------------------------------
+
+    sent_speed = 0.0                       # m/s last sent by the stack path
+
+    def _take_scan(self):
+        """Hand a new LD19 turn to the stack (main loop, lock held)."""
+        lidar = self.lidar
+        if lidar is None or lidar.scans == self.lidar_count or lidar.latest is None:
+            return
+        self.lidar_count = lidar.scans
+        self.stack.on_scan(lidar.latest, pose_at=self._pose_at)
+
+    def _robot_bearing(self, box, distance, frame_w):
+        """Box -> direction from the axle (rad, robot frame), through the
+        camera-to-LiDAR calibration when there is one."""
+        cx = (box[0] + box[2]) / 2
+        if self.calib is not None:
+            return self.calib.robot_bearing(self.calib.camera_bearing(cx, frame_w), distance)
+        return math.radians(geometry.bearing_deg(cx, frame_w, self.args.hfov))
+
+    def _stack_step(self, now, dt, box, distance, people, frame_w):
+        """One frame through the stack (caller holds the lock). Returns the
+        command sent, or None."""
+        a = self.args
+        target = None
+        if box is not None:
+            target = Sighting(self._robot_bearing(box, distance, frame_w), distance,
+                              self.target.track_id, None)
+        others = []
+        for tid, obox, _ in whole_people(people):
+            if tid in self.target.members:
+                continue
+            d = geometry.distance_m(obox, frame_w, self.frame_h, a.hfov, a.cam_height, a.pitch)
+            others.append(Sighting(self._robot_bearing(obox, d, frame_w), d, tid, None))
+        if not self.target.locked:
+            target = None
+        cmd = self.stack.update(now, self.pose(now), dt, frame=True, target=target, others=others)
+        if self.stack.selector.mode == "stop" and self.follow:
+            self.note = "searched too long: stopped. Click them again"
+        if self.follow:
+            self.sent_speed = cmd.speed_mps
+            self._drive(cmd.speed_mps, cmd.turn_dps)
+            return cmd.speed_mps, cmd.turn_dps
+        # Follow off: ramp down whatever speed is left, as the direct path does.
+        self.stack.nav.speed = self.sent_speed
+        if self.sent_speed == 0:
+            return None
+        self.sent_speed = limit_speed(self.sent_speed, 0.0, dt, FollowController.ACCEL,
+                                      FollowController.BRAKE)
+        self.stack.nav.speed = self.sent_speed
+        self._drive(self.sent_speed, 0.0)
+        return self.sent_speed, 0.0
+
+    def publish_world(self, now):
+        """The top-down view's snapshot for this frame (main loop)."""
+        with self.lock:
+            st = self.stack
+            pose = self.pose(now)
+            if st is not None:
+                snap = topdown.snapshot(t=now, pose=pose, scan=st.scan, grid=st.grid,
+                                        person=st.estimate, goal=st.goal, route=st.route,
+                                        people=st.others, status=st.status)
+            else:
+                scan = self.lidar.latest if self.lidar is not None else None
+                snap = topdown.snapshot(t=now, pose=pose, scan=scan,
+                                        status="direct following" + (" (no LiDAR)" if scan is None else ""))
+        self.feed.publish(snap)
 
     def _shrunk(self, box, now):
         """Their box is much shorter than at any time in the last second."""
@@ -355,7 +526,21 @@ class Follower:
                     v["bearing_deg"], v["distance_m"], int(v["distance_held"]), v["tilt_deg"],
                     v["lean_deg"], v["aim_seen_deg"], *cmd, int(self.follow), row.get("state"), row.get("angle_x100"),
                     row.get("encoder_left"), row.get("encoder_right"), row.get("velocity_pwm"),
-                    row.get("cmd_speed"), row.get("latched"), row.get("battery_mv")]
+                    row.get("cmd_speed"), row.get("latched"), row.get("battery_mv"),
+                    *self._stack_log(now)]
+
+    def _stack_log(self, now):
+        """The stack's columns of the log (caller holds the lock)."""
+        p = self.pose(now)
+        out = [f"{p.x:.3f}", f"{p.y:.3f}", f"{math.degrees(p.heading):.1f}"]
+        st = self.stack
+        if st is None:
+            return out + [None] * 8
+        g, e = st.goal, st.estimate
+        out += [g.kind if g else None, f"{g.x:.3f}" if g else None, f"{g.y:.3f}" if g else None]
+        out += [f"{e.xy[0]:.3f}" if e else None, f"{e.xy[1]:.3f}" if e else None,
+                int(e.seen) if e else None, e.hidden_by if e else None, ";".join(st.reasons) or None]
+        return out
 
     def status(self):
         with self.lock:
@@ -384,6 +569,10 @@ class Follower:
             if self.link is not None:
                 self.link.close()
                 self.link = None
+            if self.lidar is not None:
+                self.lidar.close()
+                self.lidar = None
+            self.feed.close()
 
     # --- pictures -------------------------------------------------------
 
@@ -439,7 +628,10 @@ def make_handler(app):
         def do_GET(self):
             url = urlsplit(self.path)
             try:
-                if url.path == "/":
+                served = topdown.serve(url.path, url.query, app.feed)
+                if served:
+                    self._send(*served)
+                elif url.path == "/":
                     self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
                 elif url.path == "/frame":
                     after = parse_qs(url.query).get("after")
@@ -513,7 +705,47 @@ def main():
     parser.add_argument("--pitch", type=float, default=geometry.CAM_PITCH_DEG,
                         help="camera tilt standing still, degrees, nose up positive (the page's "
                              "'aim seen' with you 2-3 m away, all of you in view)")
+    parser.add_argument("--controller", choices=("direct", "stack"), default="direct",
+                        help="direct: today's FollowController; stack: the following-and-search stack")
+    parser.add_argument("--condition", type=int, choices=(2, 3, 4, 5), default=5,
+                        help="with --controller stack: 2 predictive, 3 + obstacles, 4 + simple search, "
+                             "5 + frontier search (the plan's evaluation conditions)")
+    parser.add_argument("--no-lidar", action="store_true", help="don't look for the LD19")
+    parser.add_argument("--lidar-port", default=None, help="LD19 serial port (default: find it)")
+    parser.add_argument("--lidar-mount", type=float, default=0.0,
+                        help="MEASURE: where the LD19's arrow points, degrees left of straight ahead")
+    parser.add_argument("--lidar-height", type=float, default=0.30,
+                        help="MEASURE: LD19 scan plane above the floor, metres")
+    parser.add_argument("--lidar-x", type=float, default=0.0,
+                        help="MEASURE: LD19 ahead of the axle centre, metres")
+    parser.add_argument("--level-pitch", type=float, default=0.0,
+                        help="MEASURE: the firmware's angle (deg) at which the scan plane is level")
+    parser.add_argument("--calib", default=str(HERE.parent / "calib" / "camera_lidar.json"),
+                        help="camera-to-LiDAR calibration (camera_lidar_calib.py); used if it exists")
+    parser.add_argument("--record-world", action="store_true",
+                        help="save every top-down snapshot to logs/topdown_*.jsonl")
     args = parser.parse_args()
+    args.calib = CameraLidarCalib.load(args.calib)
+    if args.calib is not None:
+        print(f"Camera-to-LiDAR calibration: yaw {math.degrees(args.calib.cam_yaw):+.1f} deg, "
+              f"field of view {args.calib.hfov_deg:.0f} deg", flush=True)
+    args.lidar = None
+    if not args.no_lidar:
+        try:
+            from ld19 import LD19
+            args.lidar = LD19(port=args.lidar_port, mount_angle=math.radians(args.lidar_mount))
+            print(f"LD19 on {args.lidar.port.port}", flush=True)
+        except Exception as e:             # not plugged in, no driver, no pyserial
+            print(f"No LiDAR: {e}", flush=True)
+    if args.controller == "stack":
+        target_lock.LOST_S = STACK_LOST_S
+        if args.lidar is None and args.condition > 2:
+            print("No LiDAR: the stack runs as condition 2 (predictive following, no map)", flush=True)
+    args.topdown_log = None
+    if args.record_world:
+        LOGS.mkdir(exist_ok=True)
+        args.topdown_log = LOGS / time.strftime("topdown_%Y%m%d_%H%M%S.jsonl")
+        print(f"Recording the top-down view to {args.topdown_log} (topdown_replay.py plays it)", flush=True)
 
     # Started in the background, SIGINT may be ignored: make both it and SIGTERM
     # end the loop through the same path as Ctrl-C, which stops the robot.
@@ -565,6 +797,7 @@ def main():
             ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
             if ok:
                 app.publish(frame_id, jpeg.tobytes())
+            app.publish_world(now)
             if now - last_print > 5:
                 print(f"{fps:.1f} fps, {len(shown)} people, inference "
                       f"{result.speed['inference']:.0f} ms, selected {selected}, "

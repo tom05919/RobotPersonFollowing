@@ -131,6 +131,51 @@ cost). It stands with its filtered tilt at 1.7° on average, the robot at 0.2°.
 Driving speed is 0.46 m/s (the firmware's target); a 0.5 s turn tap turns
 about 30° (the robot about 45°, by eye).
 
+### Scenes with walls and the simulated LiDAR
+
+`python3 sim/run_scenes.py` runs the following-and-search scenes headless and
+prints a line for each; `--log logs/scenes` saves each run as an `.npz`
+(`run_scenes.load_run()` reads it back as `jetson/world.py` types). The scenes
+(`sim/sim_world.py`) are a hallway, a pillar, a blind corner, a T-junction, a
+chair in the way, someone crossing, a bystander, and a hard stop. Walls and
+furniture are solid; people are two leg cylinders and a torso that the LiDAR
+and camera see but the robot can't bump.
+
+- `sim/sim_lidar.py`: a simulated LD19, 450 rays a turn at 10 Hz, cast from a
+  point on the chassis so the scan plane tilts with the body and hits the
+  floor when the robot leans. Points come clockwise, each at its own time and
+  pose, already in the robot frame. Every point has a truth label (floor,
+  wall, obstacle, person, mast wedge). Mount height and the mast's blind
+  wedge are placeholders until the sensor is here.
+- Detections: each camera frame (11 fps, 100° wide) gives a `Detection` for
+  each person the camera can see past the walls, with the true range, a
+  tracker number and a likeness. A scene can add dropouts and ID swaps, and
+  someone hidden and seen again gets a new number, like BoT-SORT.
+- The robot follows with today's `FollowController` (no map), so it loses
+  you at the blind corner and T-junction and pushes into the chair. That is
+  the baseline. Other controllers plug in through `run_scenes.run()`.
+
+### The evaluation table (W13)
+
+`python3 sim/evaluate.py` runs every scenario of the plan (hallway, pillar,
+crossing, blind corner, T-junction, chair, bystander) under every condition,
+10 trials each on all CPUs (about a minute per two conditions), and prints the
+ablation table: success, identity switches, times lost and found again,
+following-distance error, closest approach to walls and obstacles, time
+touching them, and controller step time. `--scenes`, `--conditions`,
+`--trials` and `--out results.json` narrow it or save every trial.
+
+- Condition 1 is today's app (`FollowController`, no map). Conditions 2 to 6
+  come from `jetson/stack.py`'s `make_controller(n)` (W12) and are skipped,
+  with a note, until it exists.
+- `N+beacon` adds the simulated beacon (`sim/sim_beacon.py`): a direction to
+  you through walls, 10 Hz, 10° noise, 3% outliers. `5+beacon` against `5` is
+  the plan's "what the beacon is worth". `1+beacon` just turns toward it with
+  no map, which drives it into the wall at the blind corner.
+- Scoring uses the sim's truth. A controller can offer `estimate()` (who it
+  thinks it is following, odom x, y) for success and identity switches, and
+  `beacon(reading)` to take the beacon. Jetson load and fps are robot-only.
+
 ### Logging the robot and comparing it with the sim
 
 The firmware sends one CSV line every 5 ms on the USB-C port (230400 baud): tilt, gyro,
@@ -255,9 +300,24 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/link.py` | `RobotLink`: send `drive(m/s, deg/s)` over the USB cable, read telemetry (`latest`). Also the telemetry column list |
 | `jetson/follow.py` | Follow controller: person's bearing + distance -> speed + turn rate |
 | `jetson/step_test.py` | Speed/turn steps, asked vs measured, after a gyro-sign check (`--sim` for the sim) |
+| `jetson/safety.py` | `SafetyGate`: last check before a command is sent; stops on stale telemetry, scans or camera, LiDAR stop zone, search time limit |
+| `jetson/ultra_bench.py` | Bench test for the firmware's ultrasonic stop: streams one `$V` command and prints the ultrasonic reading and stop state |
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
-| `jetson/follow_person.py` | Click a person in the browser, the robot follows them |
+| `jetson/odometry.py` | `Odometry`: pose (x, y, heading, pitch) from the telemetry's encoders and turn gyro; `pose_at(t)` for deskewing scans |
+| `jetson/square_test.py` | Drives a 2 m square by odometry; how far from the start it really ends is the odometry's error (`--sim` for the sim) |
+| `jetson/follow_person.py` | Click a person in the browser, the robot follows them. `--controller stack --condition 2-5` runs the following-and-search stack; the default is today's direct following |
+| `jetson/stack.py` | The whole following-and-search stack in one object: scan cleanup, legs, person filter, map, goal, A*, RMPs, safety gate. `make_controller(condition)` for the sim and the evaluation |
+| `jetson/camera_lidar_calib.py` | Fits the camera's position, yaw and field of view against the LD19 from a person standing at a few spots; saves `calib/camera_lidar.json` |
+| `jetson/topdown.py` | Top-down view data (scan, map, person estimate, route, goal) and its `/world` endpoint; drawn by `topdown.js` on the follow page or `/topdown` |
+| `jetson/topdown_replay.py` | Play a recorded top-down log in the browser, a sim scene run (`--sim RUN.npz`), or `--demo` |
 | `jetson/setup/ch341.sh` | Builds/installs the USB driver the Jetson lacks for the robot's CH340 chip |
+| `jetson/record_run.py` | Record a real run (frames, tracked boxes, telemetry) into `~/carlab/runs/<name>/` (`run_files.py`: the format) |
+| `jetson/label_run.py` | On the Mac: click who the target is every few frames of a run |
+| `jetson/reid_compare.py` | `TargetLock` colour matching vs OSNet x0.25 (and the tracker alone) on labelled runs |
+| `jetson/bench_yolo.py` | Export YOLO to TensorRT and time it against the `.pt`, with and without BoT-SORT's ReID |
+| `jetson/camera_check.py` | Measure the camera's field of view (and where the height goes) |
+
+What to run on the robot for these: `docs/2026-12-02-w9-perception-checks.md`.
 
 The firmware takes `$V,<speed mm/s>,<turn deg/s>#` (forward and left
 positive, up to 500 mm/s and 120 deg/s) in Standard mode, and stops by

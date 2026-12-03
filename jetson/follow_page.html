@@ -17,10 +17,17 @@
   #stop { background: #b3261e; font-weight: 600; }
   #status { font-family: ui-monospace, monospace; font-size: 13px; text-align: center; }
   #msg { color: #f0b400; min-height: 1.4em; }
+  #views { display: flex; gap: 8px; align-items: center; justify-content: center; flex-wrap: wrap;
+           max-width: 100%; }
+  #topdown { width: min(420px, 100vw - 16px); height: min(420px, 100vh - 120px); background: #111; }
 </style>
 </head>
 <body>
-<img id="view" alt="robot camera">
+<div id="views">
+  <img id="view" alt="robot camera">
+  <!-- Top-down view (topdown.js): shown only while the app serves /world. -->
+  <canvas id="topdown" hidden title="scroll to zoom, H: heading up"></canvas>
+</div>
 <div id="bar">
   <button id="follow">Follow</button>
   <button id="stop">Stop (space)</button>
@@ -123,6 +130,19 @@ async function statusLoop() {
 
 frameLoop();
 statusLoop();
+
+// Top-down view: scan, map, person estimate, goal. Stays hidden until the app serves it.
+(() => {
+  const canvas = document.getElementById("topdown");
+  const js = document.createElement("script");
+  js.src = "/topdown.js";
+  js.onload = () => {
+    const view = new TopDown(canvas, {onAvailable: (ok) => { canvas.hidden = !ok; }});
+    document.addEventListener("keydown", (e) => { if (e.key === "h" || e.key === "H") view.toggleHeadingUp(); });
+    view.start();
+  };
+  document.head.appendChild(js);
+})();
 </script>
 </body>
 </html>

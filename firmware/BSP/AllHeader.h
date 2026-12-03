@@ -121,6 +121,7 @@
 //平衡车整体控制 Balancing car overall control
 #include "app_control.h"
 #include "drive_cmd.h"
+#include "ultra_guard.h"
 #include "packet_parser.h"
 #include "pid_control.h"
 

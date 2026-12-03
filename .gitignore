@@ -20,3 +20,7 @@ logs/
 # CAD: Python venv and generated STL/STEP (rebuild with cad/enclosure.py)
 cad/.venv/
 cad/out/
+
+# Jetson side: model weights/engines and recorded runs (jetson/record_run.py)
+models/
+runs/
