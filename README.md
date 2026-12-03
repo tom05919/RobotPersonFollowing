@@ -255,6 +255,8 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/link.py` | `RobotLink`: send `drive(m/s, deg/s)` over the USB cable, read telemetry (`latest`). Also the telemetry column list |
 | `jetson/follow.py` | Follow controller: person's bearing + distance -> speed + turn rate |
 | `jetson/step_test.py` | Speed/turn steps, asked vs measured, after a gyro-sign check (`--sim` for the sim) |
+| `jetson/safety.py` | `SafetyGate`: last check before a command is sent; stops on stale telemetry, scans or camera, LiDAR stop zone, search time limit |
+| `jetson/ultra_bench.py` | Bench test for the firmware's ultrasonic stop: streams one `$V` command and prints the ultrasonic reading and stop state |
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
 | `jetson/follow_person.py` | Click a person in the browser, the robot follows them |
 | `jetson/setup/ch341.sh` | Builds/installs the USB driver the Jetson lacks for the robot's CH340 chip |

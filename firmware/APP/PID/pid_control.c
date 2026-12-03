@@ -99,7 +99,7 @@ int Velocity_PI(int encoder_left,int encoder_right)
 
 		else if(g_newcarstate==enAvoid)  Movement=-10; //超声波躲避信号 使用固定速度运行 Ultrasonic evasion signal operates at a fixed speed
 		else if(g_newcarstate==enFollow)  Movement=10; //超声波跟随信号 Ultrasonic wave follows the signal
-		else if(g_newcarstate==enVELOCITY)  Movement=DriveCmd_SpeedCounts(); //Jetson command (APP/drive_cmd.c), not Move_X
+		else if(g_newcarstate==enVELOCITY)  Movement=UltraGuard_Limit(DriveCmd_CmdSpeed())*DRIVE_MM_S_TO_COUNTS; //Jetson command (APP/drive_cmd.c, 0 when not driving), forward speed capped by the ultrasonic (APP/ultra_guard.c), not Move_X
 
 		else
 				Movement=Move_X;

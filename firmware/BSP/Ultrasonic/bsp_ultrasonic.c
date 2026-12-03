@@ -89,6 +89,7 @@ void Get_Distane(void)
 		 g_distance*=65536;					        //溢出时间总和 Overflow time sum
 		 g_distance+=TIM2CH2_CAPTURE_VAL;		//得到总的高电平时间 Get the total high level time
 		 g_distance=g_distance*170/1000;      //时间*声速/2（来回） 一个计数0.001ms  Time * speed of sound/2 (round trip), one count 0.001ms
+		 UltraGuard_OnReading(g_distance);    //the safety stop for Jetson commands (APP/ultra_guard.c)
 		 TIM2CH2_CAPTURE_STA=0;			//开启下一次捕获 Start the next capture
 	 }				
 }
