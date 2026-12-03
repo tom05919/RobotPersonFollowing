@@ -296,3 +296,92 @@ class TestFollower(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeLidar:
+    """Stands in for ld19.LD19: `latest` and a turn counter."""
+
+    def __init__(self):
+        self.scans, self.latest = 0, None
+
+    def put(self, scan):
+        self.scans += 1
+        self.latest = scan
+
+    def close(self):
+        pass
+
+
+class TestStackFollower(unittest.TestCase):
+    """--controller stack: the LD19's legs, the person filter, map, A*, RMPs."""
+
+    def setUp(self):
+        import fake_scan
+        self.fake_scan = fake_scan
+        self.lidar = FakeLidar()
+        args = argparse.Namespace(dry_run=False, port=None, hfov=100.0, cam_height=0.4, pitch=0.0,
+                                  controller="stack", condition=3, lidar=self.lidar,
+                                  lidar_height=0.3, level_pitch=0.0, lidar_x=0.0, calib=None)
+        self.app = follow_person.Follower(args)
+        self.robot = self.app.link = FakeRobot()
+        self.frame_id, self.tick = 0, 0
+        self.now = 1000.0
+        self.app.clock = lambda: self.now
+
+    def frame(self, people, legs_at=(2.3, 0.0)):
+        self.app.status()
+        self.frame_id += 1
+        self.now += FRAME_S
+        for _ in range(round(FRAME_S / 0.005)):           # telemetry: standing still
+            self.tick += 1
+            self.app._on_row({"tick": self.tick, "angle_x100": 0, "gyro_turn": 7.5,
+                              "encoder_left": 0, "encoder_right": 0, "motors_off": 0, "state": 14})
+        if legs_at is not None:
+            self.lidar.put(self.fake_scan.scan(circles=self.fake_scan.person(*legs_at),
+                                               t0=self.now - 0.1))
+        self.app.step(self.frame_id, self.now, people, W, H, FRAME_S, 10.0, tilt_deg=self.app.tilt())
+        self.robot.run(FRAME_S)
+
+    def follow(self):
+        self.frame([PERSON])
+        x1, y1, x2, y2 = PERSON[1]
+        self.app.select(self.frame_id, (x1 + x2) / 2, (y1 + y2) / 2)
+        self.assertEqual(self.app.start_follow(), {"follow": True})
+        for _ in range(10):
+            self.frame([PERSON])
+
+    def test_drives_toward_the_person_on_their_legs(self):
+        self.follow()
+        self.assertGreater(self.robot.sent[-1][0], 0.1)
+        est = self.app.stack.estimate
+        self.assertTrue(est.seen)
+        self.assertAlmostEqual(est.xy[0], 2.3 + 0.05, delta=0.15)    # legs, not the box
+
+    def test_log_row_matches_the_columns(self):
+        self.follow()
+        self.assertEqual(len(self.app.log_row(self.now)), len(follow_person.LOG_COLUMNS))
+        self.assertEqual(self.app.log_row(self.now)[follow_person.LOG_COLUMNS.index("goal")], "follow")
+
+    def test_top_down_view_has_the_person_and_goal(self):
+        self.follow()
+        self.app.publish_world(self.now)
+        snap = self.app.feed.latest()
+        self.assertIsNotNone(snap["person"])
+        self.assertEqual(snap["goal"]["kind"], "follow")
+        self.assertIsNotNone(snap["grid"])
+
+    def test_no_scans_stops_it(self):
+        self.follow()
+        for _ in range(5):
+            self.frame([PERSON], legs_at=None)
+        self.assertEqual(self.robot.sent[-1][0], 0.0)
+        self.assertIn("stale scan", self.app.stack.reasons)
+
+    def test_stop_ramps_and_clears(self):
+        self.follow()
+        self.app.stop()
+        self.assertFalse(self.app.follow)
+        self.assertEqual(self.robot.sent[-1], (0.0, 0.0))
+        sent = len(self.robot.sent)
+        self.frame([PERSON])                     # stopped means stopped: nothing more is sent
+        self.assertEqual(len(self.robot.sent), sent)

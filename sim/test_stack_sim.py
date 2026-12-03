@@ -1,0 +1,71 @@
+"""The integrated stack (jetson/stack.py) in the sim scenes: the plan's
+obstacle and blind-corner checks, and the tilt filter on the braking scene.
+
+    python3 -m unittest sim/test_stack_sim.py      (about 20 s)
+"""
+import math
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "jetson"))
+import run_scenes as rs                       # noqa: E402
+from sim_lidar import HIT_FLOOR, HIT_WALL     # noqa: E402
+from sim_world import SCENES                  # noqa: E402
+from stack import ScanCleaner, make_controller, sim_config   # noqa: E402
+
+
+def gap_to_person(world):
+    x, y, _, _ = world.scene.people[0].state(world.t)
+    p = world.poses[-1]
+    return math.hypot(x - p.x, y - p.y)
+
+
+class TestStackInScenes(unittest.TestCase):
+    def test_chair_reached_without_touching(self):
+        summary, world = rs.run(SCENES["chair"], controller=make_controller(3))
+        self.assertEqual(summary["contact_ticks"], 0)
+        self.assertFalse(summary["fell"])
+        self.assertLess(gap_to_person(world), 0.8)
+
+    def test_blind_corner_keeps_them(self):
+        # Today's app (condition 1) loses them at the corner and ends 5 m off.
+        summary, world = rs.run(SCENES["blind-corner"], controller=make_controller(5))
+        self.assertEqual(summary["contact_ticks"], 0)
+        self.assertLess(gap_to_person(world), 1.0)
+
+    def test_t_junction_keeps_them(self):
+        summary, world = rs.run(SCENES["t-junction"], controller=make_controller(5))
+        self.assertEqual(summary["contact_ticks"], 0)
+        self.assertLess(gap_to_person(world), 1.0)
+
+
+class TestTiltFilterInTheSim(unittest.TestCase):
+    def test_braking_floor_hits_are_removed(self):
+        # The sim robot stands leaning back 2.8 deg: its scan plane dips behind
+        # it at rest, more when braking, and ahead when speeding up.
+        _, world = rs.run(SCENES["braking"])
+        cfg = sim_config()
+        cleaner = ScanCleaner(height=cfg.lidar_height, tilt_margin=cfg.tilt_margin,
+                              level_pitch=cfg.level_pitch)
+        floor_before = floor_after = walls = walls_lost = 0
+        for scan, (labels, _) in zip(world.scans, world.scan_truth):
+            poses = [p for p in world.poses if scan.stamps[0] - 0.05 <= p.t <= scan.stamps[-1] + 0.05]
+            clean = cleaner.clean(scan, poses)
+            floor = labels == HIT_FLOOR
+            wall = (labels == HIT_WALL) & np.isfinite(scan.ranges)
+            floor_before += int(np.isfinite(scan.ranges[floor]).sum())
+            floor_after += int(np.isfinite(clean.ranges[floor]).sum())
+            walls += int(wall.sum())
+            walls_lost += int((wall & ~np.isfinite(clean.ranges)).sum())
+        self.assertGreater(floor_before, 1000)
+        self.assertEqual(floor_after, 0)
+        self.assertLess(walls_lost / walls, 0.05)
+
+
+if __name__ == "__main__":
+    unittest.main()

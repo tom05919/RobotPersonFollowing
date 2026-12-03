@@ -282,7 +282,11 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/safety.py` | `SafetyGate`: last check before a command is sent; stops on stale telemetry, scans or camera, LiDAR stop zone, search time limit |
 | `jetson/ultra_bench.py` | Bench test for the firmware's ultrasonic stop: streams one `$V` command and prints the ultrasonic reading and stop state |
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
-| `jetson/follow_person.py` | Click a person in the browser, the robot follows them |
+| `jetson/odometry.py` | `Odometry`: pose (x, y, heading, pitch) from the telemetry's encoders and turn gyro; `pose_at(t)` for deskewing scans |
+| `jetson/square_test.py` | Drives a 2 m square by odometry; how far from the start it really ends is the odometry's error (`--sim` for the sim) |
+| `jetson/follow_person.py` | Click a person in the browser, the robot follows them. `--controller stack --condition 2-5` runs the following-and-search stack; the default is today's direct following |
+| `jetson/stack.py` | The whole following-and-search stack in one object: scan cleanup, legs, person filter, map, goal, A*, RMPs, safety gate. `make_controller(condition)` for the sim and the evaluation |
+| `jetson/camera_lidar_calib.py` | Fits the camera's position, yaw and field of view against the LD19 from a person standing at a few spots; saves `calib/camera_lidar.json` |
 | `jetson/topdown.py` | Top-down view data (scan, map, person estimate, route, goal) and its `/world` endpoint; drawn by `topdown.js` on the follow page or `/topdown` |
 | `jetson/topdown_replay.py` | Play a recorded top-down log in the browser, a sim scene run (`--sim RUN.npz`), or `--demo` |
 | `jetson/setup/ch341.sh` | Builds/installs the USB driver the Jetson lacks for the robot's CH340 chip |
