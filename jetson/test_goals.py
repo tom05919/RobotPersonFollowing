@@ -1,0 +1,191 @@
+"""Tests for the goal selector (jetson/goals.py).
+
+    python3 -m unittest jetson/test_goals.py
+"""
+import math
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from goals import GoalSelector  # noqa: E402
+from world import PersonEstimate, Pose2D  # noqa: E402
+
+DT = 0.1
+
+
+def Pose(t=0.0, **kw):
+    return Pose2D(t, **kw)
+
+
+def cov(std):
+    s = std * std
+    return [[s, 0, 0, 0], [0, s, 0, 0], [0, 0, 0.1, 0], [0, 0, 0, 0.1]]
+
+
+def est(t, x, y, vx=0.0, vy=0.0, seen=True, std=0.05, hidden_by="none", trail=()):
+    return PersonEstimate(t, (x, y, vx, vy), cov(std), seen, hidden_by, list(trail))
+
+
+class TestFollow(unittest.TestCase):
+    def test_none_means_no_goal(self):
+        self.assertIsNone(GoalSelector().update(None, Pose(), 0.0))
+
+    def test_standing_person_set_point_on_line_to_robot(self):
+        g = GoalSelector().update(est(0, 2.0, 0.0), Pose(), 0.0)
+        self.assertEqual(g.kind, "follow")
+        self.assertAlmostEqual(g.x, 1.5)
+        self.assertAlmostEqual(g.y, 0.0)
+        self.assertAlmostEqual(g.face, 0.0)
+
+    def test_walking_person_set_point_behind_them(self):
+        # Walking left (+y), robot off to the side: the point goes behind them.
+        g = GoalSelector().update(est(0, 2.0, 0.0, vx=0.0, vy=0.5), Pose(), 0.0)
+        self.assertAlmostEqual(g.x, 2.0)
+        self.assertAlmostEqual(g.y, -0.5)
+        self.assertAlmostEqual(g.face, math.pi / 2)
+
+    def test_one_missed_frame_keeps_following(self):
+        s = GoalSelector()
+        s.update(est(0.0, 2, 0), Pose(), 0.0)
+        g = s.update(est(0.1, 2, 0, seen=False), Pose(), 0.1)
+        self.assertEqual(g.kind, "follow")
+
+
+class TestHidden(unittest.TestCase):
+    def lose(self, s, t0=0.0, **kw):
+        s.update(est(t0, 2, 0, vx=0.4), Pose(), t0)
+        s.update(est(t0 + 0.1, 2.0, 0, vx=0.4, seen=False, **kw), Pose(), t0 + 0.1)
+        return s.update(est(t0 + 0.5, 2.2, 0, vx=0.4, seen=False, **kw), Pose(), t0 + 0.5)
+
+    def test_structure_goes_to_prediction(self):
+        g = self.lose(GoalSelector(), hidden_by="structure")
+        self.assertEqual(g.kind, "predicted")
+        self.assertAlmostEqual(g.x, 2.2)
+
+    def test_pedestrian_keeps_prediction_longer(self):
+        s = GoalSelector()
+        self.lose(s, hidden_by="pedestrian")
+        g = s.update(est(3.6, 3.0, 0, vx=0.4, seen=False, std=0.3, hidden_by="pedestrian"),
+                     Pose(), 3.6)
+        self.assertEqual(g.kind, "predicted")
+
+    def test_structure_prediction_runs_out_to_trail(self):
+        s = GoalSelector()
+        trail = [(0.0, 1.5, 0.0), (0.4, 2.0, 0.0)]
+        self.lose(s, hidden_by="structure", trail=trail)
+        g = s.update(est(1.0, 2.5, 0, vx=0.4, seen=False, std=0.9,
+                         hidden_by="structure", trail=trail), Pose(), 1.0)
+        self.assertEqual(g.kind, "trail")
+        self.assertEqual((g.x, g.y), (2.0, 0.0))
+        self.assertAlmostEqual(g.face, 0.0)       # the way they were walking
+
+    def test_hold_stops_flicker(self):
+        s = GoalSelector()
+        self.lose(s, hidden_by="structure")
+        # Uncertain immediately after the switch to predicted: held for MIN_HOLD_S.
+        g = s.update(est(0.6, 2.2, 0, vx=0.4, seen=False, std=2.0,
+                         hidden_by="structure"), Pose(), 0.6)
+        self.assertEqual(g.kind, "predicted")
+
+    def test_reaching_trail_end_starts_search_then_stop(self):
+        s = GoalSelector()
+        trail = [(0.0, 1.5, 0.0), (0.4, 2.0, 0.0)]
+        self.lose(s, hidden_by="structure", trail=trail)
+        hidden = dict(seen=False, std=0.9, hidden_by="structure", trail=trail)
+        s.update(est(1.0, 2.5, 0, vx=0.4, **hidden), Pose(), 1.0)
+        robot = Pose(x=2.0, y=0.0, heading=0.0)
+        g = s.update(est(2.0, 2.9, 0, vx=0.4, **hidden), robot, 2.0)
+        self.assertEqual(g.kind, "viewpoint")
+        g = s.update(est(31.0, 9, 0, vx=0.4, **hidden), robot, 31.0)
+        self.assertEqual(g.kind, "stop")
+
+
+class TestSimpleSearch(unittest.TestCase):
+    def test_looks_ahead_then_left_then_right(self):
+        s = GoalSelector()
+        s.update(est(0.0, 2, 0, vx=0.4), Pose(), 0.0)
+        hidden = dict(seen=False, std=0.9, hidden_by="structure")
+        s.update(est(0.1, 2.0, 0, vx=0.4, **hidden), Pose(), 0.1)
+        s.update(est(0.5, 2.2, 0, vx=0.4, **hidden), Pose(), 0.5)
+        s.update(est(1.1, 2.4, 0, vx=0.4, **hidden), Pose(), 1.1)   # -> trail
+        robot = Pose(x=2.0, y=0.0, heading=0.0)
+        t, faces = 1.7, []
+        while t < 8.0:
+            g = s.update(est(t, 3, 0, vx=0.4, **hidden), robot, t)
+            if g.kind == "viewpoint":
+                robot.heading = g.face                 # pretend it turns instantly
+                if not faces or abs(faces[-1] - g.face) > 1e-6:
+                    faces.append(g.face)
+            t += DT
+        self.assertEqual([round(math.degrees(f)) for f in faces], [0, 90, -90])
+
+
+class TestReacquire(unittest.TestCase):
+    def test_needs_steady_sighting_before_following_again(self):
+        s = GoalSelector()
+        s.update(est(0.0, 2, 0), Pose(), 0.0)
+        s.update(est(0.1, 2, 0, seen=False, hidden_by="structure"), Pose(), 0.1)
+        s.update(est(0.5, 2, 0, seen=False, hidden_by="structure"), Pose(), 0.5)
+        g = s.update(est(0.6, 2, 0), Pose(), 0.6)
+        self.assertEqual(g.kind, "predicted")      # one glimpse isn't enough
+        g = s.update(est(1.1, 2, 0), Pose(), 1.1)
+        self.assertEqual(g.kind, "follow")
+
+    def test_search_uses_searcher_with_grid(self):
+        class Fixed:
+            def choose(self, grid, est_, robot, t, lost):
+                return (5.0, 1.0, 0.3)
+        s = GoalSelector(searcher=Fixed())
+        s.update(est(0.0, 2, 0), Pose(), 0.0)
+        s.mode, s.mode_since = "viewpoint", 0.0
+        s.lost_at = (0.0, 2.0, 0.0, 0.0)
+        hidden = dict(seen=False, std=2.0, hidden_by="structure")
+        robot = Pose(x=2.0, y=0.0)
+        # First it looks round where they were lost, ahead, left, right ...
+        t, faces = 1.0, []
+        g = s.update(est(t, 2, 0, **hidden), robot, t, grid=object())
+        while g.x == 2.0 and t < 20:
+            if not faces or faces[-1] != round(math.degrees(g.face)):
+                faces.append(round(math.degrees(g.face)))
+            robot.heading = g.face
+            t += DT
+            g = s.update(est(t, 2, 0, **hidden), robot, t, grid=object())
+        self.assertEqual(faces, [0, 90, -90])
+        # ... then hands over to the frontier search.
+        self.assertEqual((g.kind, g.x, g.y, g.face), ("viewpoint", 5.0, 1.0, 0.3))
+
+    def test_look_it_cannot_turn_to_is_skipped(self):
+        s = GoalSelector()
+        s.update(est(0.0, 2, 0), Pose(), 0.0)
+        s.mode, s.mode_since = "viewpoint", 0.0
+        s.lost_at = (0.0, 2.0, 0.0, 0.0)
+        robot = Pose(x=2.0, y=0.0)                 # never turns
+        hidden = dict(seen=False, std=2.0, hidden_by="structure")
+        faces = set()
+        for k in range(200):
+            g = s.update(est(1 + k * DT, 2, 0, **hidden), robot, 1 + k * DT)
+            faces.add(round(math.degrees(g.face)))
+        self.assertEqual(faces, {0, 90, -90})
+        self.assertTrue(s.looks_done)
+
+
+class TestHeadingAtLoss(unittest.TestCase):
+    def test_trail_beats_a_lagging_velocity(self):
+        # Walked south (-y), then turned east (+x) through a door: the filter
+        # still says mostly south, the trail says east.
+        trail = [(0.1 * k, 0.0, -0.1 * k) for k in range(10)]
+        trail += [(1.0 + 0.1 * k, 0.1 * (k + 1), -0.9) for k in range(5)]
+        s = GoalSelector()
+        s.update(est(1.5, 0.5, -0.9, vx=0.2, vy=-0.4, trail=trail), Pose(), 1.5)
+        self.assertAlmostEqual(s.lost_at[3], 0.0, places=3)
+
+    def test_velocity_kept_when_trail_agrees(self):
+        trail = [(0.1 * k, 0.1 * k, 0.0) for k in range(10)]
+        s = GoalSelector()
+        s.update(est(1.0, 0.9, 0.0, vx=0.5, vy=0.1, trail=trail), Pose(), 1.0)
+        self.assertAlmostEqual(s.lost_at[3], math.atan2(0.1, 0.5))
+
+
+if __name__ == "__main__":
+    unittest.main()
