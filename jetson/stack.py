@@ -38,7 +38,7 @@ from follow import FollowController, Target
 from goals import GoalSelector
 from legs import detect_people
 from person import PersonTracker, Sighting
-from rmp import DistanceField, Mover, RMPNavigator
+from rmp import DistanceField, Mover, RMPNavigator, limit_speed
 from safety import SafetyGate
 from scan import ScanCleaner
 from search import FrontierSearch
@@ -50,6 +50,7 @@ POSE_HISTORY_S = 0.5        # pose samples kept for deskewing and tilt-filtering
 WALL_CHECK_CELLS = 2        # a leg candidate within this many cells (10 cm) of a wall cell is the wall
 WALL_LOG_ODDS = 0.85        # ... a cell the map holds as occupied (world.Grid.OCCUPIED_ABOVE)
 NEAR_PERSON_M = 0.8         # m: leg pieces this near the person's estimate are kept out of the map
+HOLD_TURN_GAIN = 2.0        # rad/s per rad off the look direction, holding at a search spot
 ARRIVE_RADIUS = 0.5         # m: a trail point or search spot counts as reached this close. Goals
                             # by a wall sit about 0.3 m off it once A* keeps the robot clear
 
@@ -85,9 +86,30 @@ class W5FrontierSearch(FrontierSearch):
         if (self._dist is not None and key == self._dist_key
                 and t - self._dist_t < self.REPLAN_S):
             return self._dist
-        d = astar.travel_distance(grid, start, clearance=self.CLEARANCE, through_unknown=True)
+        d = astar.travel_distance(grid, _clear_of_walls(grid, start, self.CLEARANCE),
+                                  clearance=self.CLEARANCE, through_unknown=True)
         self._dist, self._dist_key, self._dist_t = d, key, t
         return d
+
+
+def _clear_of_walls(grid, xy, clearance, reach=0.6):
+    """xy, or the nearest cell centre within reach that is more than clearance
+    from any wall. Where they were last seen can be on a door jamb (their
+    estimate brushes it); a walk started there can't leave the grown wall and
+    reaches nothing, so every frontier would look unreachable."""
+    dist = gridlib.distance_field(grid, max_dist=clearance + 2 * grid.res)
+    r, c = (int(v) for v in grid.to_cell(xy))
+    rows, cols = grid.shape
+    if not (0 <= r < rows and 0 <= c < cols) or dist[r, c] > clearance:
+        return xy
+    k = int(math.ceil(reach / grid.res))
+    r0, r1, c0, c1 = max(r - k, 0), min(r + k + 1, rows), max(c - k, 0), min(c + k + 1, cols)
+    ok = dist[r0:r1, c0:c1] > clearance
+    if not ok.any():
+        return xy
+    rr, cc = np.nonzero(ok)
+    i = int(np.argmin((rr + r0 - r) ** 2 + (cc + c0 - c) ** 2))
+    return tuple(float(v) for v in grid.to_xy((rr[i] + r0, cc[i] + c0)))
 
 
 class Stack:
@@ -137,6 +159,8 @@ class Stack:
         self._pending_legs = None       # (t, [odom xy and legs count]) from the newest scan
         self._plan_t = -math.inf
         self._plan_goal = None
+        self._held_spot = None          # the trail point or search spot the robot is holding at
+        self._hold_at = None            # ... and where it holds
         if self.cfg.use_gate and self.cfg.condition >= 3:
             now = 0.0 if t is None else t
             self.gate = SafetyGate(now, use_scan=True, use_camera=False,
@@ -281,8 +305,25 @@ class Stack:
         else:
             self.route = None
         movers = [Mover(x, y) for x, y in self.others] if self.uses_map else []
-        cmd = self.nav.update(pose, goal, dt, route=route, field=field_, people=movers,
-                              person=est if goal is not None and goal.kind != "stop" else None)
+        nav_goal = goal
+        spot = None if goal is None else (goal.kind, round(goal.x, 2), round(goal.y, 2))
+        if spot != self._held_spot:
+            self._held_spot, self._hold_at = None, None
+        if (goal is not None and goal.kind in ("trail", "viewpoint")
+                and (self._hold_at is not None
+                     or math.hypot(goal.x - pose.x, goal.y - pose.y) <= ARRIVE_RADIUS)):
+            if self._hold_at is None:      # latched until the goal moves, so the wall's
+                self._held_spot, self._hold_at = spot, (pose.x, pose.y)   # push can't undo it
+            # Arrived at a trail point or search spot: hold here and only turn
+            # to look. Such a spot often sits on a door jamb, and driving the
+            # last few cm into it makes the goal pull and the wall push fight,
+            # so the robot rocks and never finishes its look round.
+            nav_goal = Goal(goal.kind, self._hold_at[0], self._hold_at[1], goal.face)
+        if self._hold_at is not None:
+            cmd = self._turn_in_place(pose, goal.face, dt)
+        else:
+            cmd = self.nav.update(pose, nav_goal, dt, route=route, field=field_, people=movers,
+                                  person=est if goal is not None and goal.kind != "stop" else None)
 
         self.reasons = []
         if self.gate is not None:
@@ -295,6 +336,19 @@ class Stack:
         self.command = cmd
         self.status = self._status(est, goal)
         return cmd
+
+    def _turn_in_place(self, pose, face, dt):
+        """Holding at a search spot: stop (within the braking limit) and turn
+        to look. Turning on the spot needs no obstacle terms."""
+        P = self.nav.p
+        self.nav.speed = limit_speed(self.nav.speed, 0.0, dt, P.accel, P.brake)
+        omega = 0.0
+        if face is not None:
+            omega = HOLD_TURN_GAIN * wrap_angle(face - pose.heading)
+            cap = math.radians(P.max_turn_dps)
+            omega = max(-cap, min(cap, omega))
+        self.nav.omega = omega
+        return Command.from_si(self.nav.speed, omega)
 
     def _route(self, t, pose, goal):
         moved = (self._plan_goal is None

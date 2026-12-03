@@ -144,5 +144,20 @@ class TestSimController(unittest.TestCase):
         c.beacon(SimpleNamespace(t=0.0, bearing=0.0, sigma=0.05))   # nothing to update yet: no error
 
 
+
+class TestClearOfWalls(unittest.TestCase):
+    def test_moves_a_point_on_a_wall_into_the_open(self):
+        from stack import _clear_of_walls
+        from world import Grid
+        g = Grid.empty((0.0, 0.0), size_m=4.0)
+        g.log_odds[:] = -2.0                       # all free ...
+        r, c = g.to_cell((0.5, 0.0))
+        g.log_odds[:, c] = 3.0                     # ... but a wall along x = 0.5
+        x, y = _clear_of_walls(g, (0.5, 0.0), 0.15)
+        self.assertGreater(abs(x - 0.5), 0.15)
+        self.assertLess(math.hypot(x - 0.5, y), 0.3)
+        self.assertEqual(_clear_of_walls(g, (-1.0, 0.0), 0.15), (-1.0, 0.0))
+
+
 if __name__ == "__main__":
     unittest.main()
