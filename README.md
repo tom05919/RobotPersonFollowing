@@ -222,11 +222,12 @@ cad/.venv/bin/python -m pytest cad -q     # fit checks: camera STEP, kit envelop
 ```
 
 **LD19 LiDAR bracket:** `cad/lidar_mount.py` (same commands; writes
-`cad/out/lidar_bracket_v26.*` and `lidar_bracket_v25.*`, one per published
-sensor size). It holds the LiDAR low, just in front of the mast, on the stand's
-two front bolts (make those two M3 x 14). Its sizes are from datasheets until the
-sensor is measured: see `docs/2026-12-02-lidar-mount-power-speed.md`, which also
-covers power, cables and the speed cap (`python3 sim/check_top_speed.py`).
+`cad/out/lidar_bracket.*`). It holds the LiDAR low, just in front of the mast,
+on the stand's two front bolts (make those two M3 x 14), and the sensor bolts
+down through its own three ears (M2.5). It's built from LDROBOT's 3D model of
+the LD19 (`cad/ref/ld19_v2.step.gz`), and `pytest cad` checks the fit against
+it. See `docs/2026-12-02-lidar-mount-power-speed.md`, which also covers power,
+cables and the speed cap (`python3 sim/check_top_speed.py`).
 
 STLs come out already in print orientation (no supports needed); PETG or PLA,
 3 walls, 20% infill.

@@ -11,9 +11,10 @@ the robot are at the end.
 - **Mount:** `cad/lidar_mount.py` builds a one-piece bracket that holds the
   LD19 low, on the robot's centre line, just in front of the camera mast. It
   bolts on with the stand's two front M3 bolts, so the case, lid, stand and
-  camera don't change. The mast hides a wedge of about 34° straight behind
-  the robot. It's built for both sizes vendors publish. `pytest cad` checks
-  that it touches nothing, at any camera tilt from -30° to +15°.
+  camera don't change. The mast hides a wedge of about 32° straight behind
+  the robot. Since 2026-12-05 it's built from LDROBOT's own 3D model of the
+  sensor: the sensor bolts down through its three ears, and `pytest cad`
+  checks the fit against that model.
 - **Speed:** in the sim, the firmware can't go much past 0.6 m/s, and the
   reason isn't the motors. The speed loop's integral (`Encoder_Integral` in
   `Velocity_PI()`, clamped at 8000) is already 80% full at 0.5 m/s and
@@ -27,13 +28,30 @@ the robot are at the end.
 
 ## 1. The mount
 
+**Redesigned 2026-12-05 from LDROBOT's own 3D model of the LD19** (the STEP
+Ty supplied, kept as `cad/ref/ld19_v2.step.gz`). The first version was built
+from datasheet text, guessed the sensor was a plain 54 × 46.29 mm box, and
+didn't fit the real sensor at all.
+
+### What the real sensor looks like (measured on the STEP)
+
+| | |
+|---|---|
+| Housing | 38.6 mm square (the "38.59 × 38.59" of datasheet v2.5) |
+| Base plate with 3 screw ears | 54 × 46.29 mm overall (the "54 × 46.29" of datasheet v2.6): both datasheets were right about different things |
+| Ears | two at (±23.4, +8.52) mm and one at (0, -23.4) mm from the turret's axis; 3.6 mm thick, 2.5 mm hole, 4.6 mm recess 2 mm deep underneath |
+| Turret | 37.4 mm across up to 21.8 mm, then 33.2 mm across up to 34.6 mm; centred on the housing, so 3.85 mm off the centre of the 54 × 46.29 outline |
+| Bottom | flat, about 1,400 mm² |
+| Connector (ZH1.5, 4 pin) | opening in the wall on the two-ear side, centred, 9.4 mm wide, 2.9-7.3 mm above the bottom |
+
 ### Where it goes and why
 
-The plan asks for a rigid mount, low on the lid, with the mast's blind wedge
-pointing backward. The mast stands near the lid's front edge, so the only
-place with the mast behind the sensor is in front of it. The bracket's saddle
-sits on the front half of the stand's base flange, and its shelf reaches
-forward over the Jetson's port edge. The sensor sits on the shelf.
+Same place and same robot side as before: the plan asks for a rigid mount, low
+on the lid, with the mast's blind wedge pointing backward. The mast stands
+near the lid's front edge, so the only place with the mast behind the sensor is
+in front of it. The bracket's saddle sits on the front half of the stand's
+base flange (same two M3 bolts), and its shelf reaches forward over the
+Jetson's port edge. The sensor bolts to the shelf with its own three ears.
 
 ```
       side view (robot faces left)
@@ -41,81 +59,79 @@ forward over the Jetson's port edge. The sensor sits on the shelf.
                camera
                  ‖
      ┌──────┐    ‖  mast
-     │ LD19 │    ‖
-  ═══╧══════╧════╩═══  bracket: shelf ← saddle on the stand's flange
-   USB plugs ┆ ┌──────────────────┐
-   fit here  ┆ │ Jetson case      │
-             └─┴──────────────────┘
+     │ LD19 │ ⊐  ‖           ⊐ = connector + plug, facing the mast
+  ═══╧══════╧═╤══╩═══  bracket: shelf ← saddle on the stand's flange
+   USB plugs  │cable ┌──────────────────┐
+   fit here   ┆slot  │ Jetson case      │
+              └──────┴──────────────────┘
 ```
 
-Rejected:
+The sensor sits with its connector backwards, towards the mast. The plug has
+12 mm between the housing and the stand's front gusset, and the cable drops
+straight down through a 12 × 8.5 mm slot in the shelf right behind it, to the
+CP2102 adapter in a Jetson USB port underneath. The single ear points to the
+robot's front.
 
-| Place | Why not |
-|---|---|
-| Mast top | Clear all round, but 60-70 g about 40 cm above the axle lifts the payload's balance point to 21-22 cm, at the sim's margin (plan, open issues) |
-| On the lid behind the mast | The fan grille fills the middle of the lid, and the mast would hide a wedge straight ahead, where the person is |
-| On the lid beside the mast | Off the centre line, and the mast hides a wedge to one side |
-| Move the stand to the back of the lid | Would put the sensor over the case with no overhang, but it moves the camera. Worth asking Tom if the overhang turns out to matter |
+Rejected places (unchanged from the first version): the mast top (too high for
+the balance), the lid behind or beside the mast (the mast would hide a wedge in
+front or to one side), moving the stand (moves the camera).
 
 ### What the code gives
 
-`python3 cad/lidar_mount.py` writes `cad/out/lidar_bracket_v26.*` and
-`lidar_bracket_v25.*` (STL, STEP, 3MF) and previews.
+`python3 cad/lidar_mount.py` writes `cad/out/lidar_bracket.*` (STL, STEP, 3MF)
+and previews, with the vendor's model on the bracket.
 
-| | v26 (54 × 46.29 × 34.8 mm) | v25 (38.59 × 38.59 × 33.5 mm) |
-|---|---|---|
-| Source | LDROBOT datasheet v2.6 (Aug 2022, says it updated the size) | datasheet v2.5, Elecrow v1.0, Waveshare wiki |
-| Bracket | 56.9 × 74.0 × 10 mm, about 12 g | 49.2 × 58.6 × 10 mm, about 8 g |
-| Scan origin, board frame | (45.0, -40.0, 73.5) mm | (45.0, -32.3, 72.5) mm |
-| Scan plane above the lid top | 35.0 mm (GUESS: scan_z) | 34.0 mm (GUESS: scan_z) |
-| Ahead of the case's centre | 67 mm | 59 mm |
-| Blind wedge from the mast, centred on 180° | 34° | 43° |
+| | |
+|---|---|
+| Bracket | 60.0 × 70.3 × 5.4 mm (4 mm plate + 1.4 mm pegs), about 8 g |
+| Turret axis, board frame | (45.0, -42.3) mm, 69 mm ahead of the case's centre |
+| Scan plane | about 75.9 mm, 37.4 mm above the lid top (GUESS: the model's turret has no window, so this is the middle of the upper drum) |
+| Blind wedge from the mast, centred on 180° | 32° |
 
-`lidar_mount.lidar_pose(variant)` returns that origin and the mount yaw (0°:
-the sensor's arrow points to the robot's front). For the LiDAR code (W1): the
-LD19 counts clockwise from its arrow, so flip the sign to get left-positive,
-then add 0° of mount yaw. The board frame has +X to the robot's right and -Y
-forward. Where the case sits over the axle isn't measured yet, so the
-offset from the axle comes from the stage 0 measurement below.
+`pytest cad` (`cad/test_lidar_mount.py`) loads the vendor's model and checks:
+the bracket and the sensor share no volume; the sensor sits flat on the shelf;
+the three pegs sit in the ears' recesses and an M2.5 bolt passes through each
+ear and the shelf; the plug fits between the sensor and the gusset with the
+cable slot right under it; the sensor and bracket touch nothing on the robot,
+at any camera tilt from -30° to +15°; the nut traps are open underneath; the
+camera can't see the sensor. Moving the sensor 0.4 mm sideways or 0.3 mm down
+makes the checks fail, so they do see the fit.
+
+`lidar_mount.lidar_pose()` returns the scan origin in the board frame (+X to
+the robot's right, -Y forward). **Which way the LD19's 0° points isn't
+settled.** The datasheets say only that 0° is "the front of the sensor" and
+that angles increase clockwise; their figure isn't readable here and the STEP
+has no arrow. So measure it once (section 5, check 5) and pass the result as
+`--lidar-mount` to `follow_person.py` and `camera_lidar_calib.py`.
 
 ### Hardware
 
 | Qty | Part | Note |
 |---|---|---|
 | 2 | M3 × 14 bolt | replace the stand's two **front** M3 × 10 bolts (the bracket adds 4 mm); same nuts in the lid |
-| 2 | M3 × 8 set screw + M3 nut | nuts drop into the right-hand rail; the screws pinch the sensor against the left rail. Add a dab of hot glue or tape as a pad on the sensor's side |
-| 0-4 | M2.5 screws | only if the sensor has bottom holes on the slots' rays (see below) |
+| 3 | M2.5 × 8 bolt (× 10 also fits) + M2.5 hex nut | down through the sensor's ears and the shelf; the nuts sit in hex traps under the shelf. If an M2.5 bolt won't pass the ear's 2.5 mm hole, use M2 bolts and nuts and glue the nuts in the traps |
 | 2 | small cable ties | the saddle's two slots: the LiDAR cable and the camera cable |
 
-Print flat side down (the STL is already oriented), PETG or PLA, 3 walls, 20%
-infill, like the rest of `cad/`. No supports.
+Print flat side down, pegs up (the STL and 3MF are already oriented), PETG or
+PLA, 3 walls, 20% infill. No supports.
 
-### GUESSES to measure on the unit before printing for real
+Assembly: nuts into the three traps, bracket onto the flange with the two
+M3 × 14 bolts, plug the cable into the sensor and feed it down the slot, then
+drop the sensor onto the pegs and bolt the three ears.
 
-1. **Size.** Which of the two published sizes it is, or neither.
-   Set `LD19_VARIANTS` from calipers.
-2. **Which way is "length".** The bracket assumes the long side (54 mm on v26)
-   runs along the arrow. If the arrow points across the long side, swap
-   `length` and `width`.
-3. **Bottom holes.** No datasheet's text gives them. The shelf has eight
-   radial slots (axes and diagonals, 7 mm out to 3 mm inside the body's edge)
-   so M2.5 screws reach holes on those rays. Once the pattern is known,
-   replace the slots with plain holes and drop the set screws.
-4. **Bottom of the optical window.** The rails are 6 mm tall (`RAIL_H`),
-   meant to stay below the window band. If the window starts lower, lower them.
-5. **Scan plane height** (`scan_z`, 25-26 mm above the bottom face). It must
-   clear the stand's gussets, whose tops are 25 mm above the lid. `pytest cad`
-   checks it with 3 mm to spare. The first scans show the real height: the
-   gussets would appear as two returns a few cm behind.
-6. **Connector.** The front and back of the rails are left open between the
-   corner stops, so the ZH1.5 connector can be on either end.
-7. **The vendor's 3D model.** Waveshare's LD19 wiki links one; if it opens,
-   use it before the calipers.
+### Still to check on the unit
+
+1. **0° direction** (section 5, check 5).
+2. **Scan plane height** (`SCAN_Z`): only matters for the pose the LiDAR code
+   gets; the stand's gussets stay well under the turret either way.
+3. **Plug length**: the model has the connector's opening but not the plug.
+   The bracket leaves 12 mm behind the housing; if the plug and its wires
+   need more, raise `PLUG_ROOM`.
 
 The camera can't see the sensor: with the camera aimed 10° down and
-`geometry.py`'s 100° placeholder field of view, the lowest ray in the picture
-is 44° below level and the sensor's top front edge is 55° below. Recheck when
-the field of view is measured (W9).
+`geometry.py`'s 100° placeholder field of view, every point of the model is at
+least 5° below the lowest ray in the picture (tested). Recheck when the field
+of view is measured (W9).
 
 ## 2. What the LiDAR does to the balance
 
@@ -123,7 +139,7 @@ the field of view is measured (W9).
 |---|---|---|
 | Jetson, case, camera, cables (measured / fitted 2026-12-01) | 379 g | about 180 mm (estimate) |
 | LD19 | 47 g | about 215 mm (GUESS: lid top at 189 mm, assuming the tray floor sits right on the chassis top, `CHASSIS_TOP` in the sim) |
-| Bracket | about 12 g | about 196 mm |
+| Bracket | about 8 g | about 196 mm |
 | **New payload** | **438 g** | **about 184 mm** |
 
 The sim's margin with the current gains is about 22 cm (18 cm on a low
@@ -231,8 +247,8 @@ A cable yank spoiled a step test (plan, open issues). With the LiDAR on:
 
 ## 5. Checks at the robot (when the LD19 arrives)
 
-1. **Measure** the seven GUESSes in section 1, change `LD19_VARIANTS` (and the
-   slots), run `pytest cad -q` and `python3 cad/lidar_mount.py`, print.
+1. **Print** `cad/out/lidar_bracket.3mf` (or run `python3 cad/lidar_mount.py`
+   after any change and `pytest cad -q`).
 2. **Fit:** the bracket sits flat on the stand's flange, the two M3 × 14 bolts
    pull it down hard, and the shelf doesn't flex when pressed at the front
    with a finger. USB plugs go in and out under the shelf.
@@ -242,10 +258,11 @@ A cable yank spoiled a step test (plan, open issues). With the LiDAR on:
 4. **Push test with the LiDAR on** (stage 3 of the same doc): record a push,
    compare with `sim/compare.py`. Pass: it recovers, and there's no new shake
    in the 6-19 Hz band. If it shakes, check the bracket's bolts first.
-5. **First scans:** the mast's wedge sits at 180° and is about 34° wide (43° on
-   the v25 size); nothing else of the robot shows except, if `scan_z` is off,
-   the stand's gussets a few cm behind. Send the measured wedge to W1 for the
-   mask.
+5. **First scans:** stand a box about 1 m straight in front of the robot and
+   note the angle the LD19 reports it at: that is the `--lidar-mount` angle
+   (with the sign the driver expects). The mast's wedge should then sit at 180°
+   and be about 32° wide; nothing else of the robot should show. Send the
+   measured wedge to W1 for the mask.
 6. **Speed** (only after 4 passes): hold 0.3, 0.4 and 0.5 m/s for 3 s each,
    on a full pack and again below 11.1 V, with at least 5 m of clear floor
    (for example a local copy of `jetson/step_test.py` with `STEPS` set to
