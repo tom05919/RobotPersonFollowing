@@ -325,6 +325,16 @@ class Follower:
             self.note = "selection cleared"
             return {"follow": False, "track_id": None}
 
+    def clear_map(self):
+        with self.lock:
+            if self.follow or self.sent_speed != 0:
+                return {"error": "Stop following before clearing the map."}
+            if self.stack is None or self.stack.grid is None:
+                return {"error": "No map is available yet."}
+            self.stack.clear_map()
+            self._publish_world(self.clock())
+            return {"message": "Map cleared. Rebuilding from live scans."}
+
     # --- main loop ------------------------------------------------------
 
     def step(self, frame_id, now, people, frame_w, frame_h, dt, fps, tilt_deg=None):
@@ -463,16 +473,20 @@ class Follower:
     def publish_world(self, now):
         """The top-down view's snapshot for this frame (main loop)."""
         with self.lock:
-            st = self.stack
-            pose = self.pose(now)
-            if st is not None:
-                snap = topdown.snapshot(t=now, pose=pose, scan=st.scan, grid=st.grid,
-                                        person=st.estimate, goal=st.goal, route=st.route,
-                                        people=st.others, status=st.status)
-            else:
-                scan = self.lidar.latest if self.lidar is not None else None
-                snap = topdown.snapshot(t=now, pose=pose, scan=scan,
-                                        status="direct following" + (" (no LiDAR)" if scan is None else ""))
+            self._publish_world(now)
+
+    def _publish_world(self, now):
+        """Publish in the same order as map updates (caller holds the lock)."""
+        st = self.stack
+        pose = self.pose(now)
+        if st is not None:
+            snap = topdown.snapshot(t=now, pose=pose, scan=st.scan, grid=st.grid,
+                                    person=st.estimate, goal=st.goal, route=st.route,
+                                    people=st.others, status=st.status)
+        else:
+            scan = self.lidar.latest if self.lidar is not None else None
+            snap = topdown.snapshot(t=now, pose=pose, scan=scan,
+                                    status="direct following" + (" (no LiDAR)" if scan is None else ""))
         self.feed.publish(snap)
 
     def _shrunk(self, box, now):
@@ -628,7 +642,7 @@ def make_handler(app):
         def do_GET(self):
             url = urlsplit(self.path)
             try:
-                served = topdown.serve(url.path, url.query, app.feed)
+                served = topdown.serve(url.path, url.query, app.feed, can_save_map=True)
                 if served:
                     self._send(*served)
                 elif url.path == "/":
@@ -666,6 +680,25 @@ def make_handler(app):
                     self._json(app.stop())
                 elif path == "/clear":
                     self._json(app.clear())
+                elif path == "/clear-map":
+                    if self.headers.get_content_type() != "application/json":
+                        self._json({"error": "Expected a JSON request."}, 415)
+                        return
+                    result = app.clear_map()
+                    self._json(result, 409 if "error" in result else 200)
+                elif path == "/save-map":
+                    if self.headers.get_content_type() != "application/json":
+                        self._json({"error": "Expected a JSON request."}, 415)
+                        return
+                    try:
+                        saved = app.feed.save_map(app.args.map_dir)
+                    except OSError as e:
+                        self._json({"error": f"Could not save the map. {e.strerror}"}, 500)
+                    else:
+                        if saved is None:
+                            self._json({"error": "No map is available yet."}, 409)
+                        else:
+                            self._json({"path": str(saved)}, 201)
                 else:
                     self.send_error(404)
             except (BrokenPipeError, ConnectionResetError):
@@ -724,6 +757,8 @@ def main():
                         help="camera-to-LiDAR calibration (camera_lidar_calib.py); used if it exists")
     parser.add_argument("--record-world", action="store_true",
                         help="save every top-down snapshot to logs/topdown_*.jsonl")
+    parser.add_argument("--map-dir", type=Path, default=LOGS / "maps",
+                        help="where the web viewer saves individual maps")
     args = parser.parse_args()
     args.calib = CameraLidarCalib.load(args.calib)
     if args.calib is not None:

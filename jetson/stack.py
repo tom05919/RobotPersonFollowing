@@ -139,28 +139,18 @@ class Stack:
         """Forget the person and the map (a new click). Keeps the settings."""
         self.tracker = PersonTracker()
         self.selector.reset()
-        if self.selector.searcher is not None:
-            self.selector.searcher.reset()
+        self.clear_map()
         self.nav.reset()
         self.direct.reset()
-        self.mapper = None
-        self.grid = None
-        self.field = None
         self.scan = None                # the newest cleaned scan
         self.scan_pose = None           # the pose at its last point
         self.estimate = None            # PersonEstimate
-        self.goal = None
-        self.route = None               # A* waypoints [(x, y)], odom
         self.others = []                # odom (x, y) of other people
         self.reasons = []               # why the safety gate changed the last command
         self.status = "idle"
         self.command = Command.stop()
         self._poses = []
         self._pending_legs = None       # (t, [odom xy and legs count]) from the newest scan
-        self._plan_t = -math.inf
-        self._plan_goal = None
-        self._held_spot = None          # the trail point or search spot the robot is holding at
-        self._hold_at = None            # ... and where it holds
         if self.cfg.use_gate and self.cfg.condition >= 3:
             now = 0.0 if t is None else t
             self.gate = SafetyGate(now, use_scan=True, use_camera=False,
@@ -168,6 +158,20 @@ class Stack:
                                    search_limit_s=self.cfg.search_limit_s + 5.0)
         else:
             self.gate = None
+
+    def clear_map(self):
+        """Start a fresh grid on the next scan and discard plans made on the old grid."""
+        self.mapper = None
+        self.grid = None
+        self.field = None
+        self.goal = None
+        self.route = None               # A* waypoints [(x, y)], odom
+        self._plan_t = -math.inf
+        self._plan_goal = None
+        self._held_spot = None          # the trail point or search spot the robot is holding at
+        self._hold_at = None            # ... and where it holds
+        if self.selector.searcher is not None:
+            self.selector.searcher.reset()
 
     def _remember_pose(self, pose):
         if self._poses and pose.t <= self._poses[-1].t:

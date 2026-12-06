@@ -132,9 +132,11 @@ class TestSnapshot(unittest.TestCase):
         code, body, kind = topdown.serve("/world", "", feed)
         self.assertEqual((code, kind), (200, "application/json"))
         self.assertIn("cells", json.loads(body)["grid"])
+        self.assertFalse(json.loads(body)["can_save_map"])
         rev = snap["grid"]["rev"]
-        again = json.loads(topdown.serve("/world", "grid=" + rev, feed)[1])
+        again = json.loads(topdown.serve("/world", "grid=" + rev, feed, can_save_map=True)[1])
         self.assertEqual(again["grid"], {"rev": rev, "same": True})
+        self.assertTrue(again["can_save_map"])
         self.assertIsNone(topdown.serve("/frame", "", feed))
         self.assertEqual(topdown.serve("/topdown.js", "", feed)[0], 200)
         self.assertEqual(topdown.serve("/topdown", "", feed)[0], 200)
@@ -151,6 +153,20 @@ class TestSnapshot(unittest.TestCase):
             self.assertTrue(json.loads(lines[1])["grid"]["same"])      # written once
             back = list(topdown.read_log(path))
         self.assertEqual(back, [a, b])
+
+    def test_save_map_keeps_a_complete_replayable_grid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            feed = topdown.Feed()
+            feed.publish(topdown.snapshot())
+            self.assertIsNone(feed.save_map(tmp))
+            snap = self.full()
+            feed.publish(snap)
+            first = feed.save_map(tmp)
+            second = feed.save_map(tmp)
+            self.assertEqual(first.suffix, ".jsonl")
+            self.assertNotEqual(first, second)
+            self.assertEqual(list(topdown.read_log(first)), [snap])
+            self.assertCountEqual(Path(tmp).iterdir(), [first, second])
 
 
 class TestDemoRun(unittest.TestCase):

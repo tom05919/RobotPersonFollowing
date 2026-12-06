@@ -329,6 +329,11 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 
 What to run on the robot for these: `docs/2026-12-02-w9-perception-checks.md`.
 
+With a LiDAR map in the live viewer, **Save map** writes a timestamped
+snapshot to `~/carlab/logs/maps` or the directory set by `--map-dir`.
+Open the saved `.jsonl` file with `jetson/topdown_replay.py`.
+With following off, **Clear map** starts a fresh grid from the next scan.
+
 The firmware takes `$V,<speed mm/s>,<turn deg/s>#` (forward and left
 positive, up to 500 mm/s and 120 deg/s) in Standard mode, and stops by
 itself 0.3 s after the last one: send at least every 0.1 s. A Bluetooth key

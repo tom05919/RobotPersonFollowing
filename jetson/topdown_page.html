@@ -25,15 +25,21 @@
   <button id="out">−</button>
   <button id="in">+</button>
   <button id="up">Heading up (H)</button>
+  <button id="save-map" hidden>Save map</button>
+  <button id="clear-map" hidden>Clear map</button>
   <span class="key"><b style="color:#ff5a36">scan</b> · <b style="color:#3ddc84">person seen</b> /
     <b style="color:#f0b400">hidden</b> (2σ ellipse, trail, 1 s arrow) · <b style="color:#9a9a9a">other people</b> ·
     <b style="color:#3db8ff">route</b> · <b style="color:#e05cff">goal</b></span>
 </div>
 <div id="status">connecting...</div>
+<div id="map-save-status" role="status"></div>
 <script src="topdown.js"></script>
 <script>
 const view = new TopDown(document.getElementById("map"), {
   statusEl: document.getElementById("status"),
+  saveButton: document.getElementById("save-map"),
+  clearButton: document.getElementById("clear-map"),
+  mapStatus: document.getElementById("map-save-status"),
   onAvailable: (ok) => { if (!ok) document.getElementById("status").textContent = "no /world yet"; },
 });
 const up = document.getElementById("up");

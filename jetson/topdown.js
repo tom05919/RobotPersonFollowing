@@ -48,6 +48,11 @@
       this.url = opts.url || "/world";
       this.periodMs = opts.periodMs || 200;
       this.statusEl = opts.statusEl || null;
+      this.mapStatus = opts.mapStatus || null;
+      this.mapButtons = [opts.saveButton, opts.clearButton].filter(Boolean);
+      this.mapBusy = false;
+      if (opts.saveButton) opts.saveButton.onclick = () => this.mapAction("/save-map", "Saving map…");
+      if (opts.clearButton) opts.clearButton.onclick = () => this.mapAction("/clear-map", "Clearing map…");
       this.onAvailable = opts.onAvailable || (() => {});
       this.scale = opts.scale || 60;            // px per m
       this.headingUp = !!opts.headingUp;
@@ -85,7 +90,27 @@
           this.available = ok;
           this.onAvailable(ok);
         }
+        for (const button of this.mapButtons) {
+          button.hidden = !ok || !this.snap.can_save_map;
+          button.disabled = this.mapBusy;
+        }
         await new Promise((done) => setTimeout(done, ok ? this.periodMs : 2000));
+      }
+    }
+
+    async mapAction(path, pending) {
+      this.mapBusy = true;
+      for (const button of this.mapButtons) button.disabled = true;
+      this.mapStatus.textContent = pending;
+      try {
+        const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}});
+        const result = await response.json();
+        this.mapStatus.textContent = response.ok ? result.message || "Saved " + result.path : result.error;
+      } catch (e) {
+        this.mapStatus.textContent = "Map request failed.";
+      } finally {
+        this.mapBusy = false;
+        for (const button of this.mapButtons) button.disabled = false;
       }
     }
 

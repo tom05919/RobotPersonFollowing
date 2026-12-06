@@ -33,6 +33,9 @@
   <button id="stop">Stop (space)</button>
   <button id="clear">Clear selection</button>
   <span id="msg">Click a person to select them.</span>
+  <button id="save-map" hidden>Save map</button>
+  <button id="clear-map" hidden>Clear map</button>
+  <span id="map-save-status" role="status"></span>
 </div>
 <div id="status">connecting...</div>
 <script>
@@ -137,7 +140,12 @@ statusLoop();
   const js = document.createElement("script");
   js.src = "/topdown.js";
   js.onload = () => {
-    const view = new TopDown(canvas, {onAvailable: (ok) => { canvas.hidden = !ok; }});
+    const view = new TopDown(canvas, {
+      onAvailable: (ok) => { canvas.hidden = !ok; },
+      saveButton: document.getElementById("save-map"),
+      clearButton: document.getElementById("clear-map"),
+      mapStatus: document.getElementById("map-save-status"),
+    });
     document.addEventListener("keydown", (e) => { if (e.key === "h" || e.key === "H") view.toggleHeadingUp(); });
     view.start();
   };

@@ -370,6 +370,24 @@ class TestStackFollower(unittest.TestCase):
         self.assertEqual(snap["goal"]["kind"], "follow")
         self.assertIsNotNone(snap["grid"])
 
+    def test_clear_map_rebuilds_after_follow_stops(self):
+        self.follow()
+        before = self.app.stack.grid
+        self.assertIn("error", self.app.clear_map())
+        self.assertIs(self.app.stack.grid, before)
+        self.app.stop()
+
+        self.assertIn("message", self.app.clear_map())
+        self.assertEqual(self.app.selected, 7)
+        for key in ("grid", "route", "goal"):
+            self.assertIsNone(self.app.feed.latest()[key])
+        self.assertIsNone(self.app.stack.field)
+
+        self.frame([PERSON])
+        self.app.publish_world(self.now)
+        self.assertIsNotNone(self.app.feed.latest()["grid"])
+        self.assertIsNot(self.app.stack.grid, before)
+
     def test_no_scans_stops_it(self):
         self.follow()
         for _ in range(5):

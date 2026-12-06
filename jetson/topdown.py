@@ -46,7 +46,9 @@ LiDAR, use topdown_replay.py.
 import base64
 import json
 import math
+import tempfile
 import threading
+import time
 import zlib
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -268,6 +270,25 @@ class Feed:
         with self._lock:
             return self._snap
 
+    def save_map(self, directory):
+        """Save the latest complete grid as a one-frame replay."""
+        snap = self.latest()
+        if snap is None or snap["grid"] is None:
+            return None
+        data = json.dumps(snap, separators=(",", ":")) + "\n"
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        prefix = time.strftime("map_%Y%m%d_%H%M%S_")
+        output = tempfile.NamedTemporaryFile(mode="w", dir=directory, prefix=prefix,
+                                             suffix=".tmp", encoding="utf-8", delete=False)
+        temp = Path(output.name)
+        try:
+            with output:
+                output.write(data)
+            return temp.replace(temp.with_suffix(".jsonl"))
+        finally:
+            temp.unlink(missing_ok=True)
+
     def close(self):
         if self._log is not None:
             self._log.close()
@@ -290,7 +311,7 @@ def read_log(path):
             yield snap
 
 
-def serve(path, query, feed):
+def serve(path, query, feed, *, can_save_map=False):
     """Answer the view's URLs: (code, body, content type) or None if not ours.
 
     /world (?grid=<rev>), /topdown.js and /topdown (the view on its own page).
@@ -300,7 +321,8 @@ def serve(path, query, feed):
         if snap is None:
             return 503, b'{"error": "no world yet"}', "application/json"
         rev = parse_qs(query or "").get("grid", [None])[0]
-        body = json.dumps(without_grid_if(snap, rev), separators=(",", ":")).encode()
+        out = dict(without_grid_if(snap, rev), can_save_map=can_save_map and snap["grid"] is not None)
+        body = json.dumps(out, separators=(",", ":")).encode()
         return 200, body, "application/json"
     if path == "/topdown.js":
         return 200, JS.read_bytes(), "text/javascript; charset=utf-8"
