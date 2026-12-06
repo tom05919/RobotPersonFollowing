@@ -86,12 +86,37 @@ class TestFrontiers(unittest.TestCase):
         # eq. 10: a candidate at the last choice gets its score back, decayed
         # with distance; one 1.2 m away gets much less.
         s = FrontierSearch()
-        s.parent = (3.025, 0.025, 1.0)
-        rows = s.score(junction(), person(2.5, 0.25, 0.0, 0.0), ROBOT, 3.0,
-                       (0.0, 2.5, 0.25, None))
-        vp = {round(r["x"], 1): r["Vp"] for r in rows}
+        args = (junction(), person(2.5, 0.25, 0.0, 0.0), ROBOT, 3.0, (0.0, 2.5, 0.25, None))
+        straight = [r for r in s.score(*args) if r["fx"] > 2.9][0]
+        s.parent = (straight["x"], straight["y"], 1.0)
+        vp = {round(r["fx"], 1): r["Vp"] for r in s.score(*args)}
         self.assertAlmostEqual(vp[3.0], 1.0, places=2)
         self.assertLess(vp[2.3], 0.4)
+
+    def test_viewpoint_stands_back_from_an_unseen_jamb(self):
+        # Shrink the side opening's seen floor to a thin strip with unknown
+        # on both sides, as when the door jamb hasn't been seen: the robot
+        # must stand back in the corridor, not in the gap.
+        g = junction()
+        g.log_odds[g.to_cell((2.0, 0.55))[0]:, g.to_cell((2.0, 0.0))[1]:g.to_cell((2.5, 0.0))[1] + 1] = 0.0
+        r0, c0 = g.to_cell((2.2, 0.55))
+        r1, c1 = g.to_cell((2.3, 1.0))
+        g.log_odds[r0:r1 + 1, c0:c1 + 1] = FREE
+        stand = g.distance_field(unknown_is_obstacle=True)
+        for r in FrontierSearch().score(g, person(2.25, 0.3, 0.0, 0.5), ROBOT, 3.0,
+                                         (0.0, 2.25, 0.3, math.pi / 2)):
+            rc = g.to_cell((r["x"], r["y"]))
+            self.assertGreaterEqual(stand[rc[0], rc[1]], FrontierSearch.STAND_CLEARANCE - 1e-9)
+            self.assertTrue(g.free()[rc[0], rc[1]])
+
+    def test_unreachable_viewpoint_is_given_up(self):
+        s = FrontierSearch()
+        lost = (0.0, 2.25, 0.3, math.pi / 2)
+        est = person(2.25, 0.3, 0.0, 0.5)
+        stuck = Pose2D(0.0, x=0.5, y=0.0)             # never moves
+        first = s.choose(junction(), est, stuck, 3.0, lost)
+        later = s.choose(junction(), est, stuck, 3.0 + FrontierSearch.VIEWPOINT_TIMEOUT_S + 0.1, lost)
+        self.assertNotEqual(first[:2], later[:2])
 
     def test_fast_enough_on_a_full_grid(self):
         g = Grid.empty((0, 0), size_m=10.0)            # 200 x 200 = 40,000 cells
