@@ -179,8 +179,9 @@ def main(argv=None):
                         help="keep this horizontal field of view (deg) instead of fitting it")
     parser.add_argument("--cam-x", type=float, default=0.0, help="tape-measured camera ahead of the axle, m")
     parser.add_argument("--cam-y", type=float, default=0.0, help="... left of it, m")
-    parser.add_argument("--lidar-mount", type=float, default=0.0,
-                        help="where the LD19's arrow points, deg left of straight ahead")
+    parser.add_argument("--lidar-mount", type=float, default=-90.0,
+                        help="where the LD19's arrow points, deg left of straight ahead "
+                             "(-90, the arrow points right: seen on the robot, 2026-12-06)")
     parser.add_argument("--model", default=str(HERE.parent / "models" / "yolo26n.pt"))
     a = parser.parse_args(argv)
 

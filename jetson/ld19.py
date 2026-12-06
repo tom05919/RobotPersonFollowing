@@ -359,8 +359,9 @@ def main(argv=None):
     p.add_argument("--port", help="serial port (default: find the CP2102)")
     p.add_argument("--record", help="save the raw bytes here")
     p.add_argument("--replay", help="read a recording instead of the LiDAR")
-    p.add_argument("--mount-deg", type=float, default=0.0,
-                   help="where the case's arrow points, degrees left of straight ahead")
+    p.add_argument("--mount-deg", type=float, default=-90.0,
+                   help="where the case's arrow points, degrees left of straight ahead "
+                        "(-90, the arrow points right: seen on the robot, 2026-12-06)")
     p.add_argument("--seconds", type=float, default=0, help="stop after this long (0: Ctrl-C)")
     args = p.parse_args(argv)
 

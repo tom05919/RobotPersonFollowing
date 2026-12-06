@@ -745,8 +745,9 @@ def main():
                              "5 + frontier search (the plan's evaluation conditions)")
     parser.add_argument("--no-lidar", action="store_true", help="don't look for the LD19")
     parser.add_argument("--lidar-port", default=None, help="LD19 serial port (default: find it)")
-    parser.add_argument("--lidar-mount", type=float, default=0.0,
-                        help="MEASURE: where the LD19's arrow points, degrees left of straight ahead")
+    parser.add_argument("--lidar-mount", type=float, default=-90.0,
+                        help="where the LD19's arrow points, degrees left of straight ahead "
+                             "(-90, the arrow points right: seen on the robot, 2026-12-06)")
     parser.add_argument("--lidar-height", type=float, default=0.30,
                         help="MEASURE: LD19 scan plane above the floor, metres")
     parser.add_argument("--lidar-x", type=float, default=0.0,
