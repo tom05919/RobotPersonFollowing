@@ -54,6 +54,7 @@ from ultralytics import YOLO
 import geometry
 import target_lock
 import topdown
+import web_auth
 from camera import Camera, tailscale_ip
 from camera_lidar_calib import CameraLidarCalib
 from follow import FollowController, Target
@@ -624,8 +625,19 @@ def draw(image, shown, view, follow):
     return image
 
 
-def make_handler(app):
+def make_handler(app, gate=None):
+    """The page's HTTP handler. gate: a web_auth.PasswordGate, or None for no password."""
     class Handler(BaseHTTPRequestHandler):
+        def _let_in(self):
+            """True if the request may go on; otherwise answer it with 401 or 429."""
+            if gate is None:
+                return True
+            verdict = gate.check(self.headers.get("Authorization"))
+            if verdict == "ok":
+                return True
+            web_auth.refuse(self, verdict)
+            return False
+
         def _send(self, code, body, content_type, headers=()):
             self.send_response(code)
             self.send_header("Content-Type", content_type)
@@ -640,6 +652,8 @@ def make_handler(app):
             self._send(code, json.dumps(obj).encode(), "application/json")
 
         def do_GET(self):
+            if not self._let_in():
+                return
             url = urlsplit(self.path)
             try:
                 served = topdown.serve(url.path, url.query, app.feed, can_save_map=True)
@@ -668,6 +682,8 @@ def make_handler(app):
                 self._json({"error": "bad request"}, 400)
 
         def do_POST(self):
+            if not self._let_in():
+                return
             path = urlsplit(self.path).path
             try:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -721,6 +737,24 @@ def track_boxes(result):
             for i, box in zip(boxes.id.tolist(), boxes.xyxy.tolist())]
 
 
+def password_gate(path):
+    """The PasswordGate for the page, or None for no password.
+
+    path: --password-file. Given, the file must exist; left out, the default
+    file is used when it exists. Exits rather than serve the robot open by mistake.
+    """
+    try:
+        password = web_auth.load_password(path or web_auth.DEFAULT_PASSWORD_FILE)
+    except (OSError, web_auth.PasswordFileError) as e:
+        raise SystemExit(f"Password file: {e}")
+    if password is None and path is not None:
+        raise SystemExit(f"Password file {path} not found")
+    if password is None:
+        print("No password: anyone who can reach the page can drive the robot", flush=True)
+        return None
+    return web_auth.PasswordGate(password)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true",
@@ -758,9 +792,13 @@ def main():
                         help="camera-to-LiDAR calibration (camera_lidar_calib.py); used if it exists")
     parser.add_argument("--record-world", action="store_true",
                         help="save every top-down snapshot to logs/topdown_*.jsonl")
+    parser.add_argument("--password-file", type=Path, default=None,
+                        help="ask for the password in this file on every page and button "
+                             f"(default: {web_auth.DEFAULT_PASSWORD_FILE} if it exists, else no password)")
     parser.add_argument("--map-dir", type=Path, default=LOGS / "maps",
                         help="where the web viewer saves individual maps")
     args = parser.parse_args()
+    gate = password_gate(args.password_file)
     args.calib = CameraLidarCalib.load(args.calib)
     if args.calib is not None:
         print(f"Camera-to-LiDAR calibration: yaw {math.degrees(args.calib.cam_yaw):+.1f} deg, "
@@ -793,10 +831,11 @@ def main():
     app.maybe_connect()
     camera = Camera(CAMERA, WIDTH, HEIGHT)
     host = args.host or tailscale_ip()
-    server = ThreadingHTTPServer((host, args.http_port), make_handler(app))
+    server = ThreadingHTTPServer((host, args.http_port), make_handler(app, gate))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"Open http://{host}:{args.http_port} (Ctrl-C to stop)"
+          + ("  [password on]" if gate else "")
           + ("  [dry run: no robot]" if args.dry_run else ""), flush=True)
     LOGS.mkdir(exist_ok=True)
     log_path = LOGS / time.strftime("follow_%Y%m%d_%H%M%S.csv")

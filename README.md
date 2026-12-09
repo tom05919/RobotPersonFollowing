@@ -314,6 +314,7 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/odometry.py` | `Odometry`: pose (x, y, heading, pitch) from the telemetry's encoders and turn gyro; `pose_at(t)` for deskewing scans |
 | `jetson/square_test.py` | Drives a 2 m square by odometry; how far from the start it really ends is the odometry's error (`--sim` for the sim) |
 | `jetson/follow_person.py` | Click a person in the browser, the robot follows them. `--controller stack --condition 2-5` runs the following-and-search stack; the default is today's direct following |
+| `jetson/web_auth.py` | The follow page's password (HTTP Basic), read from `~/.config/carlab/web_password`; covers the page, frames, map and every button. See "Opening the page from anywhere" |
 | `jetson/stack.py` | The whole following-and-search stack in one object: scan cleanup, legs, person filter, map, goal, A*, RMPs, safety gate. `make_controller(condition)` for the sim and the evaluation |
 | `jetson/world.py`, `scan.py`, `legs.py`, `person.py`, `grid.py`, `astar.py`, `frontiers.py`, `rmp.py`, `goals.py`, `search.py` | The stack's parts, in order: shared types, scan cleanup (tilt filter, deskew, mask), leg finder, person filter, occupancy grid, A*, frontiers, RMPs, goal choice, frontier search. Each has a `test_*.py` |
 | `jetson/ld19.py` | Reads the LD19 LiDAR (finds its CP2102 adapter). `python3 jetson/ld19.py` prints scans/s, points/s and the range ahead; `--record` / `--replay` save and play the raw bytes |
@@ -328,6 +329,35 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/camera_check.py` | Measure the camera's field of view (and where the height goes) |
 
 What to run on the robot for these: `docs/2026-12-02-w9-perception-checks.md`.
+
+### Opening the page from anywhere
+
+On Tailscale, open `http://<jetson tailscale ip>:8000`. For a public https
+link (a phone without Tailscale), put a password on the page first, then a
+tunnel in front of it.
+
+1. **Password** (on the Jetson, once; not in git):
+   `mkdir -p ~/.config/carlab && (umask 077; nano ~/.config/carlab/web_password)`,
+   one line. `follow_person.py` uses it whenever the file exists and prints
+   `[password on]`; `--password-file PATH` names another file and refuses to
+   start without it. The browser asks once (any user name) and remembers it.
+   Basic auth sends the password in the clear, so only use it over https or
+   Tailscale. After 20 wrong passwords in a minute every login gets 429 for a
+   minute.
+2. **Serve on localhost:** add `--host 127.0.0.1`. Tailscale Funnel only
+   forwards to `127.0.0.1`, so the Tailscale address stops answering; use the
+   https link from the Mac too.
+3. **Tunnel**, either:
+   - **Tailscale Funnel** (fixed address, needs sudo and Funnel allowed in the
+     tailnet's access policy): `sudo tailscale funnel --bg 8000` gives
+     `https://<jetson name>.<tailnet>.ts.net`. `sudo tailscale funnel --https=443 off`
+     turns it off.
+   - **Cloudflare quick tunnel** (no sudo, no account; the address changes on
+     every start): `cloudflared tunnel --url http://127.0.0.1:8000` prints a
+     `https://<words>.trycloudflare.com` link.
+
+Anyone with the link and the password can see the camera and drive the
+robot. Follow still turns off 3 s after the page stops polling.
 
 With a LiDAR map in the live viewer, **Save map** writes a timestamped
 snapshot to `~/carlab/logs/maps` or the directory set by `--map-dir`.
