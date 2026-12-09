@@ -102,7 +102,9 @@ on the robot pushes it. On macOS the viewer needs `mjpython` instead of
 
 Run Task → **Check simulation (no window)** (`python3 sim/balance_sim.py --check`)
 runs a scripted drive and prints tilt, speed and turn for each step. Run it
-after changing gains.
+after changing gains. `--payload <g>,<mm>` adds a load on top.
+`python3 sim/check_battery_spots.py` compares places for a battery pack
+(`docs/2026-12-09-battery-placement.md`).
 
 - `sim/balance_car.xml`: the robot model, built from Yahboom's URDF
   (`STM32-V2-V1.SLDASM.urdf`, from the ROS version of this chassis).
