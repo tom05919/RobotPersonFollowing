@@ -217,6 +217,24 @@ class TestTracker(unittest.TestCase):
         self.assertTrue(est.seen)
         self.assertGreater(math.degrees(math.atan2(est.xy[1], est.xy[0])), 3.0)
 
+    def test_bearing_only_holds_the_range(self):
+        # Seen on the robot 2026-12-09: no LiDAR, and they walked up to a desk
+        # and sat, so their box ran off the bottom of the picture and gave no
+        # range. Bearings alone carried the estimate off to 12 m along the line.
+        walk = Walk(start=(1.5, 0.0), vel=(0.5, 0.0))
+        tr = PersonTracker()
+        for k in range(10):                          # 1 s walking away, box range
+            t = k * DT
+            tr.update(t, walk.pose, sighting_of(walk.pose, walk.at(t)))
+        seat = walk.at(0.9)
+        for k in range(10, 210):                     # 20 s seated: bearings only
+            est = tr.update(k * DT, walk.pose, Sighting(0.0, None))
+        self.assertTrue(est.seen)
+        self.assertLess(abs(math.hypot(*est.xy) - seat[0]), 0.5)
+        # Held loosely: a real range read later still moves them most of the way.
+        est = tr.update(21.0, walk.pose, Sighting(0.0, 3.0))
+        self.assertGreater(math.hypot(*est.xy), 2.5)
+
     def test_no_estimate_before_first_seen(self):
         self.assertIsNone(PersonTracker().update(0.0, Pose2D(0.0), None, legs=[leg(1, 0)]))
 

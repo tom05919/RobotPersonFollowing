@@ -41,6 +41,8 @@ ONE_LEG_SIGMA = 0.12     # m: one leg, the other hidden behind it
 BOX_RANGE_SIGMA = 0.10   # m, plus ...
 BOX_RANGE_PER_M = 0.15   # ... this share of the range: box height is rough
 CAMERA_BEARING_SIGMA = math.radians(3.0)
+HOLD_RANGE_SIGMA = 2.0   # m: a direction alone holds them at the last range read, this loosely,
+                         # so a real range read later still wins (chosen on test_person.py's seated case)
 # Gates
 GATE = 9.21              # chi-square, 2 dof, 99%: a reading this unlikely isn't them...
 RESET_GATE = 50.0        # ... unless the camera says it is: past this, start again from the reading
@@ -122,6 +124,7 @@ class PersonTracker:
         self.others = []                 # odom (x, y) of other people this cycle (for W6's push)
         self._recent_others = deque()    # (t, x, y)
         self.detection = None            # the last Detection of them (camera), for logs and W12
+        self.fix = None                  # odom (x, y) after the last reading with a range
 
     @property
     def started(self):
@@ -176,9 +179,24 @@ class PersonTracker:
         S = float((H @ self.P @ H.T)[0, 0]) + CAMERA_BEARING_SIGMA ** 2
         innov = wrap_angle(theta - math.atan2(dy, dx))
         if innov * innov / S > GATE:
-            return                               # far off with no range: can't place them
+            return False                         # far off with no range: can't place them
         K = (self.P @ H.T) / S
         self.x = self.x + K[:, 0] * innov
+        self.P = (np.eye(4) - K @ H) @ self.P
+        self.P = (self.P + self.P.T) / 2
+        self._clamp_speed()
+        return True
+
+    def _update_range(self, pose, rng, sigma):
+        """EKF update from a distance alone (m, from the robot)."""
+        dx, dy = self.x[0] - pose.x, self.x[1] - pose.y
+        r = math.hypot(dx, dy)
+        if r < 0.1:
+            return
+        H = np.array([[dx / r, dy / r, 0.0, 0.0]])
+        S = float((H @ self.P @ H.T)[0, 0]) + sigma ** 2
+        K = (self.P @ H.T) / S
+        self.x = self.x + K[:, 0] * (rng - r)
         self.P = (np.eye(4) - K @ H) @ self.P
         self.P = (self.P + self.P.T) / 2
         self._clamp_speed()
@@ -196,14 +214,13 @@ class PersonTracker:
         R = _polar_cov(theta, rng, sigma_r, sigma_t)
         if not self.started:
             self._start(t, z, R)
-            return True
-        d2 = self._mahalanobis(z, R)
-        if d2 > (RESET_GATE if trusted else GATE):
-            if not trusted:
-                return False
+        elif self._mahalanobis(z, R) <= (RESET_GATE if trusted else GATE):
+            self._update_position(z, R)
+        elif trusted:
             self._start(t, z, R)
-            return True
-        self._update_position(z, R)
+        else:
+            return False
+        self.fix = self.x[:2].copy()
         return True
 
     # ------------------------------------------------------------- per cycle
@@ -233,7 +250,13 @@ class PersonTracker:
                 sigma_t = det.range * CAMERA_BEARING_SIGMA
                 used = self._measure(t, pose, det.bearing, det.range, sigma_r, sigma_t, True)
             elif self.started:
-                self._update_bearing(pose, pose.heading + det.bearing)
+                # A direction says nothing about how far, so hold the range of
+                # the last reading that had one. Otherwise the filter's speed
+                # carries them off along the line of sight (to 12 m on
+                # 2026-12-09: seated behind a desk, feet out of view, no LiDAR).
+                if self._update_bearing(pose, pose.heading + det.bearing):
+                    held = math.hypot(self.fix[0] - pose.x, self.fix[1] - pose.y)
+                    self._update_range(pose, held, HOLD_RANGE_SIGMA)
                 used = True
 
         other_xy = []
