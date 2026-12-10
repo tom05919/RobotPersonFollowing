@@ -72,6 +72,7 @@ class SimLD19:
         self.chassis = self.model.body("chassis").id
         self.labels, self.person_of = geom_labels(self.model)
         self.groups = np.ones(6, dtype=np.uint8)
+        self.groups[4] = 0          # group 4: the camera's rendered people (sim_camera.py); the LiDAR sees their legs
         # Sweep order: clockwise from straight ahead, so the angle goes down.
         self.angles = wrap_angle(-2 * math.pi * np.arange(POINTS) / POINTS)
         self.period = 1.0 / RATE_HZ

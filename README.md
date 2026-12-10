@@ -184,6 +184,36 @@ touching them, and controller step time. `--scenes`, `--conditions`,
 - Scoring uses the sim's truth. A controller can offer `estimate()` (who it
   thinks it is following, odom x, y) for success and identity switches, and
   `beacon(reading)` to take the beacon. Jetson load and fps are robot-only.
+- The table hands the stack perfect detections (true range, a "likeness" that
+  always tells people apart), so it can't show identity or range problems.
+  The app run below can.
+
+### The app itself in the sim, on rendered camera pictures
+
+`sim/run_app.py` runs `jetson/follow_person.py`'s own frame loop in the sim.
+The app gets only what it gets on the robot: rendered camera pictures (1280 x
+720, JPEG) through the real YOLO and BoT-SORT (`models/yolo26n.pt`, the same
+ultralytics as the Jetson), the simulated LiDAR's scans and the robot's
+telemetry. One click on the person starts it. Each run is scored like the
+evaluation table and recorded to `logs/sim_app/<scene>_s<seed>.mp4`: the
+camera view as the web page draws it, beside the app's map and estimate over
+the truth.
+
+- People are Microsoft Rocketbox avatars (MIT licence), posed standing and
+  through a walk cycle by Blender: `python3 sim/people/make_people.py` (needs
+  `brew install --cask blender`; writes `sim/people/assets/`, not in git).
+- It needs YOLO, which the main Python doesn't have:
+  `python3 -m venv ~/.venvs/carlab-sim && ~/.venvs/carlab-sim/bin/pip install ultralytics==8.4.218 lap==0.5.14 mujoco==4.0.1`,
+  then `~/.venvs/carlab-sim/bin/python sim/run_app.py [scenes] [--seed N]`.
+  It's a separate environment because PyTorch and conda's NumPy each bring an
+  OpenMP library, and loading both crashes.
+- On the Mac's GPU, YOLO gives the Jetson's boxes (all 324 test renders: the
+  same boxes, edges within 1.4 px) at 36 ms a picture. A 20 s scene takes
+  about 20 s.
+- Scenes: the evaluation's, plus `lookalike` (someone in the same clothes
+  crosses beyond you). The camera's settings (`sim/sim_camera.py`: 100° wide,
+  0.40 m up, aimed 10° up) are the app's placeholders, told to the app as if
+  measured.
 
 ### Logging the robot and comparing it with the sim
 

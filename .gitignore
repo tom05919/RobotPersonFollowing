@@ -24,3 +24,6 @@ cad/out/
 # Jetson side: model weights/engines and recorded runs (jetson/record_run.py)
 models/
 runs/
+
+# Sim people: Rocketbox avatars and their posed meshes (rebuild with sim/people/make_people.py)
+sim/people/assets/

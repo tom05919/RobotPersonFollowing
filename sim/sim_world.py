@@ -20,6 +20,7 @@ being followed).
 """
 import math
 import sys
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -138,6 +139,7 @@ class Scene:
     dropout: float = 0.05              # chance a frame misses someone in view
     dropouts: tuple = ()               # (t0, t1): the detector misses the followed person
     swaps: tuple = ()                  # Swap events
+    looks: tuple = ()                  # avatar per person for camera="render" (sim_camera.LOOKS by default)
     script: tuple = ()                 # [(t, speed m/s, turn deg/s)]: drive this instead of following
     range_noise: float = 0.0           # fraction, 1 sigma, on detection range
     bearing_noise: float = 0.0         # rad, 1 sigma
@@ -231,12 +233,24 @@ SCENES = {s.name: s for s in [
 
 class SimWorld:
     """A scene around the sim robot: the robot (SimLink), the LiDAR, the people
-    and the camera detections, on one clock (the sim's data.time)."""
+    and the camera detections, on one clock (the sim's data.time).
 
-    def __init__(self, scene, seed=0, settle=4.0, lidar_noise=None, payload=None):
+    camera="detections": each camera frame is the perfect Detections above.
+    camera="render": each frame is a rendered picture of Rocketbox people
+    (sim_camera.py) in self.images, (t, BGR image), for the app's own YOLO;
+    self.frames then keeps only the truth (who was in sight). Rows of
+    telemetry also go to every function in self.row_listeners."""
+
+    def __init__(self, scene, seed=0, settle=4.0, lidar_noise=None, payload=None, camera="detections"):
         self.scene = scene
         self.rng = np.random.default_rng(seed)
-        robot = bs.Robot(payload=payload, scene=scene_mjcf(scene))
+        self.camera = None
+        if camera == "render":
+            import sim_camera
+            assets, parts = sim_camera.mjcf(scene)
+            robot = bs.Robot(payload=payload, scene=scene_mjcf(scene) + "\n    " + parts, assets=assets)
+        else:
+            robot = bs.Robot(payload=payload, scene=scene_mjcf(scene))
         self.robot = robot
         self.model, self.data = robot.model, robot.data
         self.mocap = {}
@@ -258,6 +272,11 @@ class SimWorld:
         kw = {} if lidar_noise is None else dict(noise=lidar_noise)
         self.lidar = SimLD19(robot, seed=seed, start_time=self.data.time, **kw)
         self.rest_pitch = robot.pitch_deg()
+        if camera == "render":
+            self.camera = sim_camera.SimCamera(robot, scene, self.rest_pitch)
+            self.camera.place_people(0.0)
+        self.images = deque()                     # (t, BGR image) with camera="render", for the taking
+        self.row_listeners = []
         self.ids = {i: i + 1 for i in range(len(scene.people))}    # tracker numbers
         self._next_id = 100
         self._seen_before = {}
@@ -288,9 +307,17 @@ class SimWorld:
             scan.stamps = scan.stamps - self._t_offset
             self.scans.append(scan)
             self.scan_truth.append(self.lidar.last)
+        if self.camera is not None:
+            self.camera.place_people(self.t)
         while self._frame_due <= self.t + 1e-9:
-            self.frames.append(self._camera_frame(self._frame_due))
+            frame = self._camera_frame(self._frame_due)
+            if self.camera is not None:
+                frame = (frame[0], [], frame[2])           # the app finds people itself
+                self.images.append((self._frame_due, self.camera.render()))
+            self.frames.append(frame)
             self._frame_due += 1.0 / CAMERA_FPS
+        for listener in self.row_listeners:
+            listener(row)
 
     def _place_people(self, t):
         for i, route in enumerate(self.scene.people):

@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""Run the follow app itself in the sim, as it runs on the robot, and record it.
+
+    ~/.venvs/carlab-sim/bin/python sim/run_app.py                  four following scenes
+    ~/.venvs/carlab-sim/bin/python sim/run_app.py crossing --seed 2
+
+The app gets only what it gets on the robot:
+- camera: sim_camera.py's rendered pictures (1280 x 720, JPEG) at the camera's
+  rate, each one LATENCY s old by the time the app has it;
+- YOLO and BoT-SORT: models/yolo26n.pt with jetson/botsort_reid.yaml, the same
+  ultralytics (8.4.218) as the Jetson. Run it in ~/.venvs/carlab-sim;
+- then its own code: jetson/follow_person.py's Follower.step() with
+  --controller stack --condition 5 (TargetLock, distance_m(), the stack),
+  sim_lidar.py's scans in place of the LD19's, and SimLink's telemetry for
+  its odometry and the robot it drives;
+- a click on the person being followed, once, the first frame they're in
+  sight, as you'd click on the page.
+No position, number or identity from the sim goes in. The sim's truth only
+scores the run, as sim/evaluate.py scores its trials.
+
+Writes logs/sim_app/<scene>_s<seed>.mp4: the camera view as the web page
+draws it, beside a top-down view of what the app believes (its map, scan,
+estimate, goal and route) over the truth (walls in teal, people as rings:
+red the one being followed). And one result line per run.
+"""
+import argparse
+import base64
+import math
+import subprocess
+import sys
+import time
+import types
+from collections import deque
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "jetson"))
+import evaluate as ev                 # noqa: E402
+import follow_person as fp            # noqa: E402
+import sim_camera as sc               # noqa: E402
+import sim_world as sw                # noqa: E402
+import target_lock                    # noqa: E402
+from stack import SIM_LIDAR_HEIGHT    # noqa: E402
+
+SCENES = ("hallway", "crossing", "bystander", "blind-corner", "lookalike")
+# Scenes only this runner has: they need the rendered camera to mean anything.
+EXTRA = {s.name: s for s in [
+    # Someone dressed exactly like you crosses just beyond you (you hide them
+    # for a moment), then walks back past the robot's left while you go on.
+    sw.Scene("lookalike", "someone in the same clothes crosses just beyond you, then walks back past", 16.0,
+             [sw.Route([(1.5, 0.0), (9.0, 0.0)], speed=0.5, start=1.0),
+              sw.Route([(6.5, -2.5), (3.5, 2.5), (1.0, 3.5)], speed=0.6, start=2.0)],
+             sw.OPEN_ROOM, looks=("Male_Adult_01", "Male_Adult_01")),
+]}
+LATENCY = 0.09        # s from a picture being taken to the app acting on it (Jetson: ~35 ms YOLO,
+                      # plus capture, decode and the step). ESTIMATE
+CONTROL_DT = 0.02     # s per sim step between frames
+MODEL = ROOT / "models" / "yolo26n.pt"
+TRACKER = ROOT / "jetson" / "botsort_reid.yaml"
+OUT = ROOT / "logs" / "sim_app"
+VIEW = 540            # px, the video's height
+
+
+class LidarFeed:
+    """The LD19's interface to the app (scans, latest), from the sim's LiDAR."""
+
+    def __init__(self, world):
+        self.world = world
+
+    @property
+    def scans(self):
+        return len(self.world.scans)
+
+    @property
+    def latest(self):
+        return self.world.scans[-1] if self.world.scans else None
+
+
+def make_app(world):
+    """A Follower set up as on the robot with --controller stack --condition 5."""
+    world.advance(0.2)                             # a few telemetry rows and a scan first
+    row = world.rows[-1]
+    # The firmware's angle when the chassis (and the LiDAR on it) is level:
+    # what --level-pitch is measured as on the robot.
+    level = row["angle_x100"] / 100 - world.robot.pitch_deg()
+    args = types.SimpleNamespace(
+        dry_run=False, port=None, hfov=sc.HFOV_DEG, cam_height=sc.HEIGHT, pitch=sc.PITCH_DEG,
+        controller="stack", condition=5, lidar=LidarFeed(world), lidar_height=SIM_LIDAR_HEIGHT,
+        lidar_x=0.0, level_pitch=level, calib=None, topdown_log=None)
+    target_lock.LOST_S = fp.STACK_LOST_S           # as main() does with the stack
+    app = fp.Follower(args)
+    app.clock = lambda: world.t
+    app.link = world.link
+    world.row_listeners.append(app._on_row)
+    return app
+
+
+def run(scene_name, seed=0, record=True, device="mps"):
+    from ultralytics import YOLO
+    scene = EXTRA.get(scene_name) or sw.SCENES[scene_name]
+    world = sw.SimWorld(scene, seed=seed, camera="render")
+    app = make_app(world)
+    model = YOLO(str(MODEL))
+    pending = deque()
+    estimates, step_s = [], []
+    clicked, frame_id, tries = False, 0, 0
+    dropped_at = None
+    video = Video(OUT / f"{scene_name}_s{seed}.mp4") if record else None
+    truth_of = {}
+    while world.t < scene.seconds - 1e-9:
+        world.advance(CONTROL_DT)
+        t = world.t
+        for f in world.frames[len(truth_of):]:
+            truth_of[round(f[0], 6)] = f[2]
+        while world.images:
+            pending.append(world.images.popleft())
+        while pending and pending[0][0] <= t - LATENCY + 1e-9:
+            taken, image = pending.popleft()
+            t0 = time.perf_counter()
+            tilt = app.tilt()                       # the lean as the picture was taken, near enough
+            result = model.track(image, persist=True, classes=[fp.PERSON], tracker=str(TRACKER),
+                                 device=device, verbose=False)[0]
+            frame_id += 1
+            people = [(i, box, fp.look(image, box)) for i, box in fp.track_boxes(result)]
+            app.status()                            # the page polls
+            app.step(frame_id, t, people, sc.W, sc.H, 1 / sw.CAMERA_FPS, sw.CAMERA_FPS, tilt)
+            step_s.append(time.perf_counter() - t0)
+            in_sight = any(i == 0 and s for i, s, _, _ in truth_of.get(round(taken, 6), ()))
+            if not clicked and in_sight and tries < 50:
+                tries += 1
+                x, y, _, _ = scene.people[0].state(taken)
+                u, v = world.camera.project([[x, y, 1.1]])
+                if np.isfinite(u[0]):
+                    app.select(frame_id, float(u[0]), float(v[0]))
+                    if app.selected is not None and app.start_follow().get("follow"):
+                        clicked = True
+            if clicked and not app.follow and dropped_at is None:
+                dropped_at = t
+            app.publish_world(t)
+            if video:
+                video.add(fp.draw(image.copy(), app.shown, app.view, app.follow),
+                          topdown(app.feed.latest(), scene, world, t, app))
+        est = app.stack.estimate
+        estimates.append((t, *(est.xy if est is not None else (math.nan, math.nan))))
+        if world.fallen():
+            break
+    if video:
+        video.close()
+    probe = types.SimpleNamespace(estimates=estimates, step_s=step_s, beacon_readings=0, inner=app.stack)
+    out = ev.score(scene, world, probe)
+    out.update(scene=scene_name, seed=seed, clicked=clicked, dropped_at=dropped_at, frames=frame_id,
+               video=str(video.path) if video else None)
+    return out
+
+
+# ---- recording ------------------------------------------------------------------
+
+class Video:
+    """H.264 through ffmpeg (QuickTime plays it); frames at the camera's rate."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.proc = None
+
+    def add(self, camera_bgr, topdown_bgr):
+        h = VIEW
+        cam = cv2.resize(camera_bgr, (round(camera_bgr.shape[1] * h / camera_bgr.shape[0]), h))
+        frame = np.hstack([cam, topdown_bgr])
+        if self.proc is None:
+            self.proc = subprocess.Popen(
+                ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+                 "-s", f"{frame.shape[1]}x{frame.shape[0]}", "-r", f"{sw.CAMERA_FPS:g}", "-i", "-",
+                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", str(self.path)],
+                stdin=subprocess.PIPE)
+        self.proc.stdin.write(np.ascontiguousarray(frame).tobytes())
+
+    def close(self):
+        if self.proc is not None:
+            self.proc.stdin.close()
+            self.proc.wait()
+
+
+GRID_COLOURS = np.array([(22, 22, 22), (56, 47, 42), (232, 232, 232)], np.uint8)   # BGR: unknown, free, occupied
+
+
+def _bounds(scene):
+    pts = [p for r in scene.people for p in r.points]
+    for part in scene.parts:
+        if part[0] == "box":
+            _, cx, cy, hx, hy, yaw, _ = part
+            c, s = math.cos(yaw), math.sin(yaw)
+            pts += [(cx + a * hx * c - b * hy * s, cy + a * hx * s + b * hy * c) for a in (-1, 1) for b in (-1, 1)]
+        else:
+            pts.append((part[1], part[2]))
+    pts.append((0.0, 0.0))
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    return min(xs) - 0.5, max(xs) + 0.5, min(ys) - 0.5, max(ys) + 0.5
+
+
+def topdown(snap, scene, world, t, app, size=VIEW):
+    """What the app believes (as the web page's top-down view) over the truth. +x up, +y left."""
+    x0, x1, y0, y1 = _bounds(scene)
+    k = (size - 20) / max(x1 - x0, y1 - y0)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+
+    def px(x, y):
+        return int(round(size / 2 - (y - cy) * k)), int(round(size / 2 - (x - cx) * k))
+
+    img = np.full((size, size, 3), 17, np.uint8)
+    g = snap.get("grid") if snap else None
+    if g and "cells" in g:
+        cells = np.frombuffer(base64.b64decode(g["cells"]), np.uint8).reshape(g["h"], g["w"])
+        colour = GRID_COLOURS[np.minimum(cells, 2)]
+        res, (ox, oy) = g["res"], g["origin"]
+        m = np.array([[0, -res * k, size / 2 - (oy - cy) * k],
+                      [-res * k, 0, size / 2 - (ox - cx) * k]], np.float32)
+        img = cv2.warpAffine(colour, m, (size, size), flags=cv2.INTER_NEAREST,
+                             borderMode=cv2.BORDER_CONSTANT, borderValue=(17, 17, 17))
+    for part in scene.parts:                                   # truth: walls and furniture
+        if part[0] == "box":
+            _, bx, by, hx, hy, yaw, _ = part
+            c, s = math.cos(yaw), math.sin(yaw)
+            corners = [px(bx + a * hx * c - b * hy * s, by + a * hx * s + b * hy * c)
+                       for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            cv2.polylines(img, [np.array(corners)], True, (160, 160, 40), 1, cv2.LINE_AA)
+        elif part[0] == "cylinder":
+            cv2.circle(img, px(part[1], part[2]), max(2, int(part[3] * k)), (160, 160, 40), 1, cv2.LINE_AA)
+        elif part[0] == "slab":
+            _, bx, by, hx, hy, _, _ = part
+            cv2.rectangle(img, px(bx + hx, by + hy), px(bx - hx, by - hy), (160, 160, 40), 1)
+    if snap:
+        scan = snap.get("scan") or []
+        for i in range(0, len(scan), 2):
+            cv2.circle(img, px(scan[i], scan[i + 1]), 1, (54, 90, 255), -1)
+        route = snap.get("route")
+        if route and len(route) >= 4:
+            pts = np.array([px(route[i], route[i + 1]) for i in range(0, len(route), 2)])
+            cv2.polylines(img, [pts], False, (255, 184, 61), 2, cv2.LINE_AA)
+        for ox_, oy_ in snap.get("people") or []:
+            cv2.circle(img, px(ox_, oy_), max(3, int(0.12 * k)), (154, 154, 154), 1, cv2.LINE_AA)
+    for i, r in enumerate(scene.people):                       # truth: where everyone really is
+        x, y, _, _ = r.state(t)
+        cv2.circle(img, px(x, y), max(4, int(0.25 * k)), (60, 60, 230) if i == 0 else (230, 140, 60), 2, cv2.LINE_AA)
+    if snap and snap.get("person"):
+        p = snap["person"]
+        colour = (132, 220, 61) if p["seen"] else (0, 180, 240)
+        if p.get("ellipse"):
+            a, b, ang = p["ellipse"]
+            centre = px(p["x"], p["y"])
+            cv2.ellipse(img, centre, (max(1, int(a * k)), max(1, int(b * k))),
+                        -math.degrees(ang) - 90, 0, 360, colour, 1, cv2.LINE_AA)
+        cv2.circle(img, px(p["x"], p["y"]), max(3, int(0.12 * k)), colour, -1, cv2.LINE_AA)
+    if snap and snap.get("goal"):
+        gx, gy = px(snap["goal"]["x"], snap["goal"]["y"])
+        cv2.drawMarker(img, (gx, gy), (255, 92, 224), cv2.MARKER_CROSS, 14, 2)
+        cv2.putText(img, snap["goal"]["kind"], (gx + 8, gy - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                    (255, 92, 224), 1, cv2.LINE_AA)
+    pose = world.pose()                                        # the robot, truth
+    c, s = math.cos(pose.heading), math.sin(pose.heading)
+    tri = [px(pose.x + 0.25 * c, pose.y + 0.25 * s), px(pose.x - 0.12 * c - 0.12 * s, pose.y - 0.12 * s + 0.12 * c),
+           px(pose.x - 0.12 * c + 0.12 * s, pose.y - 0.12 * s - 0.12 * c)]
+    cv2.fillPoly(img, [np.array(tri)], (240, 240, 240), cv2.LINE_AA)
+    status = (snap or {}).get("status") or ""
+    for colour, thick in (((0, 0, 0), 3), ((230, 230, 230), 1)):
+        cv2.putText(img, f"{scene.name}  t {t:4.1f} s", (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, colour, thick, cv2.LINE_AA)
+        cv2.putText(img, status[:60], (8, size - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.42, colour, thick, cv2.LINE_AA)
+    return img
+
+
+def line(r):
+    refind = ",".join(f"{x:.1f}" for x in r["refind_s"]) or "-"
+    return (f"{r['scene']:13s} seed {r['seed']}  {'SUCCESS' if r['success'] else 'fail   '}  "
+            f"id-switches {r['id_switches']}  wrong-person {r['wrong_person_s']:.1f} s  "
+            f"lost {r['lost']} found {r['found']} (s: {refind})  gap-err {r['gap_err']:.2f} m  "
+            f"end-gap {r['end_gap']:.1f} m  clearance {r['clearance'] * 100:.0f} cm  "
+            f"{'FELL ' if r['fell'] else ''}{'never clicked ' if not r['clicked'] else ''}"
+            f"{'follow dropped at %.1f s ' % r['dropped_at'] if r['dropped_at'] is not None else ''}"
+            f"frames {r['frames']}, YOLO+app {r['loop_ms_mean']:.0f} ms a frame")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("scenes", nargs="*", default=list(SCENES))
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--no-video", action="store_true")
+    p.add_argument("--device", default="mps", help="YOLO device: mps (the Mac's GPU) or cpu")
+    a = p.parse_args()
+    for name in a.scenes:
+        t0 = time.time()
+        r = run(name, a.seed, record=not a.no_video, device=a.device)
+        print(line(r) + f"  [{time.time() - t0:.0f} s]" + (f"\n    {r['video']}" if r["video"] else ""), flush=True)
+
+
+if __name__ == "__main__":
+    main()
