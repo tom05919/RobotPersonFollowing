@@ -273,6 +273,7 @@ dimension is a constant at the top of the file.
 ```
 python3 -m venv cad/.venv && cad/.venv/bin/pip install -r cad/requirements.txt
 cad/.venv/bin/python cad/enclosure.py     # -> cad/out/*.stl, *.step, *.3mf, all_parts.3mf (one plate), assembly.step, previews
+cad/.venv/bin/python cad/battery_riser.py # -> cad/out/battery_riser.* (battery pack under the case, docs/2026-12-09-battery-placement.md)
 cad/.venv/bin/python -m pytest cad -q     # fit checks: camera STEP, kit envelope, reference case
 ```
 

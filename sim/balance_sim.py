@@ -350,9 +350,15 @@ def build_model(drivetrain=None, payload=None, scene=None):
 def add_payload(model, mass, height, size=PAYLOAD_SIZE):
     """Fix a solid box of `mass` kg, centred `height` m above the axle, to the chassis.
     The default size is the Jetson kit on its stock base, in its case."""
+    add_box(model, mass, (0, 0, height), size)
+
+
+def add_box(model, mass, pos, size):
+    """Fix a solid box of `mass` kg, centred at pos (m, chassis frame: x forward,
+    z up from the axle), full size (x, y, z) m, rigidly to the chassis."""
     body = model.body("chassis").id
     m0, c0, i0 = model.body_mass[body], model.body_ipos[body].copy(), model.body_inertia[body].copy()
-    c1 = np.array([0, 0, height])
+    c1 = np.array(pos, float)
     lx, ly, lz = size
     i1 = mass / 12 * np.array([ly**2 + lz**2, lx**2 + lz**2, lx**2 + ly**2])
     total = m0 + mass
@@ -421,13 +427,17 @@ def check(log_path=None, payload=None):
 
 # ---- Viewer + keyboard -------------------------------------------------------
 
-async def run_viewer(payload=None):
+async def run_viewer(payload=None, robot=None, boxes=()):
+    """robot: a prebuilt Robot (default: Robot(payload)). boxes: things to draw
+    on the chassis, each (centre (x, y, z) m, full size m, rgba), chassis frame."""
     import mujoco.viewer
     from drive import control_loop      # same keys, packets and hold-to-drive as the robot
 
     import queue
 
-    robot = Robot(payload)
+    robot = robot or Robot(payload)
+    if payload and not boxes:            # its mass is in the chassis: draw it
+        boxes = [((0, 0, payload[1] / 1000), PAYLOAD_SIZE, (.2, .6, .3, 1))]
     model, data = robot.model, robot.data
     keys = asyncio.current_task()
     window_keys = queue.Queue()             # keys typed into the 3D window
@@ -458,14 +468,13 @@ async def run_viewer(payload=None):
                     while data.time < time.perf_counter() - start:   # keep up with the clock
                         robot.tick()
                 last_time = data.time
-                if payload:                            # draw the payload: its mass is in the chassis
-                    chassis = data.body("chassis")
-                    rot = chassis.xmat.reshape(3, 3)
-                    viewer.user_scn.ngeom = 1
-                    mujoco.mjv_initGeom(viewer.user_scn.geoms[0], mujoco.mjtGeom.mjGEOM_BOX,
-                                        np.array(PAYLOAD_SIZE) / 2,
-                                        chassis.xpos + rot @ [0, 0, payload[1] / 1000],
-                                        chassis.xmat, np.array([.2, .6, .3, 1], np.float32))
+                chassis = data.body("chassis")
+                rot = chassis.xmat.reshape(3, 3)
+                viewer.user_scn.ngeom = len(boxes)
+                for geom, (centre, size, rgba) in zip(viewer.user_scn.geoms, boxes):
+                    mujoco.mjv_initGeom(geom, mujoco.mjtGeom.mjGEOM_BOX, np.array(size) / 2,
+                                        chassis.xpos + rot @ np.array(centre), chassis.xmat,
+                                        np.array(rgba, np.float32))
                 viewer.sync()
                 await asyncio.sleep(0.01)
         keys.cancel()                                  # window closed: stop reading keys
