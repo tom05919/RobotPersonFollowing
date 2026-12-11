@@ -18,7 +18,9 @@ The scenarios replay what the tracker did on the robot (YOLO + BoT-SORT):
 renumbering, legs taken for two people close up, extra boxes inside the
 person, stepping out of view and back, someone else nearby (in jeans like
 yours), someone nearer hiding you (you come back with a new number). The
-looks (colour histograms) are made from the colours of what's in each box.
+looks are made-up OSNet vectors, mixed from what's in each box: head, shirt
+and trousers each have their own vector, so a box on your legs alone looks
+like your jeans, which are the same as theirs.
 You're clicked once; Follow turning itself off after that is a failure.
 """
 import argparse
@@ -61,10 +63,17 @@ HEIGHT, HALF_WIDTH = 1.7, 0.225               # the person
 HIP, SHOULDER = 0.85, 1.5
 AXLE_HEIGHT = 0.0335        # the chassis origin (sim/balance_car.xml)
 
-# Colours for the looks, as bins of target_lock.look()'s 28-bin histogram.
-RED, BLUE, GREEN, BLACK, SKIN = 2, 14, 8, 24, 1
-YOU = dict(head=SKIN, shirt=RED, trousers=BLUE)
-SOMEONE = dict(head=SKIN, shirt=GREEN, trousers=BLUE)     # jeans like yours: colours alone can't tell you apart
+# Made-up OSNet vectors (unit length, 512 numbers) for each part of each person.
+# Set to what real OSNet-AIN measured on the realistic sim's rendered people
+# (2026-12-11, reid_compare.py): two different people about 0.40 alike, the same
+# person about 0.95. Their jeans are 0.7 alike to yours, not the same: OSNet
+# sees the cut, shade and shoes. Whole boxes then come out about 0.37 alike.
+_PARTS = np.random.default_rng(64)
+_YOUR_HEAD, _THEIR_HEAD, RED_SHIRT, GREEN_SHIRT, JEANS, _OTHER = (
+    v / np.linalg.norm(v) for v in _PARTS.normal(size=(6, 512)))
+THEIR_JEANS = 0.7 * JEANS + np.sqrt(1 - 0.7 ** 2) * _OTHER
+YOU = dict(head=_YOUR_HEAD, shirt=RED_SHIRT, trousers=JEANS)
+SOMEONE = dict(head=_THEIR_HEAD, shirt=GREEN_SHIRT, trousers=THEIR_JEANS)   # jeans like yours
 
 
 # ---- People ------------------------------------------------------------------
@@ -210,8 +219,8 @@ def overlap(a, b):
 
 
 class Person:
-    def __init__(self, where, colours, rng):
-        self.where, self.colours, self.rng = where, colours, rng
+    def __init__(self, where, clothes, rng):
+        self.where, self.clothes, self.rng = where, clothes, rng
 
     def boxes(self, t, pose, f):
         """{part: box} in the picture: whole, head, shirt, trousers, left/right leg."""
@@ -227,13 +236,16 @@ class Person:
         return out
 
     def look(self, box, parts):
-        """Histogram of what's in box: each part's colour by how much of it is inside."""
-        h = np.full(28, 0.002)
-        for name in ("head", "shirt", "trousers"):
-            if name in parts:
-                h[self.colours[name]] += overlap(box, parts[name])
-        h *= np.exp(self.rng.normal(0, 0.15, h.shape))           # light, pose, noise
-        return h / h.sum()
+        """A made-up OSNet vector of what's in box: each part's vector by how much
+        of it is inside, plus noise (light, pose); None if no part is inside."""
+        v = sum(overlap(box, parts[name]) * self.clothes[name]
+                for name in ("head", "shirt", "trousers") if name in parts)
+        if not isinstance(v, np.ndarray) or not np.any(v):
+            return None
+        v = v / np.linalg.norm(v)
+        noise = self.rng.normal(size=v.shape)
+        v = v + 0.3 * noise / np.linalg.norm(noise)
+        return v / np.linalg.norm(v)
 
 
 def detect(scenario, t, you, someone, numbers, someone_nearer):

@@ -97,6 +97,62 @@ class TestTargetLock(unittest.TestCase):
         self.assertLessEqual(next(i for i, b in enumerate(found) if b is not None), 2)
         self.assertEqual(r.lock.track_id, 5)
 
+    def test_renumbered_takes_over_at_once(self):
+        """The tracker gives them a new number (their old one is gone): a box
+        that clearly looks like them carries them from its first frame."""
+        r = Run()
+        for _ in range(10):
+            r.frame((1, MY_BOX, r.v(ME)), (2, OTHER_BOX, r.v(OTHER)))
+        self.assertEqual(r.frame((5, MY_BOX, r.v(ME)), (2, OTHER_BOX, r.v(OTHER))), MY_BOX)
+        self.assertEqual(r.lock.track_id, 5)
+
+    def test_a_new_number_on_a_stranger_does_not_take_over(self):
+        r = Run()
+        for _ in range(10):
+            r.frame((1, MY_BOX, r.v(ME)), (2, OTHER_BOX, r.v(OTHER)))
+        self.assertIsNone(r.frame((5, MY_BOX, r.v(OTHER))))
+
+    def test_a_bystander_gains_nothing_while_they_are_seen(self):
+        """Two boxes can't both be them: while they're seen, someone fairly
+        alike builds no evidence, so it can't take over the moment they're hidden."""
+        fairly_alike = person(5, like=ME, alike=0.78)
+        beside = (650.0, 130.0, 800.0, 690.0)          # overlaps them: never learned as a negative
+        r = Run()
+        for _ in range(30):
+            r.frame((1, MY_BOX, r.v(ME)), (2, beside, r.v(fairly_alike)))
+        self.assertGreater(r.lock.score(r.v(fairly_alike)), target_lock.NOT_THEM)
+        self.assertIsNone(r.frame((2, beside, r.v(fairly_alike))))
+
+    def test_their_legs_are_learned_while_whole(self):
+        """Up close only their legs are left. Their leg boxes inside their whole
+        box are them in that frame, so they're learned before the whole box goes."""
+        legs = unit(0.5 * ME + np.sqrt(0.75) * unit(np.random.default_rng(11).normal(size=D)))
+        r = Run()
+        for _ in range(20):
+            r.frame((1, MY_BOX, r.v(ME)), (3, LEG, r.v(legs)))
+        self.assertEqual(r.frame((4, LEG, r.v(legs))), LEG)
+
+    def test_someone_further_back_inside_their_box_is_not_a_part(self):
+        """A person standing behind them can sit inside their box in the
+        picture, but ends higher up (further away): not one of their parts,
+        and never learned as them."""
+        behind = (600.0, 200.0, 680.0, 520.0)               # inside MY_BOX, feet 170 px higher
+        r = Run()
+        for _ in range(20):
+            r.frame((1, MY_BOX, r.v(ME)), (2, behind, r.v(OTHER)))
+        self.assertEqual(r.lock.members, {1})
+        self.assertLess(max(float(np.dot(p, OTHER)) for p in r.lock.positives), 0.6)
+
+    def test_someone_right_beside_them_is_not_a_part(self):
+        """Someone standing at their shoulder has a box nearly as big as theirs,
+        ending at the same height: another person, not one of their parts."""
+        beside = (570.0, 130.0, 715.0, 688.0)
+        r = Run()
+        for _ in range(20):
+            r.frame((1, MY_BOX, r.v(ME)), (2, beside, r.v(OTHER)))
+        self.assertEqual(r.lock.members, {1})
+        self.assertLess(max(float(np.dot(p, OTHER)) for p in r.lock.positives), 0.6)
+
     def test_a_stranger_never_carries_them(self):
         r = Run()
         for _ in range(10):

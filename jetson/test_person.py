@@ -12,9 +12,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_scan import person, room, scan  # noqa: E402
 from legs import LegCandidate, detect_people  # noqa: E402
-from person import (FreezableGallery, PersonTracker, Sighting, freeze_looks,  # noqa: E402
-                    fuse)
-from target_lock import TargetLock  # noqa: E402
+from person import PersonTracker, Sighting, fuse  # noqa: E402
 from world import Pose2D  # noqa: E402
 
 DT = 0.1                  # one scan
@@ -249,100 +247,6 @@ class TestTracker(unittest.TestCase):
         gaps = [math.hypot(b[1] - a[1], b[2] - a[2]) for a, b in zip(est.trail, est.trail[1:])]
         self.assertTrue(all(g >= 0.1 - 1e-9 for g in gaps))
         self.assertGreater(len(est.trail), 10)
-
-
-class TestPlausible(unittest.TestCase):
-    """Could a camera box be them, given where a fresh, sure estimate says they are?
-    Seen in the sim (crossing, 2026-12-10): the tracker moved their number onto
-    someone walking past, 1 m nearer and 20 deg off, and colours couldn't tell."""
-
-    def tracked(self):
-        tr, pose = PersonTracker(), Pose2D(0.0)
-        for k in range(10):
-            tr.update(k * DT, pose, sighting_of(pose, (2.0, 0.0)), legs=[leg(2.0, 0.0)])
-        return tr, pose
-
-    def test_a_box_where_they_are_is_them(self):
-        tr, pose = self.tracked()
-        self.assertTrue(tr.plausible(1.0, pose, Sighting(math.radians(3), 2.1), legs=[leg(2.0, 0.1)]))
-        self.assertTrue(tr.plausible(1.0, pose, Sighting(math.radians(-4), None)))
-
-    def test_a_box_well_off_their_direction_is_not(self):
-        tr, pose = self.tracked()
-        self.assertFalse(tr.plausible(1.0, pose, Sighting(math.radians(30), None)))
-
-    def test_someone_much_nearer_on_their_line_is_not(self):
-        tr, pose = self.tracked()
-        # Legs at the box's bearing, but only 0.6 m away ...
-        self.assertFalse(tr.plausible(1.0, pose, Sighting(0.0, None), legs=[leg(0.6, 0.0)]))
-        # ... feet visible, 0.8 m away ...
-        self.assertFalse(tr.plausible(1.0, pose, Sighting(0.0, 0.8)))
-        # ... or feet below the picture: nearer than 0.9 m.
-        self.assertFalse(tr.plausible(1.0, pose, Sighting(0.0, None, range_bound=0.9)))
-        # Their own legs there too: still not, the box is the near one.
-        self.assertFalse(tr.plausible(1.0, pose, Sighting(0.0, None, range_bound=0.9),
-                                      legs=[leg(0.6, 0.0), leg(2.0, 0.0)]))
-
-    def test_a_far_bound_or_legs_behind_someone_still_fit(self):
-        tr, pose = self.tracked()
-        self.assertTrue(tr.plausible(1.0, pose, Sighting(0.0, None, range_bound=3.0)))
-        self.assertTrue(tr.plausible(1.0, pose, Sighting(0.0, None), legs=[leg(0.6, 0.0), leg(2.0, 0.05)]))
-
-    def test_their_legs_a_little_off_a_knocked_estimate_still_fit(self):
-        # Seen in the sim (lookalike, seed 1): the LiDAR took the twin's legs
-        # behind them for a frame and put the estimate 0.3 m too far; their own
-        # legs at their own box were then refused, and the twin kept the lock.
-        tr, pose = self.tracked()
-        self.assertTrue(tr.plausible(1.0, pose, Sighting(0.0, 1.8), legs=[leg(1.7, 0.0)]))
-
-    def test_a_fast_turn_widens_the_allowed_direction(self):
-        # The picture is ~0.1 s old: turning at 120 deg/s, they can be 12 deg off.
-        tr, pose = self.tracked()
-        spinning = Pose2D(1.0, omega=math.radians(120))
-        self.assertTrue(tr.plausible(1.0, spinning, Sighting(math.radians(24), None)))
-        self.assertFalse(tr.plausible(1.0, pose, Sighting(math.radians(24), None)))
-
-    def test_no_say_when_the_estimate_is_stale_or_unsure(self):
-        tr, pose = self.tracked()
-        for k in range(10, 30):                       # 2 s unseen
-            tr.update(k * DT, pose, None, legs=[])
-        self.assertTrue(tr.plausible(3.0, pose, Sighting(math.radians(40), None)))
-        self.assertTrue(PersonTracker().plausible(0.0, pose, Sighting(math.radians(40), None)))
-
-
-class TestFreezeLooks(unittest.TestCase):
-    def setUp(self):
-        self.lock = TargetLock()
-        self.lock.lock((1, (100, 100, 200, 400), np.full(28, 1 / 28)), 0.0)
-
-    def test_frozen_while_someone_else_overlaps(self):
-        people = [(1, (100, 100, 200, 400), None), (2, (180, 120, 280, 420), None)]
-        self.assertTrue(freeze_looks(self.lock, people))
-        self.assertIsInstance(self.lock.gallery, FreezableGallery)
-        self.lock.gallery.append("x")
-        self.assertEqual(len(self.lock.gallery), 0)
-
-    def test_open_when_alone_or_only_their_own_bits(self):
-        people = [(1, (100, 100, 200, 400), None), (3, (500, 100, 600, 400), None)]
-        self.assertFalse(freeze_looks(self.lock, people))
-        self.lock.gallery.append("x")
-        self.assertEqual(len(self.lock.gallery), 1)
-        self.lock.bits.add(4)                        # a leg box of theirs
-        self.assertFalse(freeze_looks(self.lock, [(4, (110, 250, 160, 400), None)]))
-
-    def test_gallery_survives_and_keeps_its_size(self):
-        self.lock.gallery.extend(range(5))
-        freeze_looks(self.lock, [])
-        self.assertEqual(list(self.lock.gallery), list(range(5)))
-        self.assertEqual(self.lock.gallery.maxlen, 20)
-
-    def test_target_lock_update_takes_no_looks_while_frozen(self):
-        look = np.full(28, 1 / 28)
-        people = [(1, (100, 100, 200, 400), look), (2, (150, 100, 260, 400), look)]
-        for k in range(1, 6):
-            freeze_looks(self.lock, people)
-            self.lock.update(people, k * 1.0)
-        self.assertEqual(len(self.lock.gallery), 0)
 
 
 if __name__ == "__main__":

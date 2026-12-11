@@ -1,38 +1,34 @@
-"""Compare TargetLock's colour matching with OSNet-AIN x1.0 on labelled runs.
+"""Score TargetLock (OSNet looks) against the tracker alone on labelled runs.
 
     python3 jetson/reid_compare.py runs/crossing_01 runs/bystander_01 ... \
         [--osnet-weights models/osnet_ain_x1_0_msmt17.pth] [--device cuda] [--out results.md]
 
-Runs on the Mac or the Jetson. Each run needs labels.csv (label_run.py).
+Runs on the Mac or the Jetson. Each run needs labels.csv (label_run.py, or
+sim/run_app.py --record-run, which labels from the truth).
 
-What is compared, on the same recorded boxes:
-  colour   today's TargetLock: look() colour histograms, Bhattacharyya likeness
-  osnet    the same TargetLock rules (split leg boxes, feet, "where a box first
-           turns up", swaps), with OSNet-AIN x1.0 embeddings and cosine likeness
-           as the look. Only the look changes: the plan keeps TargetLock's rules
+What is scored, on the same recorded boxes:
+  osnet    TargetLock as the app runs it: OSNet looks, the online classifier,
+           evidence per number (target_lock.py)
   tracker  no TargetLock: follow the clicked track number until it disappears
-           (what BoT-SORT alone would do; a floor for the other two)
+           (what BoT-SORT alone would do; a floor)
 
-Two measures per method and run:
+Two measures per run:
   1. Lock replay. The first label is the click; every recorded frame goes
      through TargetLock as the app would. At each later label: right person,
      wrong person, lost (nothing while they're in view), or a wrong lock
      while they're out of view. Switches = right -> wrong.
   2. Ranking. At each label with other people in view: is the target's box
-     more like the clicked look than every other box? (No TargetLock.)
-Plus the time each method takes per frame on this computer.
+     more alike (cosine) to the clicked look than every other box?
+Plus the time OSNet takes per frame on this computer.
 
-Thresholds. TargetLock's LOOK_NEAR / LOOK_FAR / LOOK_MARGIN are tuned for
-colour histograms; cosine scores sit elsewhere. By default OSNet gets the
-thresholds that let through the same share of the target's own boxes as the
-colour thresholds do on these runs (matched acceptance), so the comparison
-is about how well each rejects other people. That calibrates on the runs it
-scores: fix them with --osnet-thresholds NEAR FAR MARGIN, from the table
-printed on earlier runs, before scoring new ones.
+It also prints the cosine band TargetLock maps scores into: COS_LO, which 9
+in 10 other people score below, and COS_HI, which 9 in 10 of the target's own
+boxes score above (cosine to the clicked look). Fit them on runs of people
+who look different; twins in the same clothes can't be told apart by looks.
 
-Both looks come from appearance.py, as the follow app uses them. OSNet needs
-torch and its weights (appearance.DEFAULT_WEIGHTS, models/osnet_ain_x1_0_msmt17.pth;
-docs/superpowers/specs/2026-12-11-osnet-look-design.md says where from).
+OSNet needs torch and its weights (appearance.DEFAULT_WEIGHTS,
+models/osnet_ain_x1_0_msmt17.pth; docs/superpowers/specs/2026-12-11-osnet-look-design.md
+says where from).
 """
 import argparse
 import json
@@ -43,7 +39,7 @@ import time
 import numpy as np
 
 import geometry
-from appearance import DEFAULT_WEIGHTS, Colour, OSNet
+from appearance import DEFAULT_WEIGHTS, OSNet
 from run_files import Run
 from target_lock import TargetLock, whole_people
 
@@ -111,14 +107,14 @@ def compute_looks(run, method):
     return looks, (statistics.mean(spent) if spent else 0.0)
 
 
-def replay_lock(run, looks, method):
+def replay_lock(run, looks):
     """Lock replay (measure 1): outcomes at each label after the click."""
     click = first_click(run)
     if click is None:
         return []
     frame0, point = click
     times = run.times()
-    lock, outcomes = TargetLock(method), []
+    lock, outcomes = TargetLock(), []
     for frame, t, _ in run.frames:
         if frame < frame0:
             continue
@@ -127,7 +123,7 @@ def replay_lock(run, looks, method):
             chosen = target_box(people, point, run.size[0])
             if chosen is None:
                 return []
-            lock.lock(chosen, times[frame])
+            lock.lock(chosen, times[frame], others=[p for p in people if p is not chosen])
             continue
         box = lock.update(people, t)
         if frame in run.labels:
@@ -154,9 +150,9 @@ def replay_tracker(run):
     return outcomes
 
 
-def ranking(run, looks, method):
+def ranking(run, looks):
     """Measure 2: (target ranked first count, frames with others in view, same-person
-    likenesses, other-person likenesses), each against the clicked look."""
+    cosines, other-person cosines), each against the clicked look."""
     click = first_click(run)
     if click is None:
         return 0, 0, [], []
@@ -173,9 +169,9 @@ def ranking(run, looks, method):
         mine = target_box(people, label, run.size[0])
         if mine is None or mine[2] is None:
             continue
-        s = method.similarity(mine[2], ref[2])
+        s = OSNet.similarity(mine[2], ref[2])
         same.append(s)
-        rivals = [method.similarity(p[2], ref[2]) for p in whole_people(people)
+        rivals = [OSNet.similarity(p[2], ref[2]) for p in whole_people(people)
                   if p is not mine and p[2] is not None and not contains(p[1], label)]
         other.extend(rivals)
         if rivals:
@@ -184,23 +180,9 @@ def ranking(run, looks, method):
     return first, tested, same, other
 
 
-def matched_thresholds(colour_same, colour_other, osnet_same, osnet_other):
-    """OSNet thresholds that accept the same share of the target's own boxes as
-    colour's thresholds do; the margin scaled by how far apart each method puts
-    same and other people."""
-    def share_at_least(values, threshold):
-        return sum(v >= threshold for v in values) / len(values)
-
-    near_c, far_c, margin_c = Colour().thresholds
-    if not colour_same or not osnet_same:
-        return None
-    q = np.asarray(osnet_same)
-    near = float(np.quantile(q, 1 - share_at_least(colour_same, near_c)))
-    far = float(np.quantile(q, 1 - share_at_least(colour_same, far_c)))
-    gap_c = statistics.median(colour_same) - (statistics.median(colour_other) if colour_other else 0)
-    gap_o = statistics.median(osnet_same) - (statistics.median(osnet_other) if osnet_other else 0)
-    margin = margin_c * gap_o / gap_c if gap_c > 0 else margin_c
-    return near, far, max(margin, 0.0)
+def cosine_band(same, other):
+    """(COS_LO, COS_HI): other people's 90th percentile, the target's own 10th."""
+    return float(np.percentile(other, 90)), float(np.percentile(same, 10))
 
 
 def pct(values, q):
@@ -225,13 +207,16 @@ def report(results, notes):
             f"| {s[WRONG] + s[WRONG_HIDDEN]} | {s[LOST]} | {s['switches']} "
             f"| {r['rank_first']}/{r['rank_tested']} | {fmt(r['ms_per_frame'], 1)} |")
     lines.append("")
-    lines.append("| Method | Same person: p10 / median | Others: median / p90 | Thresholds near / far / margin |")
+    d, band = notes["likeness"], notes.get("band")
+    lines.append("| Cosine to the click | p10 | median | p90 |")
     lines.append("|---|---|---|---|")
-    for name, d in notes["likeness"].items():
-        th = notes["thresholds"].get(name)
-        lines.append(f"| {name} | {fmt(pct(d['same'], 10), 2)} / {fmt(pct(d['same'], 50), 2)} "
-                     f"| {fmt(pct(d['other'], 50), 2)} / {fmt(pct(d['other'], 90), 2)} "
-                     f"| {' / '.join(f'{v:.2f}' for v in th) if th else '-'} |")
+    lines.append(f"| same person | {fmt(pct(d['same'], 10), 2)} | {fmt(pct(d['same'], 50), 2)} "
+                 f"| {fmt(pct(d['same'], 90), 2)} |")
+    lines.append(f"| other people | {fmt(pct(d['other'], 10), 2)} | {fmt(pct(d['other'], 50), 2)} "
+                 f"| {fmt(pct(d['other'], 90), 2)} |")
+    if band:
+        lines.append(f"\nCOS_LO {band[0]:.2f}, COS_HI {band[1]:.2f}"
+                     + ("" if band[1] > band[0] else "  (they overlap: looks alone can't separate these people)"))
     lines.extend([""] + [f"- {n}" for n in notes["lines"]])
     return "\n".join(lines)
 
@@ -239,11 +224,8 @@ def report(results, notes):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("runs", nargs="+", help="labelled run folders")
-    p.add_argument("--no-osnet", action="store_true", help="colour and tracker only")
     p.add_argument("--osnet-weights", default=str(DEFAULT_WEIGHTS),
                    help="OSNet-AIN x1.0 Re-ID weights (torchreid model zoo, MSMT17)")
-    p.add_argument("--osnet-thresholds", type=float, nargs=3, metavar=("NEAR", "FAR", "MARGIN"),
-                   help="fixed OSNet thresholds (default: matched acceptance on these runs)")
     p.add_argument("--device", default="cpu", help="OSNet device: cpu or cuda")
     p.add_argument("--out", default=None, help="also write the table (.md) and numbers (.json) here")
     args = p.parse_args()
@@ -252,49 +234,25 @@ def main():
     for run in runs:
         if first_click(run) is None:
             sys.exit(f"{run.run}: no labels with the target in view (run label_run.py first)")
-    methods = [Colour()]
-    notes = {"lines": [], "likeness": {}, "thresholds": {"colour": Colour().thresholds}}
-    if not args.no_osnet:
-        try:
-            methods.append(OSNet(weights=args.osnet_weights, device=args.device))
-        except FileNotFoundError as e:
-            sys.exit(str(e))
+    try:
+        osnet = OSNet(weights=args.osnet_weights, device=args.device)
+    except FileNotFoundError as e:
+        sys.exit(str(e))
 
-    looks, ms, rank = {}, {}, {}
-    for m in methods:
-        same_all, other_all = [], []
-        for run in runs:
-            looks[m.name, run.run], spent = compute_looks(run, m)
-            ms[m.name, run.run] = 1000 * spent
-            rank[m.name, run.run] = ranking(run, looks[m.name, run.run], m)
-            same_all += rank[m.name, run.run][2]
-            other_all += rank[m.name, run.run][3]
-        notes["likeness"][m.name] = {"same": same_all, "other": other_all}
-    if len(methods) > 1:
-        osnet = methods[1]
-        if args.osnet_thresholds:
-            osnet.near, osnet.far, osnet.margin = args.osnet_thresholds
-            notes["lines"].append("OSNet thresholds fixed by --osnet-thresholds.")
-        else:
-            c, o = notes["likeness"]["colour"], notes["likeness"]["osnet"]
-            osnet.near, osnet.far, osnet.margin = \
-                matched_thresholds(c["same"], c["other"], o["same"], o["other"]) or osnet.thresholds
-            notes["lines"].append("OSNet thresholds matched to colour's acceptance of the target "
-                                  "on these same runs (optimistic for OSNet: fix them for new runs).")
-        notes["thresholds"]["osnet"] = osnet.thresholds
-
-    results = []
+    results, same_all, other_all = [], [], []
     for run in runs:
-        for m in methods:
-            first, tested, _, _ = rank[m.name, run.run]
-            results.append({"run": run.run.name, "method": m.name,
-                            "lock": summarise(replay_lock(run, looks[m.name, run.run], m)),
-                            "rank_first": first, "rank_tested": tested,
-                            "ms_per_frame": ms[m.name, run.run]})
+        looks, spent = compute_looks(run, osnet)
+        first, tested, same, other = ranking(run, looks)
+        same_all += same
+        other_all += other
+        results.append({"run": run.run.name, "method": "osnet", "lock": summarise(replay_lock(run, looks)),
+                        "rank_first": first, "rank_tested": tested, "ms_per_frame": 1000 * spent})
         results.append({"run": run.run.name, "method": "tracker", "lock": summarise(replay_tracker(run)),
                         "rank_first": "-", "rank_tested": "-", "ms_per_frame": None})
-    device = args.device if not args.no_osnet else "cpu"
-    notes["lines"].append(f"ms / frame: looks for every box in a frame, on this computer ({device} for OSNet).")
+    notes = {"likeness": {"same": same_all, "other": other_all}, "lines": [
+        f"ms / frame: OSNet looks for every box in a frame, on this computer ({args.device})."]}
+    if same_all and other_all:
+        notes["band"] = cosine_band(same_all, other_all)
     table = report(results, notes)
     print(table)
     if args.out:
@@ -302,7 +260,7 @@ def main():
         with open(base + ".md", "w") as f:
             f.write(table + "\n")
         with open(base + ".json", "w") as f:
-            json.dump({"results": results, "thresholds": notes["thresholds"],
+            json.dump({"results": results, "band": notes.get("band"),
                        "osnet_weights": args.osnet_weights}, f, indent=2)
         print(f"\nSaved {base}.md and {base}.json")
 

@@ -11,19 +11,17 @@ import numpy as np
 import bench_yolo
 import camera_check
 import reid_compare
-import target_lock
 from run_files import Run, RunWriter, read_labels, write_labels
 
 
-def hist(k, n=28):
-    """A look that is all colour bin k."""
-    h = np.full(n, 0.01)
-    h[k] = 1.0
-    return h / h.sum()
+def embedding(seed, n=512):
+    """A made-up OSNet look: a unit vector, different for each seed."""
+    v = np.random.default_rng(seed).normal(size=n)
+    return v / np.linalg.norm(v)
 
 
 def crossing_run(folder, swap=True):
-    """Two people cross: A (clicked, look bin 3) goes left to right, B (bin 20)
+    """Two people cross: A (clicked, look embedding(3)) goes left to right, B (embedding(20))
     right to left. When they meet the tracker swaps their numbers if swap."""
     w = RunWriter(folder, {"frame_size": [1280, 720]})
     labels, looks = {}, {}
@@ -34,7 +32,7 @@ def crossing_run(folder, swap=True):
         a, b = (ax, 200, ax + 150, 650), (bx, 200, bx + 150, 650)
         ids = (1, 2) if not swap or f < 30 else (2, 1)
         w.frame(f, t, [(ids[0], a, 0.9), (ids[1], b, 0.9)], inference_ms=30.0)
-        looks[f] = [hist(3), hist(20)]
+        looks[f] = [embedding(3), embedding(20)]
         if f % 5 == 1:
             labels[f] = (ax + 75, 400)
     w.close()
@@ -107,42 +105,27 @@ class ReidCompareTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             looks = crossing_run(Path(d) / "r")
             run = Run(Path(d) / "r")
-            lock = reid_compare.summarise(reid_compare.replay_lock(run, looks, reid_compare.Colour()))
+            lock = reid_compare.summarise(reid_compare.replay_lock(run, looks))
             tracker = reid_compare.summarise(reid_compare.replay_tracker(run))
             self.assertEqual(lock["wrong"] + lock["wrong_hidden"], 0)
             self.assertGreater(tracker["wrong"], 0)
             self.assertEqual(tracker["switches"], 1)
 
-    def test_replay_leaves_module_constants_alone(self):
-        """The replay hands the method to TargetLock; target_lock's own constants stay."""
-        before = (target_lock.similarity, target_lock.LOOK_NEAR, target_lock.LOOK_FAR)
-
-        class Stub:                                  # appearance.py's shape, no thresholds tuple
-            name, near, far, margin = "stub", 0.1, 0.2, 0.3
-            similarity = staticmethod(target_lock.similarity)
-        with tempfile.TemporaryDirectory() as d:
-            looks = crossing_run(Path(d) / "r")
-            outcomes = reid_compare.replay_lock(Run(Path(d) / "r"), looks, Stub())
-        self.assertTrue(outcomes)
-        self.assertEqual((target_lock.similarity, target_lock.LOOK_NEAR, target_lock.LOOK_FAR), before)
-
     def test_ranking(self):
         with tempfile.TemporaryDirectory() as d:
             looks = crossing_run(Path(d) / "r")
-            first, tested, same, other = reid_compare.ranking(Run(Path(d) / "r"), looks, reid_compare.Colour())
+            first, tested, same, other = reid_compare.ranking(Run(Path(d) / "r"), looks)
             self.assertEqual(first, tested)
             self.assertGreater(tested, 5)
             self.assertGreater(min(same), max(other))
 
-    def test_matched_thresholds_accept_the_same_share(self):
-        rng = np.random.default_rng(0)
-        colour_same = list(rng.uniform(0.4, 1.0, 500))
-        osnet_same = list(rng.uniform(0.6, 0.9, 500))
-        near, far, margin = reid_compare.matched_thresholds(colour_same, [0.3] * 10, osnet_same, [0.4] * 10)
-        share = lambda v, t: sum(x >= t for x in v) / len(v)
-        self.assertAlmostEqual(share(osnet_same, near), share(colour_same, target_lock.LOOK_NEAR), delta=0.02)
-        self.assertAlmostEqual(share(osnet_same, far), share(colour_same, target_lock.LOOK_FAR), delta=0.02)
-        self.assertGreater(margin, 0)
+    def test_cosine_band(self):
+        """COS_LO: 9 in 10 other people score below it; COS_HI: 9 in 10 of their own boxes above it."""
+        same = list(np.linspace(0.70, 0.99, 101))
+        other = list(np.linspace(0.10, 0.60, 101))
+        lo, hi = reid_compare.cosine_band(same, other)
+        self.assertAlmostEqual(lo, np.percentile(other, 90))
+        self.assertAlmostEqual(hi, np.percentile(same, 10))
 
     def test_cosine(self):
         a = np.array([1.0, 0.0])

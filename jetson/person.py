@@ -14,13 +14,8 @@ PersonTracker.update() runs once per cycle and returns a world.PersonEstimate:
 the filter's state in the odometry frame, whether they're seen, what hid them
 (a passing pedestrian or a structure, RPF-Search's split), and their trail.
 
-PersonTracker.plausible() says whether a camera box could be them, by where
-a fresh, sure estimate says they are; TargetLock asks it before a box may
-carry them, since two people can look alike but can't stand in one place.
-
-Also here: freeze_looks(), which stops TargetLock adding looks to its gallery
-while another person's box overlaps theirs, so a crossing can't teach it the
-wrong clothes.
+Who the person is comes from TargetLock (their looks), never from here:
+the filter only says where they are.
 
 No camera, serial port or threads in here, like follow.py. Camera and LiDAR
 are both taken to sit on the axle until W12's camera-to-LiDAR calibration
@@ -54,14 +49,6 @@ FUSE_BEARING = math.radians(4.0)   # camera bearing to leg cluster: within this 
 FUSE_HALF_WIDTH = 0.30   # m, ... plus the angle this subtends (the box centre is their torso)
 FUSE_RANGE_FACTOR = 2.0  # with a box range, a cluster more than this many times nearer or further isn't them
 LEGS_ONLY_SIGMA = 0.5    # m: follow legs alone only while the estimate is this sure
-# Could a camera box be them? (plausible())
-PLAUSIBLE_SEEN_S = 1.0   # the estimate has a say only while it was updated this recently ...
-PLAUSIBLE_SIGMA = 0.4    # ... and is this sure (m)
-PLAUSIBLE_SIGMAS = 3.0   # a box further off than this many sigmas isn't them ...
-PLAUSIBLE_MIN_M = 0.5    # ... but a range this close to theirs always fits: a person's own depth,
-                         # which leg the LiDAR sees, an estimate a step behind (or just knocked off)
-TORSO_M = 0.15           # m: a box's centre may sit this far beside the middle of their legs
-PICTURE_AGE_S = 0.1      # s: a picture is about this old when it's judged; turning moves bearings by omega * this
 LEGS_ONLY_RATIO = 4.0    # ... and the best cluster is this much likelier than the next
 # Seen, hidden, trail
 SEEN_S = 0.35            # updated this recently: seen (camera 30 fps, scan 10 Hz)
@@ -78,7 +65,6 @@ class Sighting:
     box_range: Optional[float] = None   # m from geometry.distance_m(), None if unknown
     track_id: Optional[int] = None
     likeness: Optional[float] = None    # TargetLock.likeness(), 0..1
-    range_bound: Optional[float] = None  # m: feet below the picture, so nearer than this (geometry.closer_than())
 
 
 def fuse(t, sighting, candidates):
@@ -313,47 +299,6 @@ class PersonTracker:
     def _seen(self, t):
         return self.seen_at is not None and t - self.seen_at <= SEEN_S
 
-    def plausible(self, t, pose, sighting, legs=()):
-        """Could this camera box (a Sighting, robot frame at t) be them?
-
-        Yes, unless a fresh, sure estimate says they can't be there: the box's
-        direction is too far off theirs, its own range (feet in view) or bound
-        (feet below the picture: nearer than that) doesn't fit, or every leg
-        piece at its bearing stands where they can't. Two people can look
-        alike to the camera; they can't stand in the same place."""
-        if not self.started or self.seen_at is None or t - self.seen_at > PLAUSIBLE_SEEN_S:
-            return True
-        sigma = math.sqrt(max(np.linalg.eigvalsh(self.P[:2, :2]).max(), 0.0))
-        if sigma > PLAUSIBLE_SIGMA:
-            return True
-        dt = max(0.0, t - self.t)
-        dx = self.x[0] + self.x[2] * dt - pose.x
-        dy = self.x[1] + self.x[3] * dt - pose.y
-        r = math.hypot(dx, dy)
-        if r < 0.3:
-            return True                          # too close for a direction to mean much
-        expect = wrap_angle(math.atan2(dy, dx) - pose.heading)
-        spread = math.sqrt((sigma / r) ** 2 + CAMERA_BEARING_SIGMA ** 2 + (TORSO_M / r) ** 2
-                           + (pose.omega * PICTURE_AGE_S) ** 2)
-        if abs(wrap_angle(sighting.bearing - expect)) > PLAUSIBLE_SIGMAS * spread:
-            return False
-
-        def allowed(sigma_reading):
-            return max(PLAUSIBLE_MIN_M, PLAUSIBLE_SIGMAS * math.hypot(sigma, sigma_reading))
-
-        if sighting.box_range is not None and abs(sighting.box_range - r) > allowed(
-                BOX_RANGE_SIGMA + BOX_RANGE_PER_M * sighting.box_range):
-            return False
-        if sighting.range_bound is not None and r - sighting.range_bound > allowed(
-                BOX_RANGE_SIGMA + BOX_RANGE_PER_M * sighting.range_bound):
-            return False
-        near = [c for c in legs or ()
-                if abs(wrap_angle(c.bearing - sighting.bearing))
-                <= FUSE_BEARING + math.atan2(FUSE_HALF_WIDTH, max(c.range, 0.1))]
-        if near and not any(abs(c.range - r) <= allowed(LEGS_SIGMA) for c in near):
-            return False
-        return True
-
     def _legs_only(self, pose, candidates):
         """Index of the candidate that's clearly them by position alone, or None."""
         if math.sqrt(max(np.linalg.eigvalsh(self.P[:2, :2]).max(), 0.0)) > LEGS_ONLY_SIGMA:
@@ -399,34 +344,3 @@ class PersonTracker:
             self.trail.append((t, x, y))
         while self.trail and t - self.trail[0][0] > TRAIL_S:
             self.trail.popleft()
-
-
-# ------------------------------------------------- appearance memory (TargetLock)
-
-class FreezableGallery(deque):
-    """TargetLock's gallery of looks, which ignores new looks while frozen."""
-
-    def __init__(self, items=(), maxlen=None):
-        super().__init__(items, maxlen=maxlen)
-        self.frozen = False
-
-    def append(self, item):
-        if not self.frozen:
-            super().append(item)
-
-
-def boxes_overlap(a, b):
-    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
-
-
-def freeze_looks(lock, people):
-    """Call before lock.update(people, now) each frame. While anyone who isn't
-    part of the person (by TargetLock's own reckoning) overlaps where they just
-    were, their gallery takes no new looks. Returns True when frozen."""
-    if not isinstance(lock.gallery, FreezableGallery):
-        lock.gallery = FreezableGallery(lock.gallery, maxlen=lock.gallery.maxlen)
-    mine = lock.members | lock.bits
-    frozen = lock.box is not None and any(
-        p[0] not in mine and boxes_overlap(p[1], lock.box) for p in people)
-    lock.gallery.frozen = frozen
-    return frozen

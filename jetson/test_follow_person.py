@@ -11,6 +11,8 @@ import types
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "jetson"))
 sys.path.insert(0, str(ROOT / "sim"))
@@ -24,9 +26,10 @@ from test_geometry import person_box         # noqa: E402
 
 KEY_STOP = "$0,0,0,0,0,0,0,0,0,0#"
 W, H = 1280, 720
-PERSON = (7, person_box(2.3), None)                 # whole body in frame, 2.3 m away
+ME = np.full(512, 1 / np.sqrt(512), dtype=np.float32)   # a made-up OSNet look of the person (unit length)
+PERSON = (7, person_box(2.3), ME)                 # whole body in frame, 2.3 m away
 LEG = (8, (590.0, person_box(2.3)[1] + 0.5 * (person_box(2.3)[3] - person_box(2.3)[1]),
-           630.0, person_box(2.3)[3]), None)        # YOLO's extra box on one leg
+           630.0, person_box(2.3)[3]), ME)        # YOLO's extra box on one leg
 FRAME_S = 0.1
 
 
@@ -153,7 +156,7 @@ class TestFollower(unittest.TestCase):
         # 1.5 m away, head out of frame, the robot leaning 6 deg forward as it
         # speeds up: the camera looks 6 deg down. The telemetry's tilt fixes it.
         x1, _, x2, y2 = person_box(1.5, pitch_deg=-6.0)
-        leaning = (7, (x1, 0.0, x2, y2), None)
+        leaning = (7, (x1, 0.0, x2, y2), ME)
         self.frame([leaning])
         self.app.select(self.frame_id, (x1 + x2) / 2, y2 - 50)
         self.app.step(2, self.now, [leaning], W, H, FRAME_S, 10.0, tilt_deg=6.0)
@@ -167,7 +170,7 @@ class TestFollower(unittest.TestCase):
         # stop dead.
         self.start_following()
         speed = self.robot.sent[-1][0]
-        unknown = (7, (600.0, 0.0, 680.0, 350.0), None)
+        unknown = (7, (600.0, 0.0, 680.0, 350.0), ME)
         for _ in range(5):                   # 0.5 s
             self.frame([unknown])
         self.assertIsNone(follow_person.geometry.distance_m(unknown[1], W, H, 100.0, 0.4, 0.0))
@@ -198,7 +201,7 @@ class TestFollower(unittest.TestCase):
 
     def test_clipped_feet_cancel_a_previous_forward_command(self):
         self.start_following()
-        right_up_close = (7, (480.0, 0.0, 800.0, float(H)), None)   # head and feet out of frame
+        right_up_close = (7, (480.0, 0.0, 800.0, float(H)), ME)   # head and feet out of frame
         before = self.robot.sent[-1][0]
         self.frame([right_up_close])
         self.assertLess(self.robot.sent[-1][0], before)
@@ -211,7 +214,7 @@ class TestFollower(unittest.TestCase):
         self.start_following()
         self.app.args.pitch = -20  # bottom of the picture meets the floor inside 0.5 m
         for _ in range(15):
-            self.frame([(7, (480.0, 0.0, 800.0, float(H)), None)])
+            self.frame([(7, (480.0, 0.0, 800.0, float(H)), ME)])
         self.assertLess(self.robot.sent[-1][0], 0, "should be backing away")
 
     def test_shows_the_aim_it_sees_but_drives_on_pitch(self):
@@ -219,13 +222,13 @@ class TestFollower(unittest.TestCase):
         # them, the page shows the aim the person implies, for setting --pitch;
         # the distance still goes by --pitch (a leg box can fake that aim).
         x1, y1, x2, y2 = person_box(2.5, pitch_deg=10.0)
-        self.frame([(7, (x1, y1, x2, y2), None)])
+        self.frame([(7, (x1, y1, x2, y2), ME)])
         self.app.select(self.frame_id, (x1 + x2) / 2, (y1 + y2) / 2)
         for i in range(40):
-            self.frame([(7, person_box(2.5 + 0.02 * (i % 5), pitch_deg=10.0), None)])
+            self.frame([(7, person_box(2.5 + 0.02 * (i % 5), pitch_deg=10.0), ME)])
         self.assertAlmostEqual(self.app.status()["aim_seen_deg"], 10.0, delta=0.5)
         x1, _, x2, y2 = person_box(1.0)                        # level camera, head cut off
-        self.frame([(7, (x1, 0.0, x2, y2), None)])
+        self.frame([(7, (x1, 0.0, x2, y2), ME)])
         self.assertAlmostEqual(self.app.view["distance_m"], 1.0, delta=0.02)
 
     def test_one_leg_inside_the_gap_never_makes_it_drive_at_you(self):
@@ -235,7 +238,7 @@ class TestFollower(unittest.TestCase):
         def row(h):
             return max(0.0, H / 2 + follow_person.geometry._focal_px(W, 100.0) * (0.2 - h) / 0.45)
         half = follow_person.geometry._focal_px(W, 100.0) * 0.11 / 0.45
-        leg = (9, (640 - half, row(0.85), 640 + half, row(0.0)), None)
+        leg = (9, (640 - half, row(0.85), 640 + half, row(0.0)), ME)
         self.frame([leg])
         self.app.select(self.frame_id, 640, (row(0.85) + row(0.0)) / 2)
         self.app.start_follow()
@@ -248,7 +251,7 @@ class TestFollower(unittest.TestCase):
         # The firmware reads +3 deg standing still (its IMU sits crooked): that
         # isn't a lean. 1.5 m away, level camera, head cut off.
         x1, _, x2, y2 = person_box(1.5)
-        me = (7, (x1, 0.0, x2, y2), None)
+        me = (7, (x1, 0.0, x2, y2), ME)
         self.app.step(1, self.now, [me], W, H, FRAME_S, 10.0, tilt_deg=3.0)
         self.app.select(1, (x1 + x2) / 2, y2 - 50)
         for _ in range(30):
@@ -257,7 +260,7 @@ class TestFollower(unittest.TestCase):
         self.assertAlmostEqual(self.app.view["distance_m"], 1.5, delta=0.03)
         x1, _, x2, y2 = person_box(1.5, pitch_deg=-6.0)        # then it leans 6 deg more
         self.now += FRAME_S
-        self.app.step(self.frame_id, self.now, [(7, (x1, 0.0, x2, y2), None)], W, H, FRAME_S, 10.0,
+        self.app.step(self.frame_id, self.now, [(7, (x1, 0.0, x2, y2), ME)], W, H, FRAME_S, 10.0,
                       tilt_deg=9.0)
         self.assertAlmostEqual(self.app.view["distance_m"], 1.5, delta=0.05)
 
@@ -265,7 +268,7 @@ class TestFollower(unittest.TestCase):
         # Telemetry runs before the motors start and while it's held up: those
         # angles aren't how it stands. Held at 12 deg, then balancing at 2 deg.
         x1, _, x2, y2 = person_box(1.5)
-        me = (7, (x1, 0.0, x2, y2), None)
+        me = (7, (x1, 0.0, x2, y2), ME)
         self.robot.angle, self.robot.motors_off = 12.0, 1
         self.frame([me])
         self.app.select(self.frame_id, (x1 + x2) / 2, y2 - 50)
@@ -281,9 +284,9 @@ class TestFollower(unittest.TestCase):
         # Every 10th frame only leg boxes, ending above the feet: their distance
         # is off, and no one moves fast enough to shrink their box that much.
         z = 2.3
-        whole = (7, person_box(z), None)
+        whole = (7, person_box(z), ME)
         x1, y1, x2, y2 = whole[1]
-        legs_only = (8, (x1 + 10, y1 + 0.45 * (y2 - y1), x2 - 10, y2 - 0.09 * (y2 - y1)), None)
+        legs_only = (8, (x1 + 10, y1 + 0.45 * (y2 - y1), x2 - 10, y2 - 0.09 * (y2 - y1)), ME)
         self.frame([whole])
         self.app.select(self.frame_id, (x1 + x2) / 2, (y1 + y2) / 2)
         for i in range(30):
@@ -313,21 +316,18 @@ class FakeLidar:
 
 
 class TestLookChoice(unittest.TestCase):
-    """--look: the app tells people apart by the look it's given (appearance.py)."""
+    """The app's looks come from appearance.OSNet, made in main()."""
 
     ARGS = dict(dry_run=False, port=None, hfov=100.0, cam_height=0.4, pitch=0.0)
 
-    def test_default_look_is_colour(self):
-        from appearance import Colour
-        app = follow_person.Follower(argparse.Namespace(**self.ARGS))
-        self.assertIsInstance(app.appearance, Colour)
+    def test_uses_the_looks_given(self):
+        stub = object()
+        app = follow_person.Follower(argparse.Namespace(appearance=stub, **self.ARGS))
+        self.assertIs(app.appearance, stub)
 
-    def test_uses_the_look_given(self):
-        class Stub:
-            name, near, far, margin = "stub", 0.8, 0.9, 0.05
-            similarity = staticmethod(lambda a, b: None)
-        app = follow_person.Follower(argparse.Namespace(appearance=Stub(), **self.ARGS))
-        self.assertEqual(app.target.far, 0.9)
+    def test_without_one_the_boxes_bring_their_looks(self):
+        app = follow_person.Follower(argparse.Namespace(**self.ARGS))
+        self.assertIsNone(app.appearance)
 
 
 def _real_cv2():

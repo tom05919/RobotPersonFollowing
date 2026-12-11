@@ -59,13 +59,13 @@ from camera_lidar_calib import CameraLidarCalib
 from follow import FollowController, Target
 from link import COLUMNS as LINK_COLUMNS, RobotLink
 from odometry import TICK, Odometry
-from person import Sighting, freeze_looks
+from person import Sighting
 from platform_info import platform_info
 from record_run import tracked_boxes
 from rmp import limit_speed
 from run_files import FrameSaver, RunWriter
 from stack import Stack, StackConfig
-from appearance import Colour, make as make_look
+from appearance import OSNet
 from target_lock import TargetLock, whole_people
 from world import Pose2D
 
@@ -190,9 +190,10 @@ class Follower:
         self.clock = time.monotonic        # the main loop's clock (its `now`); tests replace it
         self.controller = FollowController()
         self.follow = False
-        # The look that tells people apart (--look): colour histograms or OSNet.
-        self.appearance = getattr(args, "appearance", None) or Colour()
-        self.target = TargetLock(self.appearance)   # the person clicked
+        # What tells people apart: OSNet looks of every box (appearance.OSNet;
+        # main() makes it, tests may leave it out and pass looks themselves).
+        self.appearance = getattr(args, "appearance", None)
+        self.target = TargetLock()         # the person clicked, kept by how they look
         self.last_distance, self.last_distance_at = None, float("-inf")
         self.driven = 0.0                  # m the robot drove towards them since last_distance
         self.heights = deque()             # (time, height) of their box over the last second
@@ -345,7 +346,8 @@ class Follower:
             if track_id is None:
                 return {"track_id": self.selected, "error": "no person there"}
             if track_id != self.selected:
-                self.target.lock(next(p for p in people if p[0] == track_id), entry[1])
+                self.target.lock(next(p for p in people if p[0] == track_id), entry[1],
+                                 others=[p for p in people if p[0] != track_id])
                 self.last_distance, self.last_distance_at = None, float("-inf")
                 self.heights.clear()
                 if self.stack is not None:
@@ -418,11 +420,8 @@ class Follower:
 
             if self.stack is not None:
                 self._take_scan()
-                if self.target.locked:
-                    freeze_looks(self.target, people)   # no new looks while someone overlaps them
             was = self.target.track_id
-            plausible = self._plausible(now, frame_w, frame_h) if self.stack is not None else None
-            box = self.target.update(people, now, plausible=plausible)
+            box = self.target.update(people, now)
             if was is not None and not self.target.locked:
                 self.note = f"lost #{was} for too long: click them again"
                 self.follow = False
@@ -496,23 +495,6 @@ class Follower:
             return
         self.lidar_count = lidar.scans
         self.stack.on_scan(lidar.latest, pose_at=self._pose_at)
-
-    def _plausible(self, now, frame_w, frame_h):
-        """plausible(box) for TargetLock: could the person be in that box, by
-        where the stack's estimate says they are (PersonTracker.plausible)?
-        Caller holds the lock."""
-        a, st = self.args, self.stack
-        if not st.tracker.started:
-            return None
-        pose = self.pose(now)
-        legs = st.legs_now(pose)
-
-        def plausible(box):
-            d = geometry.distance_m(box, frame_w, frame_h, a.hfov, a.cam_height, a.pitch)
-            bound = geometry.closer_than(box, frame_w, frame_h, a.hfov, a.cam_height, a.pitch)
-            s = Sighting(self._robot_bearing(box, d, frame_w), d, range_bound=bound)
-            return st.tracker.plausible(now, pose, s, legs)
-        return plausible
 
     def _robot_bearing(self, box, distance, frame_w):
         """Box -> direction from the axle (rad, robot frame), through the
@@ -843,9 +825,6 @@ def main():
                         help="MEASURE: the firmware's angle (deg) at which the scan plane is level")
     parser.add_argument("--calib", default=str(HERE.parent / "calib" / "camera_lidar.json"),
                         help="camera-to-LiDAR calibration (camera_lidar_calib.py); used if it exists")
-    parser.add_argument("--look", choices=("colour", "osnet"), default="colour",
-                        help="how people are told apart: colour histograms, or OSNet-AIN embeddings "
-                             "(needs models/osnet_ain_x1_0_msmt17.pth)")
     parser.add_argument("--record", action="store_true",
                         help="save each follow session (pictures, every box, the chosen box, "
                              "telemetry) under --runs; run_video.py draws one")
@@ -857,10 +836,10 @@ def main():
                         help="where the web viewer saves individual maps")
     args = parser.parse_args()
     try:
-        args.appearance = make_look(args.look)
+        args.appearance = OSNet()
     except FileNotFoundError as e:
         raise SystemExit(str(e))
-    print(f"Look: {args.appearance.name}", flush=True)
+    print(f"Looks: OSNet-AIN x1.0 on {args.appearance.device}", flush=True)
     args.calib = CameraLidarCalib.load(args.calib)
     if args.calib is not None:
         print(f"Camera-to-LiDAR calibration: yaw {math.degrees(args.calib.cam_yaw):+.1f} deg, "
@@ -896,7 +875,7 @@ def main():
     if args.record:
         rec = SessionRecorder(args.runs, {
             "recorded_by": "follow_person.py --record", "frame_size": [WIDTH, HEIGHT],
-            "camera": CAMERA, "model": args.model, "tracker": args.tracker, "look": args.look,
+            "camera": CAMERA, "model": args.model, "tracker": args.tracker, "look": "osnet",
             "controller": args.controller, "condition": args.condition,
             "platform": platform_info()}, LINK_COLUMNS)
         app.row_sink = rec.telemetry

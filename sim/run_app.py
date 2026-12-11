@@ -18,8 +18,8 @@ The app gets only what it gets on the robot:
 No position, number or identity from the sim goes in. The sim's truth only
 scores the run, as sim/evaluate.py scores its trials.
 
---look picks how the app tells people apart (colour or osnet, as on the robot).
---record-run also saves runs/sim_<scene>_s<seed>_<look>/ in run_files.py's
+The app tells people apart by OSNet looks, as on the robot (on the CPU here).
+--record-run also saves runs/sim_<scene>_s<seed>/ in run_files.py's
 format, with labels.csv from the truth (where the person being followed is,
 while in sight), for reid_compare.py and run_video.py.
 
@@ -50,7 +50,7 @@ import follow_person as fp            # noqa: E402
 import sim_camera as sc               # noqa: E402
 import sim_world as sw                # noqa: E402
 import target_lock                    # noqa: E402
-from appearance import make as make_look  # noqa: E402
+from appearance import OSNet  # noqa: E402
 from record_run import tracked_boxes  # noqa: E402
 from run_files import RunWriter, frame_path, write_labels  # noqa: E402
 from stack import SIM_LIDAR_HEIGHT    # noqa: E402
@@ -91,7 +91,7 @@ class LidarFeed:
 
 def make_app(world, appearance=None):
     """A Follower set up as on the robot with --controller stack --condition 5,
-    telling people apart by appearance (appearance.py; None: colour)."""
+    telling people apart by appearance (an appearance.OSNet)."""
     world.advance(0.2)                             # a few telemetry rows and a scan first
     row = world.rows[-1]
     # The firmware's angle when the chassis (and the LiDAR on it) is level:
@@ -109,15 +109,15 @@ def make_app(world, appearance=None):
     return app
 
 
-def run(scene_name, seed=0, record=True, device="mps", look="colour", run_dir=None):
-    """One scene with the app. look: "colour" or "osnet" (OSNet on the CPU).
-    run_dir: also save the run there (frames, boxes, lock.csv, labels.csv)."""
+def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None):
+    """One scene with the app. run_dir: also save the run there (frames, boxes,
+    lock.csv, labels.csv). osnet: an appearance.OSNet to reuse (else one on the CPU)."""
     from ultralytics import YOLO
     scene = EXTRA.get(scene_name) or sw.SCENES[scene_name]
     world = sw.SimWorld(scene, seed=seed, camera="render")
-    app = make_app(world, make_look(look, device="cpu") if look == "osnet" else make_look(look))
+    app = make_app(world, osnet or OSNet(device="cpu"))
     saved = RunWriter(run_dir, {"frame_size": [sc.W, sc.H], "scene": scene_name, "seed": seed,
-                                "look": look, "recorded_by": "sim/run_app.py --record-run"}) \
+                                "look": "osnet", "recorded_by": "sim/run_app.py --record-run"}) \
         if run_dir is not None else None
     labels = {}
     model = YOLO(str(MODEL))
@@ -374,15 +374,14 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--no-video", action="store_true")
     p.add_argument("--device", default="mps", help="YOLO device: mps (the Mac's GPU) or cpu")
-    p.add_argument("--look", choices=("colour", "osnet"), default="colour",
-                   help="how the app tells people apart (OSNet runs on the CPU)")
     p.add_argument("--record-run", action="store_true",
-                   help="also save runs/sim_<scene>_s<seed>_<look>/ with labels from the truth")
+                   help="also save runs/sim_<scene>_s<seed>/ with labels from the truth")
     a = p.parse_args()
+    osnet = OSNet(device="cpu")
     for name in a.scenes:
         t0 = time.time()
-        run_dir = ROOT / "runs" / f"sim_{name}_s{a.seed}_{a.look}" if a.record_run else None
-        r = run(name, a.seed, record=not a.no_video, device=a.device, look=a.look, run_dir=run_dir)
+        run_dir = ROOT / "runs" / f"sim_{name}_s{a.seed}" if a.record_run else None
+        r = run(name, a.seed, record=not a.no_video, device=a.device, run_dir=run_dir, osnet=osnet)
         print(line(r) + f"  [{time.time() - t0:.0f} s]" + (f"\n    {r['video']}" if r["video"] else ""), flush=True)
 
 
