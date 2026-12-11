@@ -209,3 +209,74 @@ GPU profiled):
 3. Jetson: OSNet at or under 20 ms with 4 boxes, and the live app at 8 fps
    or more.
 4. Then deploy to Ty's service with `--record`.
+
+## Revision 2 (2026-12-11, agreed with Tom): identity from appearance only
+
+Tom rejected position as a way to decide who someone is: people move fast,
+jump, and leave the picture and come back. TargetLock is rebuilt around
+appearance alone. Colour is gone.
+
+**Per frame:**
+1. **Looks.** Every box gets an OSNet-AIN vector. On CUDA it uses BatchNorm
+   folded into the convolutions, fp16, and one CUDA graph per batch size
+   from 1 to 8. The 8 biggest boxes get one.
+2. **Score** for each box, from 0 to 1:
+   - `c`: the best cosine to your stored looks, mapped to 0..1 between
+     `COS_LO` and `COS_HI`.
+   - `p`: the online classifier's probability, once it has negatives.
+   - The score is `min(c, p)`, or `c` alone before the classifier exists.
+     Both must agree: the box looks like you, and more like you than like
+     the people seen here.
+3. **Evidence** for each track number: an exponential average of its scores
+   (`EVIDENCE` = 0.6 of the old value is kept each frame). New numbers start
+   at 0, so they need a few frames looking like you.
+4. **Decision:** the whole box (not a leg box inside a bigger one) with the
+   highest evidence is you if:
+   - it clears `ACCEPT`; or
+   - it's the number already carrying you and it clears `KEEP`.
+
+   Otherwise you're not seen. A tie goes to the highest score.
+5. **Parts:** boxes mostly inside your box are your parts (YOLO's leg
+   boxes). This de-duplicates boxes; it doesn't decide identity.
+
+**The online classifier:**
+- **The model:** L2-regularised logistic regression on the 512 numbers (a
+  weight for each, plus an offset). It's trained by gradient descent,
+  warm-started from the last fit, every 0.5 s when there are new samples
+  and at least `NEG_MIN` negatives.
+- **Positives:**
+  - your click look, kept for good;
+  - every 0.5 s, your box when its score is at least `CONFIDENT`, nobody
+    else's box overlaps it, and its cosine to the click look is at least
+    `DRIFT_COS`.
+- **Negatives:** every 0.5 s for each other number, the whole boxes that
+  don't overlap yours, taken only in frames where you're seen. Two boxes
+  can't both be you. At the click, everyone else in that frame is a
+  negative.
+- **Memory:** at most `POS_MAX` positives and `NEG_MAX` negatives, oldest out
+  first.
+
+**Removed:**
+- colour, and `--look`;
+- every position rule in TargetLock: feet, where a box first appears, the
+  search area, swaps by place;
+- `PersonTracker.plausible()` and `Sighting.range_bound`;
+- `freeze_looks()` and `FreezableGallery`. Their job is now the
+  no-overlap guard on positives.
+
+**Unchanged:** the stack still uses position to drive and to search, but
+never to decide who's who. `--record`, `run_video.py` and
+`run_app.py --record-run` stay as they are.
+
+**Thresholds:**
+- `COS_LO` and `COS_HI` come from OSNet's own scores on the sim's
+  crossing and bystander seed-0 runs: other people's 90th percentile, and
+  your own 10th percentile.
+- `ACCEPT` 0.6, `KEEP` 0.3, `CONFIDENT` 0.75 and `DRIFT_COS` 0.6 are
+  starting values. Refit them on recorded real runs.
+
+**Pass checks:**
+1. All tests pass.
+2. Realistic sim, 15 runs: all succeed, with wrong-person time no worse than
+   colour's.
+3. Jetson: OSNet at or under 20 ms for 4 boxes, and the app at 8 fps or more.
