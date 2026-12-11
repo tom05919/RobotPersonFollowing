@@ -1,71 +1,68 @@
-"""Keeps hold of the person being followed from one frame to the next.
+"""Keeps hold of the person being followed, by how they look and nothing else.
 
-The tracker (BoT-SORT, botsort_reid.yaml) numbers the boxes it sees, but a
-number doesn't stay with a person. In ultralytics 8.4.218 its ReID only counts
-a look for a box that already overlaps where the track was predicted (IoU 0.5:
-get_dists() in trackers/bot_sort.py), and it drops a track 30 frames (about
-3 s here) after losing it. So "the same person, now only their legs", "the
-same person, much closer" and "the same person, back from out of view" each
-get a new number. So do the extra boxes YOLO puts on one person's legs or
-torso.
+The tracker (BoT-SORT) numbers the boxes from frame to frame, but a number
+doesn't stay with a person: it can move onto someone else when two boxes
+overlap, and the same person gets a new number after a gap. Where a box is
+doesn't decide who it is either: people move fast, jump, and leave the picture
+and come back. So only looks decide.
 
-TargetLock follows the person instead of the number:
-- every box gets a look, a colour histogram of its middle (look()). Colours
-  alone don't tell two people in jeans apart, so where their feet are counts
-  too: a box that's part of them ends at their feet, and someone nearer or
-  further away has their feet lower or higher in the picture;
-- the person's box is the box carrying them, plus any box lying mostly inside
-  where they just were, ending at their feet and looking like them (their
-  other leg);
-- the person moves from a part to a bigger box around it that ends at their
-  feet and looks like them (the whole person rather than a leg);
-- where a box first turns up while they're in view says whose it is: inside
-  their box, or round it, it's a bit of them (YOLO's extra boxes on one
-  person: legs, a near copy, a new number for the same box, their whole box
-  when a leg was clicked); elsewhere, someone else from then on, however
-  alike they dress, who is never part of them and never carries them on
-  (but see the whole person above and swapped numbers below);
-- when their number is gone, one of their own bits near where they were
-  carries them on if it looks like them; another box must also be where they
-  just were and end near their feet, or else look clearly like them (the
-  search area grows with the time since). After
-  NEAR_GAP_S, only a box anywhere that looks clearly like them, and clearly
-  more like them than anyone else in view;
-- if the box carrying them stops looking like them (two people crossed and
-  the tracker swapped their numbers), a box close by that looks clearly like
-  them carries them on;
-- with the stack, a box where its estimate says they can't be (another
-  direction, or much nearer or further) never carries them, whatever its
-  number or look (update()'s plausible: PersonTracker.plausible());
-- after LOST_S without them it lets go: click them again.
+Each box's look is an OSNet vector (appearance.py: 512 numbers, unit length).
+Each frame:
+1. Score every whole box (not a leg box inside a bigger one), 0 to 1:
+   - c: its best cosine to their stored looks, mapped to 0..1 between COS_LO
+     (most other people score below it) and COS_HI (their own pictures score
+     above it);
+   - p: an online classifier's probability that it's them. The classifier
+     learns them against the people seen with them here: their looks are
+     positives, everyone else's negatives. It weighs the features that
+     actually differ (two people in jeans: the jeans count for nothing). It
+     exists once there are NEG_MIN negatives, and is refit every
+     SAMPLE_EVERY_S;
+   - the score is min(c, p): it must look like them and more like them than
+     like the others here. Before the classifier exists, c alone.
+2. Evidence per track number: a running average of its scores (EVIDENCE of
+   the old value kept each frame). A new number starts at 0, so it has to look
+   like them for a frame or two; one bad frame doesn't flip anything.
+3. The box with the most evidence is them if it clears ACCEPT, or if it's the
+   number already carrying them and it clears KEEP. A box scoring under
+   NOT_THEM this frame is never them, whatever its number: that is what stops
+   the tracker moving their number onto someone passing. Nothing qualifies:
+   they're not seen this frame. Ties go to the highest score.
+4. Boxes mostly inside theirs are their parts (YOLO's extra boxes on their
+   legs); their box is the union.
+5. Learning, every SAMPLE_EVERY_S per number, only in frames where they're
+   seen: their look becomes a positive if it scored at least CONFIDENT,
+   nobody else's box overlaps theirs (a crop with two people in it is never
+   learned as them) and it's at least DRIFT_COS alike to the click (a slow
+   slide can't carry the model onto someone else). Every other whole box that
+   doesn't overlap theirs becomes a negative: two boxes can't both be them.
 
-Pure Python and numpy, so the sim and the tests run without a camera; look()
-needs OpenCV.
+After LOST_S without them it lets go: click them again.
+
+Pure numpy, so the sim and the tests run without a camera or torch.
 """
-from collections import deque
-
 import numpy as np
 
-FRAGMENT_INSIDE = 0.8    # a box this much inside a bigger one is part of that person...
-PART_HEIGHT = 0.8        # ... if it's no taller than this share of it (legs: about half); a
-                         # box near their height is another person at their distance
-PART_AREA = 0.6          # a part of them covers at most this share of where they just were
-                         # (their other leg: about a third; another person: all of it)
-MEMBER_INSIDE = 0.7      # a box this much inside where they just were is part of them...
-MEMBER_GROW = 0.1        # ... that place grown by this much each side (fraction of its size)
-MEMBER_GAP_S = 0.5       # "just were": seen this recently
-NEAR_GROW = 0.3          # a lost person is looked for within their last box grown by this
-NEAR_GROW_PER_S = 1.0    # ... plus this much per second since
-NEAR_GAP_S = 2.0         # after this long unseen, look anywhere (for a clear match only)
+COS_LO = 0.45            # GUESS: fitted on the sim in the plan's Task 4
+COS_HI = 0.85            # GUESS: fitted on the sim in the plan's Task 4
+ACCEPT = 0.6             # evidence for a number to become them
+KEEP = 0.3               # evidence for the number carrying them to keep them
+NOT_THEM = 0.05          # a box scoring under this in a frame is never them in that frame
+EVIDENCE = 0.6           # share of a number's evidence kept each frame
+FORGET_S = 3.0           # a number unseen this long loses its evidence
+CONFIDENT = 0.75         # a look scoring this much may become a positive ...
+DRIFT_COS = 0.6          # ... if it's this alike to the click
+SAMPLE_EVERY_S = 0.5     # at most one sample per number this often; the classifier is refit as often
+POS_MAX = 200            # positives kept (the click stays for good)
+NEG_MAX = 400            # negatives kept
+NEG_MIN = 5              # negatives needed before the classifier is used
+L2 = 0.01                # the classifier's weight penalty
+ITERS = 50               # gradient steps per refit (warm-started from the last fit)
+STEP = 2.0               # gradient step: the looks are unit vectors, so this is stable
 LOST_S = 10.0            # after this long unseen, let go
-LOOK_NEAR = 0.5          # likeness (Bhattacharyya, 0 to 1) for a box where they just were;
-                         # lenient, so their legs close up still pass (same trousers do too)
-LOOK_FAR = 0.75          # ... for a box anywhere,
-LOOK_MARGIN = 0.1        # ... and this much more like them than anyone else in view
-FEET_SLACK = 0.08         # feet within this (share of their box height) of theirs: the same distance
-FEET_SLACK_PER_S = 0.1    # ... plus this much per second since they were seen
-GALLERY_SIZE = 20        # recent looks kept, besides the one from the click
-GALLERY_EVERY_S = 0.5
+FRAGMENT_INSIDE = 0.8    # a box this much inside a bigger one is part of that person
+MEMBER_INSIDE = 0.7      # a box this much inside their box is one of their parts
+MEMBER_GROW = 0.1        # ... their box grown by this much each side (fraction of its size)
 
 
 def area(box):
@@ -91,22 +88,8 @@ def union(boxes):
             max(b[2] for b in boxes), max(b[3] for b in boxes))
 
 
-def centre_in(box, region):
-    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-    return region[0] <= cx <= region[2] and region[1] <= cy <= region[3]
-
-
-def feet_agree(box, ref, slack):
-    """box ends within slack (a share of ref's height) of where ref ends: the
-    feet of someone at about the same distance."""
-    return abs(box[3] - ref[3]) <= slack * (ref[3] - ref[1])
-
-
-def similarity(a, b):
-    """How alike two looks are, 0 to 1 (Bhattacharyya coefficient); None if either is missing."""
-    if a is None or b is None:
-        return None
-    return float(np.sum(np.sqrt(a * b)))
+def boxes_overlap(a, b):
+    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
 
 
 def whole_people(people):
@@ -117,181 +100,158 @@ def whole_people(people):
                        and inside(p[1], q[1]) >= FRAGMENT_INSIDE for q in people)]
 
 
-def look(image, box):
-    """A colour histogram of the middle of box in a BGR image (sums to 1), or None
-    if too little of it is in the picture. Coloured pixels count by hue and
-    saturation, not brightness, so a shadow changes them little; grey, black and
-    white ones by brightness alone (their hue means nothing)."""
-    import cv2
-    x1, y1, x2, y2 = box
-    w, h = x2 - x1, y2 - y1
-    # The middle: arms and the background beside the legs are mostly outside it.
-    xa, xb = max(int(x1 + 0.2 * w), 0), min(int(x2 - 0.2 * w), image.shape[1])
-    ya, yb = max(int(y1 + 0.05 * h), 0), min(int(y2 - 0.05 * h), image.shape[0])
-    if xb - xa < 4 or yb - ya < 8:
-        return None
-    crop = cv2.resize(image[ya:yb, xa:xb], (16, 32), interpolation=cv2.INTER_AREA)
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV).reshape(-1, 3).astype(np.int32)
-    hue, sat, val = hsv[:, 0], hsv[:, 1], hsv[:, 2]
-    coloured = (sat >= 50) & (val >= 50)
-    colour_bin = (hue[coloured] * 8 // 180) * 3 + np.minimum((sat[coloured] - 50) * 3 // 206, 2)
-    grey_bin = np.digitize(val[~coloured], [60, 130, 200])
-    hist = np.concatenate([np.bincount(colour_bin, minlength=24),
-                           np.bincount(grey_bin, minlength=4)]).astype(np.float64)
-    return hist / hist.sum()
+def _sigmoid(z):
+    return 1.0 / (1.0 + np.exp(-np.clip(z, -30, 30)))
 
 
 class TargetLock:
-    def __init__(self, appearance=None):
-        """appearance: the look that tells people apart (appearance.Colour or
-        appearance.OSNet): its similarity(a, b) and its near, far and margin
-        thresholds. None: this module's colour histograms and thresholds."""
-        a = appearance
-        self.near = a.near if a is not None else LOOK_NEAR
-        self.far = a.far if a is not None else LOOK_FAR
-        self.margin = a.margin if a is not None else LOOK_MARGIN
-        self._similarity = a.similarity if a is not None else similarity
+    def __init__(self):
         self.clear()
 
     def clear(self):
         self.track_id = None          # tracker number carrying them now
-        self.box = None               # their box, the last time they were seen (with their parts)
-        self.carrier = None           # ... the one box carrying them then: where they are
+        self.box = None               # their box the last time they were seen (with their parts)
+        self.carrier = None           # ... the one box carrying them then
         self.seen_at = None
         self.members = set()          # tracker numbers that were part of them this frame
-        self.bits = set()             # tracker numbers that first turned up inside their box
-        self.others = set()           # ... outside it: someone else
-        self.first_look = None        # from the click
-        self.gallery = deque(maxlen=GALLERY_SIZE)
-        self.sampled_at = float("-inf")
+        self.click = None             # their look when clicked
+        self.positives = []           # their looks since (the click is kept apart, for good)
+        self.negatives = []           # other people's looks seen with them
+        self.evidence = {}            # track number -> (evidence, last seen)
+        self.sampled = {}             # track number -> when it last gave a sample
+        self.w, self.b = None, 0.0    # the classifier, once trained
+        self.fit_at = float("-inf")
+        self.new_samples = False
 
     @property
     def locked(self):
         return self.box is not None
 
-    def lock(self, person, now):
-        """Start following person (track_id, box, look), seen at time now."""
+    @property
+    def trained(self):
+        return self.w is not None
+
+    def lock(self, person, now, others=()):
+        """Start following person (track_id, box, look), seen at time now.
+        others: the other people in that frame [(track_id, box, look), ...]:
+        they're not them, so they're the first negatives."""
         self.clear()
-        self.track_id, self.box, self.first_look = person
-        self.carrier = self.box
-        self.seen_at, self.sampled_at = now, now
-        self.members = {self.track_id}
+        self.track_id, self.box, look = person
+        self.carrier, self.seen_at, self.members = self.box, now, {self.track_id}
+        if look is not None:
+            self.click = np.asarray(look, dtype=np.float64)
+        self.evidence[self.track_id] = (1.0, now)
+        for p in others:
+            if p[0] != self.track_id and p[2] is not None and not boxes_overlap(p[1], self.box):
+                self.negatives.append(np.asarray(p[2], dtype=np.float64))
+                self.sampled[p[0]] = now
+        self._fit(now)
 
-    def likeness(self, look_):
-        """How much look_ looks like them: the best match over their looks; None if unknown."""
-        views = [v for v in (self.first_look, *self.gallery) if v is not None]
-        if look_ is None or not views:
+    # --- scoring --------------------------------------------------------
+
+    def _looks_of_them(self):
+        return ([self.click] if self.click is not None else []) + self.positives
+
+    def similarity(self, look):
+        """look's best cosine to their looks; None if either is unknown."""
+        mine = self._looks_of_them()
+        if look is None or not mine:
             return None
-        return max(self._similarity(look_, v) for v in views)
+        return float(np.max(np.stack(mine) @ np.asarray(look, dtype=np.float64)))
 
-    def update(self, people, now, plausible=None):
-        """Their box in this frame of people [(track_id, box, look), ...], or None.
-        plausible(box) -> bool: whether they could be in that box, by where the
-        world model says they are (Follower's, from the stack). A box it rules
-        out never carries them, whatever its number or look."""
+    def score(self, look):
+        """How much look is them, 0 to 1; None if look or their looks are unknown."""
+        cos = self.similarity(look)
+        if cos is None:
+            return None
+        look = np.asarray(look, dtype=np.float64)
+        c = min(1.0, max(0.0, (cos - COS_LO) / (COS_HI - COS_LO)))
+        if self.w is None:
+            return c
+        return min(c, float(_sigmoid(look @ self.w + self.b)))
+
+    # --- each frame -----------------------------------------------------
+
+    def update(self, people, now):
+        """Their box in this frame of people [(track_id, box, look), ...], or None."""
         self.members = set()
         if not self.locked:
             return None
-        gap = now - self.seen_at
-        if gap > LOST_S:
+        if now - self.seen_at > LOST_S:
             self.clear()
             return None
-        like = {id(p): self.likeness(p[2]) for p in people}
-        ok = plausible or (lambda box: True)
-        anchor = self._anchor(people, like, gap, ok)
-        if anchor is None:
+        whole = whole_people(people)
+        scores = {id(p): self.score(p[2]) for p in whole}
+        for p in whole:
+            s = scores[id(p)]
+            old = self.evidence.get(p[0], (0.0, now))[0]
+            self.evidence[p[0]] = (old if s is None else EVIDENCE * old + (1 - EVIDENCE) * s, now)
+        self.evidence = {k: v for k, v in self.evidence.items() if now - v[1] <= FORGET_S}
+
+        def ev(p):
+            return self.evidence[p[0]][0]
+
+        possible = [p for p in whole if scores[id(p)] is None or scores[id(p)] >= NOT_THEM]
+        if not possible:
             return None
-        anchor = self._whole(anchor, people, like)
-        # Their parts lie inside where they just were, if that's where they still
-        # are; otherwise (moved, or found again) inside the box carrying them.
-        where = grow(self.box, MEMBER_GROW)
-        if gap > MEMBER_GAP_S or inside(anchor[1], where) < MEMBER_INSIDE:
-            where = grow(anchor[1], MEMBER_GROW)
-        parts = [anchor] + [p for p in people if p is not anchor and p[0] not in self.others
-                            and inside(p[1], where) >= MEMBER_INSIDE
-                            and area(p[1]) <= PART_AREA * area(where)
-                            and feet_agree(p[1], anchor[1], FEET_SLACK)
-                            and _passes(like[id(p)], self.near)]
-        a_like = like[id(anchor)]
-        if _passes(a_like, self.near) and now - self.sampled_at >= GALLERY_EVERY_S \
-                and anchor[2] is not None:
-            self.gallery.append(anchor[2])
-            self.sampled_at = now
-        self.track_id, self.seen_at = anchor[0], now
+        # Ties (two boxes nothing tells apart) go to the higher score, then the
+        # higher raw cosine to their looks.
+        best = max(possible, key=lambda p: (ev(p), scores[id(p)] or 0.0, self.similarity(p[2]) or -1.0))
+        chosen = None
+        if ev(best) >= ACCEPT or (best[0] == self.track_id and ev(best) >= KEEP):
+            chosen = best
+        else:
+            current = next((p for p in possible if p[0] == self.track_id), None)
+            if current is not None and ev(current) >= KEEP:
+                chosen = current
+        if chosen is None:
+            return None
+
+        where = grow(chosen[1], MEMBER_GROW)
+        parts = [chosen] + [p for p in people if p is not chosen and area(p[1]) < area(chosen[1])
+                            and inside(p[1], where) >= MEMBER_INSIDE]
+        self.track_id, self.seen_at, self.carrier = chosen[0], now, chosen[1]
         self.box = union([p[1] for p in parts])
-        self.carrier = anchor[1]
         self.members = {p[0] for p in parts}
-        self.others.discard(anchor[0])                 # moved to the whole of them, or a swap
-        whose = grow(self.box, MEMBER_GROW)
-        for p in people:                               # first time seen with them in view
-            if p[0] not in self.bits and p[0] not in self.others:
-                theirs = inside(p[1], whose) >= MEMBER_INSIDE or inside(self.box, p[1]) >= FRAGMENT_INSIDE
-                (self.bits if theirs else self.others).add(p[0])
+        self._learn(chosen, scores[id(chosen)], [p for p in whole if p is not chosen], parts, now)
         return self.box
 
-    def _near(self, gap):
-        return grow(self.box, NEAR_GROW + NEAR_GROW_PER_S * gap)
+    # --- learning -------------------------------------------------------
 
-    def _anchor(self, people, like, gap, ok):
-        """The box carrying them this frame, or None."""
-        same = next((p for p in people if p[0] == self.track_id), None)
-        if same is not None and not ok(same[1]):
-            # Their number is on someone where they can't be (the tracker moved
-            # it onto someone passing): look for them as if it were gone.
-            people = [p for p in people if p is not same]
-            same = None
-        if same is not None:
-            if _passes(like[id(same)], self.near):
-                return same
-            # Doesn't look like them: numbers swapped? Take a clear look-alike close by.
-            near = self._near(gap)
-            swaps = [p for p in people if p is not same and centre_in(p[1], near)
-                     and feet_agree(p[1], self.box, FEET_SLACK + FEET_SLACK_PER_S * gap)
-                     and _passes(like[id(p)], self.far, unknown=False) and ok(p[1])]
-            return max(swaps, key=lambda p: like[id(p)], default=same)
-        if gap <= NEAR_GAP_S:
-            near, was = self._near(gap), grow(self.box, MEMBER_GROW)
-            slack = FEET_SLACK + FEET_SLACK_PER_S * gap
+    def _due(self, track_id, now):
+        return now - self.sampled.get(track_id, float("-inf")) >= SAMPLE_EVERY_S
 
-            def could_be_them(p):
-                if p[0] in self.others or not centre_in(p[1], near) or not ok(p[1]):
-                    return False
-                if p[0] in self.bits:                    # one of their own boxes
-                    return _passes(like[id(p)], self.near)
-                if not feet_agree(p[1], self.box, slack):
-                    return False
-                where_they_were = inside(p[1], was) >= 0.5
-                return _passes(like[id(p)], self.near if where_they_were else self.far,
-                               unknown=where_they_were)
+    def _learn(self, chosen, score, others, parts, now):
+        others = [p for p in others if p not in parts]
+        crowded = any(boxes_overlap(p[1], chosen[1]) for p in others)
+        look = chosen[2]
+        if (look is not None and score is not None and score >= CONFIDENT and not crowded
+                and self._due(chosen[0], now)
+                and (self.click is None or float(np.dot(look, self.click)) >= DRIFT_COS)):
+            self.positives = (self.positives + [np.asarray(look, dtype=np.float64)])[-POS_MAX:]
+            self.sampled[chosen[0]] = now
+            self.new_samples = True
+        for p in others:
+            if p[2] is not None and not boxes_overlap(p[1], chosen[1]) and self._due(p[0], now):
+                self.negatives = (self.negatives + [np.asarray(p[2], dtype=np.float64)])[-NEG_MAX:]
+                self.sampled[p[0]] = now
+                self.new_samples = True
+        if self.new_samples and now - self.fit_at >= SAMPLE_EVERY_S:
+            self._fit(now)
 
-            close = [p for p in people if could_be_them(p)]
-            # Most like them; then the one overlapping where they were most.
-            return max(close, key=lambda p: (like[id(p)] or 0.0, inside(p[1], self.box)),
-                       default=None)
-        strangers = [p for p in people if p[0] not in self.others and like[id(p)] is not None
-                     and ok(p[1])]
-        ranked = sorted((like[id(p)] for p in strangers), reverse=True)
-        if not ranked or ranked[0] < self.far or (len(ranked) > 1 and ranked[0] - ranked[1] < self.margin):
-            return None
-        return next(p for p in strangers if like[id(p)] == ranked[0])
-
-    def _whole(self, anchor, people, like):
-        """A bigger box around the anchor that looks like them (the whole person,
-        not a leg): the smallest such; else the anchor. One of their own boxes
-        (their whole box coming back) may end below a leg box that stops short
-        of the feet; any other must end at the anchor's feet."""
-        around = [p for p in people if p is not anchor and area(p[1]) > area(anchor[1])
-                  and inside(anchor[1], p[1]) >= FRAGMENT_INSIDE
-                  and _height(anchor[1]) <= PART_HEIGHT * _height(p[1])
-                  and (p[0] in self.bits or feet_agree(p[1], anchor[1], FEET_SLACK))
-                  and _passes(like[id(p)], self.near)]
-        return min(around, key=lambda p: area(p[1]), default=anchor)
-
-
-def _height(box):
-    return box[3] - box[1]
-
-
-def _passes(likeness, threshold, unknown=True):
-    """likeness at least threshold; an unknown one (no look) passes if unknown."""
-    return unknown if likeness is None else likeness >= threshold
+    def _fit(self, now):
+        """Refit the classifier: L2-regularised logistic regression, them against
+        the others, each side weighted equally however many samples it has."""
+        mine = self._looks_of_them()
+        if len(self.negatives) < NEG_MIN or not mine:
+            return
+        x = np.vstack(mine + self.negatives)
+        y = np.r_[np.ones(len(mine)), np.zeros(len(self.negatives))]
+        weight = np.where(y == 1, 0.5 / len(mine), 0.5 / len(self.negatives))
+        w = self.w if self.w is not None else np.zeros(x.shape[1])
+        b = self.b
+        for _ in range(ITERS):
+            g = weight * (_sigmoid(x @ w + b) - y)
+            w = w - STEP * (x.T @ g + L2 * w)
+            b = b - STEP * float(g.sum())
+        self.w, self.b, self.fit_at, self.new_samples = w, b, now, False
