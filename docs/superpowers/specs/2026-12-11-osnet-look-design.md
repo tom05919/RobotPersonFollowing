@@ -61,9 +61,14 @@ These would count as failure even if OSNet works:
   `KaiyangZhou/deep-person-reid` into `jetson/`, with its licence header.
   Preprocessing (resize to 256×128, ImageNet mean and std) is written here.
   Nothing new is installed. torch is already in both venvs.
-- **Weights:** about 9 MB, kept in `models/` (Mac) and `~/carlab/models`
-  (Jetson), not in git. Loaded with `torch.load(weights_only=True)`. The
-  SHA-256 is recorded in this doc once downloaded.
+- **Weights:** `osnet_ain_x1_0_msmt17.pth`, kept in `models/` (Mac) and
+  `~/carlab/models` (Jetson), not in git. Loaded with
+  `torch.load(weights_only=True)`.
+  - Size: 17,293,009 bytes, downloaded 2026-12-11. That's more than the
+    2.2 M parameters alone (about 9 MB), so the checkpoint holds more than
+    the weights.
+  - SHA-256:
+    `8a07e8da38946f7cee37f4561617bf8b6d2fe8f3a4027852893ea092e46d919f`.
 - **Speed:** about 5 crops a frame is about 5 GFLOPs, a few ms on the Orin's
   GPU. To be timed on the Jetson.
 - **Disk:** JPEG frames at about 10 fps come to roughly 60 MB a minute. The
