@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from target_lock import (LOOK_FAR, LOOK_NEAR, LOST_S, TargetLock, look,   # noqa: E402
+from target_lock import (LOOK_FAR, LOOK_MARGIN, LOOK_NEAR, LOST_S, TargetLock, look,  # noqa: E402
                          similarity, whole_people)
 from test_geometry import person_box                                        # noqa: E402
 
@@ -317,6 +317,45 @@ class TestLook(unittest.TestCase):
 
     def test_box_partly_outside_the_picture(self):
         self.assertIsNotNone(look(scene(RED, BLUE_JEANS), (-50.0, -20.0, 200.0, 800.0)))
+
+
+class StubLook:
+    """A look whose looks are plain numbers: likeness 1 - |a - b|."""
+    near, far, margin = 0.8, 0.9, 0.05
+
+    @staticmethod
+    def similarity(a, b):
+        return None if a is None or b is None else 1.0 - abs(a - b)
+
+
+class TestAppearance(unittest.TestCase):
+    """TargetLock takes its likeness and thresholds from the look it's given
+    (appearance.Colour or appearance.OSNet); its rules stay the same."""
+
+    def locked(self):
+        lock = TargetLock(appearance=StubLook())
+        lock.lock((1, WHOLE, 0.0), 0.0)
+        return lock
+
+    def test_default_uses_colour_thresholds(self):
+        lock = TargetLock()
+        self.assertEqual((lock.near, lock.far, lock.margin), (LOOK_NEAR, LOOK_FAR, LOOK_MARGIN))
+
+    def test_stub_decides_near(self):
+        # Their number is gone; a new number where they just were: the look's near threshold.
+        self.assertIsNotNone(self.locked().update([(2, WHOLE, 0.15)], 0.5))   # likeness 0.85
+        self.assertIsNone(self.locked().update([(2, WHOLE, 0.3)], 0.5))       # 0.7 < 0.8
+
+    def test_stub_decides_far(self):
+        # Unseen past NEAR_GAP_S: a box anywhere needs the look's far threshold.
+        elsewhere = (100.0, 120.0, 260.0, 690.0)
+        self.assertIsNone(self.locked().update([(3, elsewhere, 0.15)], 3.0))     # 0.85 < 0.9
+        self.assertIsNotNone(self.locked().update([(3, elsewhere, 0.05)], 3.0))  # 0.95
+
+    def test_clear_keeps_the_appearance(self):
+        lock = self.locked()
+        lock.clear()
+        self.assertEqual(lock.far, 0.9)
 
 
 if __name__ == "__main__":

@@ -142,7 +142,15 @@ def look(image, box):
 
 
 class TargetLock:
-    def __init__(self):
+    def __init__(self, appearance=None):
+        """appearance: the look that tells people apart (appearance.Colour or
+        appearance.OSNet): its similarity(a, b) and its near, far and margin
+        thresholds. None: this module's colour histograms and thresholds."""
+        a = appearance
+        self.near = a.near if a is not None else LOOK_NEAR
+        self.far = a.far if a is not None else LOOK_FAR
+        self.margin = a.margin if a is not None else LOOK_MARGIN
+        self._similarity = a.similarity if a is not None else similarity
         self.clear()
 
     def clear(self):
@@ -174,7 +182,7 @@ class TargetLock:
         views = [v for v in (self.first_look, *self.gallery) if v is not None]
         if look_ is None or not views:
             return None
-        return max(similarity(look_, v) for v in views)
+        return max(self._similarity(look_, v) for v in views)
 
     def update(self, people, now, plausible=None):
         """Their box in this frame of people [(track_id, box, look), ...], or None.
@@ -203,9 +211,9 @@ class TargetLock:
                             and inside(p[1], where) >= MEMBER_INSIDE
                             and area(p[1]) <= PART_AREA * area(where)
                             and feet_agree(p[1], anchor[1], FEET_SLACK)
-                            and _passes(like[id(p)], LOOK_NEAR)]
+                            and _passes(like[id(p)], self.near)]
         a_like = like[id(anchor)]
-        if _passes(a_like, LOOK_NEAR) and now - self.sampled_at >= GALLERY_EVERY_S \
+        if _passes(a_like, self.near) and now - self.sampled_at >= GALLERY_EVERY_S \
                 and anchor[2] is not None:
             self.gallery.append(anchor[2])
             self.sampled_at = now
@@ -233,13 +241,13 @@ class TargetLock:
             people = [p for p in people if p is not same]
             same = None
         if same is not None:
-            if _passes(like[id(same)], LOOK_NEAR):
+            if _passes(like[id(same)], self.near):
                 return same
             # Doesn't look like them: numbers swapped? Take a clear look-alike close by.
             near = self._near(gap)
             swaps = [p for p in people if p is not same and centre_in(p[1], near)
                      and feet_agree(p[1], self.box, FEET_SLACK + FEET_SLACK_PER_S * gap)
-                     and _passes(like[id(p)], LOOK_FAR, unknown=False) and ok(p[1])]
+                     and _passes(like[id(p)], self.far, unknown=False) and ok(p[1])]
             return max(swaps, key=lambda p: like[id(p)], default=same)
         if gap <= NEAR_GAP_S:
             near, was = self._near(gap), grow(self.box, MEMBER_GROW)
@@ -249,11 +257,11 @@ class TargetLock:
                 if p[0] in self.others or not centre_in(p[1], near) or not ok(p[1]):
                     return False
                 if p[0] in self.bits:                    # one of their own boxes
-                    return _passes(like[id(p)], LOOK_NEAR)
+                    return _passes(like[id(p)], self.near)
                 if not feet_agree(p[1], self.box, slack):
                     return False
                 where_they_were = inside(p[1], was) >= 0.5
-                return _passes(like[id(p)], LOOK_NEAR if where_they_were else LOOK_FAR,
+                return _passes(like[id(p)], self.near if where_they_were else self.far,
                                unknown=where_they_were)
 
             close = [p for p in people if could_be_them(p)]
@@ -263,7 +271,7 @@ class TargetLock:
         strangers = [p for p in people if p[0] not in self.others and like[id(p)] is not None
                      and ok(p[1])]
         ranked = sorted((like[id(p)] for p in strangers), reverse=True)
-        if not ranked or ranked[0] < LOOK_FAR or (len(ranked) > 1 and ranked[0] - ranked[1] < LOOK_MARGIN):
+        if not ranked or ranked[0] < self.far or (len(ranked) > 1 and ranked[0] - ranked[1] < self.margin):
             return None
         return next(p for p in strangers if like[id(p)] == ranked[0])
 
@@ -276,7 +284,7 @@ class TargetLock:
                   and inside(anchor[1], p[1]) >= FRAGMENT_INSIDE
                   and _height(anchor[1]) <= PART_HEIGHT * _height(p[1])
                   and (p[0] in self.bits or feet_agree(p[1], anchor[1], FEET_SLACK))
-                  and _passes(like[id(p)], LOOK_NEAR)]
+                  and _passes(like[id(p)], self.near)]
         return min(around, key=lambda p: area(p[1]), default=anchor)
 
 
