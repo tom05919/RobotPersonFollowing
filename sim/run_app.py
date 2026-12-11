@@ -111,6 +111,7 @@ def run(scene_name, seed=0, record=True, device="mps"):
     clicked, frame_id, tries = False, 0, 0
     dropped_at = None
     video = Video(OUT / f"{scene_name}_s{seed}.mp4") if record else None
+    log = FrameLog(OUT / f"{scene_name}_s{seed}.csv", scene) if record else None
     truth_of = {}
     while world.t < scene.seconds - 1e-9:
         world.advance(CONTROL_DT)
@@ -142,6 +143,8 @@ def run(scene_name, seed=0, record=True, device="mps"):
             if clicked and not app.follow and dropped_at is None:
                 dropped_at = t
             app.publish_world(t)
+            if log:
+                log.add(app, world, t, taken, people)
             if video:
                 video.add(fp.draw(image.copy(), app.shown, app.view, app.follow),
                           topdown(app.feed.latest(), scene, world, t, app))
@@ -151,6 +154,8 @@ def run(scene_name, seed=0, record=True, device="mps"):
             break
     if video:
         video.close()
+    if log:
+        log.close()
     probe = types.SimpleNamespace(estimates=estimates, step_s=step_s, beacon_readings=0, inner=app.stack)
     out = ev.score(scene, world, probe)
     out.update(scene=scene_name, seed=seed, clicked=clicked, dropped_at=dropped_at, frames=frame_id,
@@ -159,6 +164,54 @@ def run(scene_name, seed=0, record=True, device="mps"):
 
 
 # ---- recording ------------------------------------------------------------------
+
+class FrameLog:
+    """The app's own per-frame log (follow_person.LOG_COLUMNS, as on the robot),
+    plus the truth: where each person and the robot really are, which person
+    the app's box is on, and every tracked box."""
+
+    def __init__(self, path, scene):
+        import csv
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.file = open(self.path, "w", newline="")
+        self.csv = csv.writer(self.file)
+        n = len(scene.people)
+        self.csv.writerow(fp.LOG_COLUMNS + ["taken", "range_source", "det_range", "lock_members",
+                                            "box_on_person", "true_x", "true_y", "true_heading_deg"]
+                          + [f"p{i}_{c}" for i in range(n) for c in ("x", "y")] + ["tracks"])
+
+    def add(self, app, world, t, taken, people):
+        st, cam = app.stack, world.camera
+        det = st.tracker.detection if st is not None else None
+        box = app.view["box"]
+        on = None
+        if box is not None:                     # which person the app's box covers most of
+            best = 0.0
+            for i, r in enumerate(world.scene.people):
+                x, y, _, _ = r.state(taken)
+                u, v = cam.project([[x, y, 0.0], [x, y, 1.75]])
+                if not np.all(np.isfinite(u)):
+                    continue
+                half = 0.25 * abs(v[0] - v[1]) / 1.75
+                tb = (min(u) - half, min(v), max(u) + half, max(v))
+                w = min(box[2], tb[2]) - max(box[0], tb[0])
+                h = min(box[3], tb[3]) - max(box[1], tb[1])
+                cover = w * h / max((box[2] - box[0]) * (box[3] - box[1]), 1.0) if w > 0 and h > 0 else 0.0
+                if cover > best:
+                    best, on = cover, i
+        pose = world.pose()
+        truth = [f"{c:.3f}" for r in world.scene.people for c in r.state(t)[:2]]
+        tracks = ";".join(f"{i}:{int(b[0])},{int(b[1])},{int(b[2])},{int(b[3])}" for i, b, _ in people)
+        self.csv.writerow(app.log_row(t) + [f"{taken:.3f}", det.range_source if det else None,
+                          f"{det.range:.2f}" if det is not None and det.range is not None else None,
+                          ",".join(map(str, sorted(app.target.members))), on,
+                          f"{pose.x:.3f}", f"{pose.y:.3f}", f"{math.degrees(pose.heading):.1f}"]
+                          + truth + [tracks])
+
+    def close(self):
+        self.file.close()
+
 
 class Video:
     """H.264 through ffmpeg (QuickTime plays it); frames at the camera's rate."""
