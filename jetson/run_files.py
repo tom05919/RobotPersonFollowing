@@ -10,6 +10,8 @@ reid_compare.py (Mac or Jetson). One folder per run:
       boxes.csv        frame, track_id, x1, y1, x2, y2, conf (YOLO + BoT-SORT, as the app sees them)
       telemetry.csv    t, then link.COLUMNS: every 5 ms row from the robot, if it was connected
       labels.csv       frame, x, y: who the target is (label_run.py); x empty = not in view
+      lock.csv         frame, x1, y1, x2, y2: the box the follow app chose (follow_person.py
+                       --record); empty = none. Runs from record_run.py have no choices in it
 
 Every file is plain CSV or JSON so a run can be read without this module.
 Scans (LD19) get their own scans.csv here once the LiDAR reader exists.
@@ -17,12 +19,15 @@ Pure Python apart from read_frame() (OpenCV).
 """
 import csv
 import json
+import queue
 import threading
 from pathlib import Path
 
 FRAME_COLUMNS = ["frame", "t", "inference_ms"]
 BOX_COLUMNS = ["frame", "track_id", "x1", "y1", "x2", "y2", "conf"]
 LABEL_COLUMNS = ["frame", "x", "y"]
+LOCK_COLUMNS = ["frame", "x1", "y1", "x2", "y2"]
+SAVE_QUEUE = 90                            # frames waiting for the disk (3 s at 30 fps)
 
 
 def frame_path(run, frame):
@@ -43,6 +48,7 @@ class RunWriter:
         self._files = []
         self._frames = self._open("frames.csv", FRAME_COLUMNS)
         self._boxes = self._open("boxes.csv", BOX_COLUMNS)
+        self._locks = self._open("lock.csv", LOCK_COLUMNS)
         self.telemetry_columns = list(telemetry_columns or [])
         self._telemetry = (self._open("telemetry.csv", ["t"] + self.telemetry_columns)
                            if telemetry_columns else None)
@@ -67,6 +73,12 @@ class RunWriter:
                                       "" if conf is None else f"{conf:.3f}"])
             self.frames += 1
             self.boxes += len(boxes)
+
+    def lock(self, frame, box):
+        """The box the follow app chose in this frame, or None."""
+        with self._lock:
+            self._locks.writerow([frame] + (["", "", "", ""] if box is None
+                                            else [f"{v:.1f}" for v in box]))
 
     def telemetry(self, t, row):
         """One telemetry row (a dict from link.parse_line) seen at time t."""
@@ -112,6 +124,7 @@ class Run:
             self.boxes.setdefault(int(r["frame"]), []).append(
                 (_num(r["track_id"], int), box, _num(r["conf"])))
         self.labels = read_labels(self.run)
+        self.lock = read_lock(self.run)
         self.size = tuple(self.meta.get("frame_size", (1280, 720)))
 
     def times(self):
@@ -123,6 +136,15 @@ class Run:
         if image is None:
             raise FileNotFoundError(frame_path(self.run, frame))
         return image
+
+
+def read_lock(run):
+    """{frame: (x1, y1, x2, y2) or None} from lock.csv; {} if the run has none."""
+    path = Path(run) / "lock.csv"
+    if not path.exists():
+        return {}
+    return {int(r["frame"]): (None if r["x1"] == "" else tuple(float(r[k]) for k in ("x1", "y1", "x2", "y2")))
+            for r in _rows(path)}
 
 
 def read_labels(run):
@@ -142,3 +164,35 @@ def write_labels(run, labels):
         for frame in sorted(labels):
             p = labels[frame]
             w.writerow([frame, "", ""] if p is None else [frame, f"{p[0]:.1f}", f"{p[1]:.1f}"])
+
+
+class FrameSaver:
+    """Writes JPEGs in a thread so the camera loop keeps its pace."""
+
+    def __init__(self, run, quality):
+        import cv2
+        self.cv2, self.run, self.params = cv2, run, [cv2.IMWRITE_JPEG_QUALITY, quality]
+        self.queue = queue.Queue(maxsize=SAVE_QUEUE)
+        self.dropped = 0
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def put(self, frame, image):
+        try:
+            self.queue.put_nowait((frame, image))
+            return True
+        except queue.Full:
+            self.dropped += 1
+            return False
+
+    def _run(self):
+        while True:
+            item = self.queue.get()
+            if item is None:
+                return
+            frame, image = item
+            self.cv2.imwrite(str(frame_path(self.run, frame)), image, self.params)
+
+    def close(self):
+        self.queue.put(None)
+        self.thread.join()

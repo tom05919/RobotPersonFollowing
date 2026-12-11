@@ -330,6 +330,76 @@ class TestLookChoice(unittest.TestCase):
         self.assertEqual(app.target.far, 0.9)
 
 
+def _real_cv2():
+    try:
+        import cv2
+        return hasattr(cv2, "imwrite")
+    except ImportError:
+        return False
+
+
+@unittest.skipUnless(_real_cv2(), "needs OpenCV to write the frames")
+class TestSessionRecorder(unittest.TestCase):
+    """--record: each follow session (Follow on to Follow off) becomes a run folder."""
+
+    def setUp(self):
+        import tempfile
+        import numpy as np
+        self.tmp = tempfile.TemporaryDirectory()
+        self.runs = Path(self.tmp.name)
+        self.image = np.zeros((48, 64, 3), dtype=np.uint8)
+        self.rec = follow_person.SessionRecorder(self.runs, {"look": "colour"}, ["tick"])
+        self.frame_id = 0
+
+    def tearDown(self):
+        self.rec.close()
+        self.tmp.cleanup()
+
+    def frame(self, following):
+        self.frame_id += 1
+        self.rec.frame(self.frame_id, 0.1 * self.frame_id, self.image, [(3, (1.0, 2.0, 30.0, 40.0), 0.9)],
+                       25.0, (1.0, 2.0, 30.0, 40.0), following)
+
+    def folders(self):
+        return sorted(p for p in self.runs.iterdir() if p.is_dir())
+
+    def test_records_only_while_following(self):
+        for following in (False, True, True, False, True):
+            self.frame(following)
+        self.rec.close()
+        runs = self.folders()
+        self.assertEqual(len(runs), 2)
+        first = min(runs, key=lambda p: int(p.name.rsplit("_", 1)[1]))
+        self.assertEqual(len((first / "frames.csv").read_text().splitlines()), 3)   # header + 2
+        self.assertEqual(len((first / "lock.csv").read_text().splitlines()), 3)
+
+    def test_run_names_unique_within_a_second(self):
+        for following in (True, False, True):
+            self.frame(following)
+        self.rec.close()
+        self.assertEqual(len(self.folders()), 2)
+
+    def test_telemetry_only_while_open(self):
+        self.rec.telemetry(0.0, {"tick": 1})       # no run open: dropped
+        self.frame(True)
+        self.rec.telemetry(0.2, {"tick": 2})
+        self.rec.close()
+        (run,) = self.folders()
+        self.assertEqual(len((run / "telemetry.csv").read_text().splitlines()), 2)  # header + 1
+
+    def test_close_finishes_the_run(self):
+        self.frame(True)
+        self.frame(True)
+        self.assertIsNotNone(self.rec.path)
+        self.rec.close()
+        self.assertIsNone(self.rec.path)
+        (run,) = self.folders()
+        import json
+        self.assertEqual(json.loads((run / "meta.json").read_text())["frames"], 2)
+        self.assertTrue((run / "frames" / "000001.jpg").exists())
+        self.assertTrue((run / "frames" / "000002.jpg").exists())
+
+
 class TestStackFollower(unittest.TestCase):
     """--controller stack: the LD19's legs, the person filter, map, A*, RMPs."""
 

@@ -71,6 +71,22 @@ class RunFilesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(read_labels(d), {})
 
+    def test_lock_round_trip(self):
+        """lock.csv: the box the follow app chose each frame (None: none)."""
+        with tempfile.TemporaryDirectory() as d:
+            w = RunWriter(Path(d) / "r", {})
+            w.lock(1, (1, 2, 3, 4))
+            w.lock(2, None)
+            w.close()
+            self.assertEqual(Run(Path(d) / "r").lock, {1: (1.0, 2.0, 3.0, 4.0), 2: None})
+
+    def test_run_without_lock_csv(self):
+        """Runs from record_run.py before lock.csv existed still read."""
+        with tempfile.TemporaryDirectory() as d:
+            RunWriter(Path(d) / "r", {}).close()
+            (Path(d) / "r" / "lock.csv").unlink(missing_ok=True)
+            self.assertEqual(Run(Path(d) / "r").lock, {})
+
 
 class ReidCompareTest(unittest.TestCase):
     def test_outcomes(self):

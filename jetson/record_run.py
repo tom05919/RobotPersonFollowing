@@ -18,14 +18,12 @@ Copy a run to the Mac to label it (label_run.py):
     rsync -a jetson:carlab/runs/crossing_01 runs/
 """
 import argparse
-import queue
 import signal
 import sys
-import threading
 import time
 from pathlib import Path
 
-from run_files import RunWriter, frame_path
+from run_files import FrameSaver, RunWriter
 from platform_info import platform_info
 
 HERE = Path(__file__).resolve().parent
@@ -33,7 +31,6 @@ MODELS = HERE.parent / "models"
 RUNS = HERE.parent / "runs"                # ~/carlab/runs on the Jetson (not in git)
 PERSON = 0
 CAMERA, WIDTH, HEIGHT = 0, 1280, 720       # as follow_person.py
-SAVE_QUEUE = 90                            # frames waiting for the disk (3 s at 30 fps)
 
 
 def tracked_boxes(result):
@@ -45,38 +42,6 @@ def tracked_boxes(result):
     ids = boxes.id.tolist() if boxes.id is not None else [None] * len(boxes)
     return [(None if i is None else int(i), tuple(float(v) for v in box), float(c))
             for i, box, c in zip(ids, boxes.xyxy.tolist(), boxes.conf.tolist())]
-
-
-class FrameSaver:
-    """Writes JPEGs in a thread so the camera loop keeps its pace."""
-
-    def __init__(self, run, quality):
-        import cv2
-        self.cv2, self.run, self.params = cv2, run, [cv2.IMWRITE_JPEG_QUALITY, quality]
-        self.queue = queue.Queue(maxsize=SAVE_QUEUE)
-        self.dropped = 0
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
-
-    def put(self, frame, image):
-        try:
-            self.queue.put_nowait((frame, image))
-            return True
-        except queue.Full:
-            self.dropped += 1
-            return False
-
-    def _run(self):
-        while True:
-            item = self.queue.get()
-            if item is None:
-                return
-            frame, image = item
-            self.cv2.imwrite(str(frame_path(self.run, frame)), image, self.params)
-
-    def close(self):
-        self.queue.put(None)
-        self.thread.join()
 
 
 def main():

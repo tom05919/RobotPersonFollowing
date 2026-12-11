@@ -57,10 +57,13 @@ import topdown
 from camera import Camera, tailscale_ip
 from camera_lidar_calib import CameraLidarCalib
 from follow import FollowController, Target
-from link import RobotLink
+from link import COLUMNS as LINK_COLUMNS, RobotLink
 from odometry import TICK, Odometry
 from person import Sighting, freeze_looks
+from platform_info import platform_info
+from record_run import tracked_boxes
 from rmp import limit_speed
+from run_files import FrameSaver, RunWriter
 from stack import Stack, StackConfig
 from appearance import Colour, make as make_look
 from target_lock import TargetLock, whole_people
@@ -120,6 +123,63 @@ class TickClock:
         return tick * TICK + self.offset
 
 
+class SessionRecorder:
+    """--record: each follow session (Follow on to Follow off) saved as a run
+    folder in run_files.py's format, as record_run.py writes them plus lock.csv
+    (the box the app chose), so a slip can be watched (run_video.py) and
+    scored (label_run.py, reid_compare.py). Only while following, so the
+    always-on service doesn't fill the disk (about 60 MB a minute at 10 fps)."""
+
+    def __init__(self, runs_dir, meta, telemetry_columns, quality=85):
+        self.runs_dir, self.meta = Path(runs_dir), dict(meta)
+        self.telemetry_columns, self.quality = list(telemetry_columns), quality
+        self.writer = self.saver = None
+        self.lock = threading.Lock()       # telemetry comes in on the link's thread
+
+    @property
+    def path(self):
+        """The run being recorded, or None."""
+        return self.writer.run if self.writer is not None else None
+
+    def frame(self, frame_id, t, image, boxes, inference_ms, chosen_box, following):
+        """One processed frame. boxes: [(track_id or None, box, conf), ...] as the
+        tracker gave them; chosen_box: the app's box for the person, or None."""
+        if following and self.writer is None:
+            self._open(frame_id)
+        elif not following and self.writer is not None:
+            self.close()
+        if self.writer is not None and self.saver.put(frame_id, image):
+            self.writer.frame(frame_id, t, boxes, inference_ms)
+            self.writer.lock(frame_id, chosen_box)
+
+    def telemetry(self, t, row):
+        with self.lock:
+            if self.writer is not None:
+                self.writer.telemetry(t, row)
+
+    def _open(self, frame_id):
+        # The frame number keeps two sessions started in the same second apart.
+        name = f"follow_{time.strftime('%Y%m%d_%H%M%S')}_{frame_id}"
+        meta = dict(self.meta, started=time.strftime("%Y-%m-%d %H:%M:%S"))
+        with self.lock:
+            self.writer = RunWriter(self.runs_dir / name, meta, telemetry_columns=self.telemetry_columns)
+            self.saver = FrameSaver(self.writer.run, self.quality)
+        print(f"Recording to {self.writer.run}", flush=True)
+
+    def close(self):
+        """Finish the run being recorded, if any: frames on disk, counts in meta.json."""
+        with self.lock:
+            writer, saver = self.writer, self.saver
+            self.writer = self.saver = None
+        if writer is None:
+            return
+        saver.close()
+        writer.update_meta(frames=writer.frames, dropped_frames=saver.dropped,
+                           telemetry_rows=writer.telemetry_rows)
+        writer.close()
+        print(f"Saved {writer.frames} frames ({saver.dropped} dropped) to {writer.run}", flush=True)
+
+
 class Follower:
     """Selection, follow state and the robot link. One lock guards all of it,
     including every command sent, so commands never interleave."""
@@ -147,6 +207,7 @@ class Follower:
         self.note = ""                     # last thing worth telling the page
         self.frame_id = 0                  # id of the frame being processed now
         self.link = None
+        self.row_sink = None               # --record: SessionRecorder.telemetry(t, row)
         self.last_poll = 0.0               # when the page last asked for /status
         self.next_connect = 0.0
         self.link_error = None
@@ -197,6 +258,9 @@ class Follower:
         stack = self.stack
         if stack is not None and stack.gate is not None and "telemetry" in stack.gate.watchdog.limits:
             stack.gate.on_telemetry(row, now)
+        sink = self.row_sink
+        if sink is not None:
+            sink(now, row)
 
     def pose(self, now):
         """The robot's pose now (odometry; standing at the origin without a robot)."""
@@ -782,6 +846,11 @@ def main():
     parser.add_argument("--look", choices=("colour", "osnet"), default="colour",
                         help="how people are told apart: colour histograms, or OSNet-AIN embeddings "
                              "(needs models/osnet_ain_x1_0_msmt17.pth)")
+    parser.add_argument("--record", action="store_true",
+                        help="save each follow session (pictures, every box, the chosen box, "
+                             "telemetry) under --runs; run_video.py draws one")
+    parser.add_argument("--runs", type=Path, default=HERE.parent / "runs",
+                        help="where --record saves its runs")
     parser.add_argument("--record-world", action="store_true",
                         help="save every top-down snapshot to logs/topdown_*.jsonl")
     parser.add_argument("--map-dir", type=Path, default=LOGS / "maps",
@@ -823,6 +892,15 @@ def main():
     app = Follower(args)
     app.maybe_connect()
     camera = Camera(CAMERA, WIDTH, HEIGHT)
+    rec = None
+    if args.record:
+        rec = SessionRecorder(args.runs, {
+            "recorded_by": "follow_person.py --record", "frame_size": [WIDTH, HEIGHT],
+            "camera": CAMERA, "model": args.model, "tracker": args.tracker, "look": args.look,
+            "controller": args.controller, "condition": args.condition,
+            "platform": platform_info()}, LINK_COLUMNS)
+        app.row_sink = rec.telemetry
+        print(f"Recording each follow session under {args.runs}", flush=True)
     host = args.host or tailscale_ip()
     server = ThreadingHTTPServer((host, args.http_port), make_handler(app))
     server.daemon_threads = True
@@ -862,6 +940,9 @@ def main():
 
             with app.lock:
                 selected, follow, view, shown = app.selected, app.follow, dict(app.view), app.shown
+            if rec is not None:
+                rec.frame(frame_id, now, frame, tracked_boxes(result), result.speed["inference"],
+                          view["box"], follow)
             image = draw(frame.copy(), shown, view, follow)
             ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
             if ok:
@@ -875,6 +956,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if rec is not None:
+            rec.close()
         app.shutdown()
         log_file.close()
         print("Stopped", flush=True)
