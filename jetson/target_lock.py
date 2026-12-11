@@ -54,8 +54,11 @@ Pure numpy, so the sim and the tests run without a camera or torch.
 """
 import numpy as np
 
-COS_LO = 0.45            # GUESS: fitted on the sim in the plan's Task 4
-COS_HI = 0.85            # GUESS: fitted on the sim in the plan's Task 4
+# Fitted 2026-12-11 with reid_compare.py on the realistic sim's crossing and
+# bystander runs, seed 0 (logs/reid_band.md): other people's 90th percentile
+# cosine to the click, and the person's own 10th. Refit on recorded real runs.
+COS_LO = 0.41
+COS_HI = 0.84
 ACCEPT = 0.6             # evidence for a number to become them
 KEEP = 0.3               # evidence for the number carrying them to keep them
 NOT_THEM = 0.05          # a box scoring under this in a frame is never them in that frame
