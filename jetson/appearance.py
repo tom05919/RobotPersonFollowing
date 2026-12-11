@@ -45,7 +45,12 @@ class Colour:
 
 class OSNet:
     name = "osnet"
-    near, far, margin = 0.5, 0.7, 0.1      # GUESS: fitted on sim runs in the plan's Task 7
+    # Fitted 2026-12-11: reid_compare.py's matched acceptance on the realistic sim's
+    # crossing, bystander and lookalike runs, seed 0 (logs/reid_sim.md). Colour's
+    # thresholds let through nearly all of the target's own boxes there, so these sit
+    # at the bottom of OSNet's own scores, inside other people's (up to ~0.46). The
+    # sim check failed with them (crossing seed 2), so OSNet is not the default.
+    near, far, margin = 0.43, 0.43, 0.27
     MIN_SIDE_PX = 8                        # smaller crops get no look, as look() does
     WIDTH, HEIGHT = 128, 256               # the network's input, as it was trained
     MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)    # ImageNet, RGB
