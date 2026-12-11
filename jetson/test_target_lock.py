@@ -91,6 +91,15 @@ class TestTargetLock(unittest.TestCase):
         self.assertEqual(got, WHOLE)
         self.assertEqual(lock.track_id, 8)
 
+    def test_the_box_carrying_me_is_kept_apart_from_my_parts(self):
+        # The union of my parts can take in someone stepping out from behind
+        # me (seen in the sim, lookalike seed 1); where I am is the box
+        # carrying me.
+        beside = (500.0, 300.0, 600.0, 690.0)                 # half in my box, half out
+        self.update([(1, WHOLE, ME), (3, beside, ME)])
+        self.assertEqual(self.lock.carrier, WHOLE)
+        self.assertIsNone(TargetLock().carrier)
+
     def test_clicked_on_a_leg_moves_to_my_whole_box_even_if_the_legs_stop_short(self):
         # Clicked when only my legs were boxed (ending 9% of me above my feet).
         h = WHOLE[3] - WHOLE[1]
@@ -227,6 +236,28 @@ class TestTargetLock(unittest.TestCase):
         behind = person_box(2.8, cx=600)
         for i in range(30):                                    # I'm hidden; they're still there
             self.assertIsNone(self.update([(3, behind, STRANGER_IN_JEANS)]), f"frame {i}")
+
+    def test_an_implausible_box_never_carries_me(self):
+        # The world model says I can't be there (seen in the sim, crossing,
+        # 2026-12-10: my number moved onto someone passing close in front, who
+        # looked 0.96 like me by colour).
+        far = person_box(1.0, cx=150)
+        not_far = lambda box: box != far
+        self.assertIsNone(self.lock.update([(1, far, ME)], self.clock.tick(), plausible=not_far))
+        self.assertEqual(self.lock.box, WHOLE)                 # still where it last saw me
+        self.assertIsNone(self.lock.update([(1, far, ME), (7, far, ME)], self.clock.tick(),
+                                           plausible=not_far))
+
+    def test_with_my_number_elsewhere_a_box_where_i_am_carries_me(self):
+        far = person_box(1.0, cx=150)
+        got = self.lock.update([(1, far, ME), (5, WHOLE, ME)], self.clock.tick(),
+                               plausible=lambda box: box != far)
+        self.assertEqual(got, WHOLE)
+        self.assertEqual(self.lock.track_id, 5)
+
+    def test_without_a_check_my_number_still_carries_me(self):
+        far = person_box(1.0, cx=150)
+        self.assertEqual(self.update([(1, far, ME)]), far)
 
     def test_lets_go_after_a_long_time_lost(self):
         self.update([], seconds=LOST_S + 0.5)

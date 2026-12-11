@@ -354,7 +354,8 @@ class Follower:
                 if self.target.locked:
                     freeze_looks(self.target, people)   # no new looks while someone overlaps them
             was = self.target.track_id
-            box = self.target.update(people, now)
+            plausible = self._plausible(now, frame_w, frame_h) if self.stack is not None else None
+            box = self.target.update(people, now, plausible=plausible)
             if was is not None and not self.target.locked:
                 self.note = f"lost #{was} for too long: click them again"
                 self.follow = False
@@ -429,6 +430,23 @@ class Follower:
         self.lidar_count = lidar.scans
         self.stack.on_scan(lidar.latest, pose_at=self._pose_at)
 
+    def _plausible(self, now, frame_w, frame_h):
+        """plausible(box) for TargetLock: could the person be in that box, by
+        where the stack's estimate says they are (PersonTracker.plausible)?
+        Caller holds the lock."""
+        a, st = self.args, self.stack
+        if not st.tracker.started:
+            return None
+        pose = self.pose(now)
+        legs = st.legs_now(pose)
+
+        def plausible(box):
+            d = geometry.distance_m(box, frame_w, frame_h, a.hfov, a.cam_height, a.pitch)
+            bound = geometry.closer_than(box, frame_w, frame_h, a.hfov, a.cam_height, a.pitch)
+            s = Sighting(self._robot_bearing(box, d, frame_w), d, range_bound=bound)
+            return st.tracker.plausible(now, pose, s, legs)
+        return plausible
+
     def _robot_bearing(self, box, distance, frame_w):
         """Box -> direction from the axle (rad, robot frame), through the
         camera-to-LiDAR calibration when there is one."""
@@ -443,8 +461,10 @@ class Follower:
         a = self.args
         target = None
         if box is not None:
-            target = Sighting(self._robot_bearing(box, distance, frame_w), distance,
-                              self.target.track_id, None)
+            # The direction to the box carrying them, not to the union of
+            # their parts, which can take in someone stepping out from behind.
+            target = Sighting(self._robot_bearing(self.target.carrier or box, distance, frame_w),
+                              distance, self.target.track_id, None)
         others = []
         for tid, obox, _ in whole_people(people):
             if tid in self.target.members:

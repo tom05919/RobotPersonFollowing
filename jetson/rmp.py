@@ -175,6 +175,9 @@ class RMPParams:
     ped_damp: float = 2.0
     ped_damp_len: float = 0.2
     ped_weight: float = 3.0
+    ped_steer_speed: float = 0.15  # m/s: steering round someone (at the control point) fades in up
+                                   # to this forward speed. Turning on the spot moves no part of the
+                                   # robot out of their way; it only turns the camera off the person
     target_reach: float = 0.12  # the followed person: only a last-moment push
     # face
     face_gain: float = 2.0      # 1/s, wanted turn rate per radian off
@@ -355,6 +358,7 @@ class RMPNavigator:
                 terms[name] = (x, m, a)
 
         # 3. moving people, by relative velocity.
+        steer = _clamp(self.speed / P.ped_steer_speed, 0.0, 1.0)
         for k, mv in enumerate(movers):
             q = np.array([mv.x, mv.y])
             w = np.array([mv.vx, mv.vy])
@@ -373,6 +377,8 @@ class RMPNavigator:
                 xd = float(j @ pd - nrm @ w)
                 m, a = collision_rmp(x, xd, reach, P.ped_push, P.ped_push_len,
                                      P.ped_damp, P.ped_damp_len, P.ped_weight)
+                if name == 'ped_point':
+                    m *= steer
                 blend.add_1d(m, a, j)
                 terms[f'{name}{k}'] = (x, m, a)
 

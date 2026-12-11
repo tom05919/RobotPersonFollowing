@@ -34,6 +34,9 @@ TargetLock follows the person instead of the number:
 - if the box carrying them stops looking like them (two people crossed and
   the tracker swapped their numbers), a box close by that looks clearly like
   them carries them on;
+- with the stack, a box where its estimate says they can't be (another
+  direction, or much nearer or further) never carries them, whatever its
+  number or look (update()'s plausible: PersonTracker.plausible());
 - after LOST_S without them it lets go: click them again.
 
 Pure Python and numpy, so the sim and the tests run without a camera; look()
@@ -144,7 +147,8 @@ class TargetLock:
 
     def clear(self):
         self.track_id = None          # tracker number carrying them now
-        self.box = None               # their box, the last time they were seen
+        self.box = None               # their box, the last time they were seen (with their parts)
+        self.carrier = None           # ... the one box carrying them then: where they are
         self.seen_at = None
         self.members = set()          # tracker numbers that were part of them this frame
         self.bits = set()             # tracker numbers that first turned up inside their box
@@ -161,6 +165,7 @@ class TargetLock:
         """Start following person (track_id, box, look), seen at time now."""
         self.clear()
         self.track_id, self.box, self.first_look = person
+        self.carrier = self.box
         self.seen_at, self.sampled_at = now, now
         self.members = {self.track_id}
 
@@ -171,8 +176,11 @@ class TargetLock:
             return None
         return max(similarity(look_, v) for v in views)
 
-    def update(self, people, now):
-        """Their box in this frame of people [(track_id, box, look), ...], or None."""
+    def update(self, people, now, plausible=None):
+        """Their box in this frame of people [(track_id, box, look), ...], or None.
+        plausible(box) -> bool: whether they could be in that box, by where the
+        world model says they are (Follower's, from the stack). A box it rules
+        out never carries them, whatever its number or look."""
         self.members = set()
         if not self.locked:
             return None
@@ -181,7 +189,8 @@ class TargetLock:
             self.clear()
             return None
         like = {id(p): self.likeness(p[2]) for p in people}
-        anchor = self._anchor(people, like, gap)
+        ok = plausible or (lambda box: True)
+        anchor = self._anchor(people, like, gap, ok)
         if anchor is None:
             return None
         anchor = self._whole(anchor, people, like)
@@ -202,6 +211,7 @@ class TargetLock:
             self.sampled_at = now
         self.track_id, self.seen_at = anchor[0], now
         self.box = union([p[1] for p in parts])
+        self.carrier = anchor[1]
         self.members = {p[0] for p in parts}
         self.others.discard(anchor[0])                 # moved to the whole of them, or a swap
         whose = grow(self.box, MEMBER_GROW)
@@ -214,9 +224,14 @@ class TargetLock:
     def _near(self, gap):
         return grow(self.box, NEAR_GROW + NEAR_GROW_PER_S * gap)
 
-    def _anchor(self, people, like, gap):
+    def _anchor(self, people, like, gap, ok):
         """The box carrying them this frame, or None."""
         same = next((p for p in people if p[0] == self.track_id), None)
+        if same is not None and not ok(same[1]):
+            # Their number is on someone where they can't be (the tracker moved
+            # it onto someone passing): look for them as if it were gone.
+            people = [p for p in people if p is not same]
+            same = None
         if same is not None:
             if _passes(like[id(same)], LOOK_NEAR):
                 return same
@@ -224,14 +239,14 @@ class TargetLock:
             near = self._near(gap)
             swaps = [p for p in people if p is not same and centre_in(p[1], near)
                      and feet_agree(p[1], self.box, FEET_SLACK + FEET_SLACK_PER_S * gap)
-                     and _passes(like[id(p)], LOOK_FAR, unknown=False)]
+                     and _passes(like[id(p)], LOOK_FAR, unknown=False) and ok(p[1])]
             return max(swaps, key=lambda p: like[id(p)], default=same)
         if gap <= NEAR_GAP_S:
             near, was = self._near(gap), grow(self.box, MEMBER_GROW)
             slack = FEET_SLACK + FEET_SLACK_PER_S * gap
 
             def could_be_them(p):
-                if p[0] in self.others or not centre_in(p[1], near):
+                if p[0] in self.others or not centre_in(p[1], near) or not ok(p[1]):
                     return False
                 if p[0] in self.bits:                    # one of their own boxes
                     return _passes(like[id(p)], LOOK_NEAR)
@@ -245,7 +260,8 @@ class TargetLock:
             # Most like them; then the one overlapping where they were most.
             return max(close, key=lambda p: (like[id(p)] or 0.0, inside(p[1], self.box)),
                        default=None)
-        strangers = [p for p in people if p[0] not in self.others and like[id(p)] is not None]
+        strangers = [p for p in people if p[0] not in self.others and like[id(p)] is not None
+                     and ok(p[1])]
         ranked = sorted((like[id(p)] for p in strangers), reverse=True)
         if not ranked or ranked[0] < LOOK_FAR or (len(ranked) > 1 and ranked[0] - ranked[1] < LOOK_MARGIN):
             return None

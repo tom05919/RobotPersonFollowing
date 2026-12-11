@@ -235,6 +235,16 @@ class TestPeople(unittest.TestCase):
         self.assertGreater(closest[0], 0.1)
         self.assertLess(math.hypot(pose.x - 4.0, pose.y), 0.25)
 
+    def test_a_pedestrian_at_the_point_does_not_spin_a_stopped_robot(self):
+        # Seen in the sim (crossing, 2026-12-10): someone walked across 10 cm
+        # from the control point while the safety gate held the robot still,
+        # and it spun 120 deg/s away from the person it was following. Turning
+        # on the spot moves no part of the robot out of their way.
+        nav = RMPNavigator()
+        cmd = nav.update(Pose2D(0.0), Goal('follow', 1.0, 0.0), DT,
+                         people=[Mover(0.2, 0.12, 0.0, -0.6)])
+        self.assertLess(abs(cmd.turn_dps), 10.0)
+
     def test_follow_set_point_reachable_next_to_person(self):
         # Person standing 2 m ahead; goal is the 0.5 m set point.
         per = person_at(2.0, 0.0)

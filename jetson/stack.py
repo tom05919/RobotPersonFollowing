@@ -156,7 +156,8 @@ class Stack:
         self.status = "idle"
         self.command = Command.stop()
         self._poses = []
-        self._pending_legs = None       # (t, [odom xy and legs count]) from the newest scan
+        self._pending_legs = None       # (t, [(odom xy, leg piece)], the same on wall cells) from the newest scan
+        self._scan_legs = []            # every leg piece of the newest scan, (odom xy, piece)
         if self.cfg.use_gate and self.cfg.condition >= 3:
             now = 0.0 if t is None else t
             self.gate = SafetyGate(now, use_scan=True, use_camera=False,
@@ -212,9 +213,12 @@ class Stack:
         # the next camera frame.
         legs = detect_people(_shifted(clean, self.cfg.lidar_offset))
         odom = [(tuple(pose.to_odom((c.x, c.y))), c) for c in legs]
+        self._scan_legs = list(odom)
         # Pieces on cells the map already holds as walls are walls: dropped,
         # and mapped as usual. The rest may be people, so they stay out of
-        # the map below.
+        # the map below. (The camera's reading may still match a dropped one:
+        # see PersonTracker.update's wall_legs.)
+        walled = [(xy, c) for xy, c in odom if self._on_wall(xy)]
         odom = [(xy, c) for xy, c in odom if not self._on_wall(xy)]
         all_legs = [xy for xy, _ in odom]
         if self.gate is not None:
@@ -240,8 +244,16 @@ class Stack:
             # Checked again on the updated map: a door jamb first seen edge-on
             # in this very scan now has its wall cells next to it (two hits
             # or more, so a person seen once never counts).
+            walled += [(xy, c) for xy, c in odom if self._on_wall(xy, WALL_LOG_ODDS_AFTER)]
             odom = [(xy, c) for xy, c in odom if not self._on_wall(xy, WALL_LOG_ODDS_AFTER)]
-        self._pending_legs = (end_t, odom)
+        # Only a pair of legs on a wall may be a person mapped while unseen; a
+        # single piece there is a door jamb or a wall edge.
+        walled = [(xy, c) for xy, c in walled if c.legs == 2]
+        self._pending_legs = (end_t, odom, walled)
+
+    def legs_now(self, pose):
+        """Every leg piece of the newest scan, wall or not, in the robot frame at pose."""
+        return [_to_robot(pose, xy, c) for xy, c in self._scan_legs]
 
     def _on_wall(self, xy, log_odds=None):
         """A leg-sized piece on a cell the map already holds as a wall (a door
@@ -294,17 +306,21 @@ class Stack:
         if self.cfg.condition == 1:
             return self._direct(frame, target, dt)
 
-        legs = None
+        legs, wall_legs = None, ()
         pending = self._pending_legs
         if pending is not None and (frame or t - pending[0] > LEGS_WAIT_S):
             legs = [_to_robot(pose, xy, c) for xy, c in pending[1]]
+            wall_legs = [_to_robot(pose, xy, c) for xy, c in pending[2]]
             self._pending_legs = None
         if frame or legs is not None:
             if not frame:
                 target, others = None, ()
             if target is not None and legs:
                 legs = self._gate_target_legs(t, pose, target, legs)
-            est = self.tracker.update(t, pose, target=target, others=others, legs=legs)
+            if target is not None and wall_legs:
+                wall_legs = self._gate_target_legs(t, pose, target, wall_legs)
+            est = self.tracker.update(t, pose, target=target, others=others, legs=legs,
+                                      wall_legs=wall_legs)
             self.others = list(self.tracker.others)
         else:
             est = self.tracker.update(t, pose) if self.tracker.started else None

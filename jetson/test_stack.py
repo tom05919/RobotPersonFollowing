@@ -67,6 +67,33 @@ class TestStack(unittest.TestCase):
         self.assertFalse(any(math.dist(xy, post) < 0.2 for xy in kept))
         self.assertTrue(any(math.dist(xy, (2.0, 0.0)) < 0.2 for xy in kept))
 
+    def test_their_legs_mapped_as_wall_while_unseen_still_range_them(self):
+        # Seen in the sim (blind corner, 2026-12-10): standing still out of the
+        # camera's view and away from the estimate, their legs went into the
+        # map as wall; seen again, every leg piece of theirs was dropped as
+        # wall, so the estimate hopped between a wall and the box's range.
+        s = Stack(config(3))
+        there = (2.0, 1.0)
+
+        def step(t, person_xy, seen):
+            pose = Pose2D(t=t)
+            s._remember_pose(pose)
+            s.on_scan(fake_scan.scan(circles=fake_scan.person(*person_xy), t0=t - 0.1))
+            target = Sighting(bearing=math.atan2(person_xy[1], person_xy[0]),
+                              box_range=math.hypot(*person_xy) * 1.2, track_id=1,
+                              likeness=0.9) if seen else None
+            s.update(t, pose, 0.1, frame=True, target=target)
+
+        for k in range(10):                     # followed at (2, -1)
+            step(k * 0.1, (2.0, -1.0), True)
+        for k in range(10, 40):                 # walked off unseen; stands at (2, 1)
+            step(k * 0.1, there, False)
+        self.assertTrue(s._on_wall(there))                     # mapped as wall
+        for k in range(40, 50):                 # the camera has them again
+            step(k * 0.1, there, True)
+        self.assertEqual(s.tracker.detection.range_source, "legs")
+        self.assertLess(math.dist(s.estimate.xy, there), 0.15)
+
     def test_turns_toward_a_person_on_the_left(self):
         s = Stack(config(3))
         cmd = run(s, 1.0, person_xy=(1.0, 1.0))
