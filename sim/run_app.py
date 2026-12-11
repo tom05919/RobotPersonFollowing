@@ -127,7 +127,9 @@ def run(scene_name, seed=0, record=True, device="mps"):
             result = model.track(image, persist=True, classes=[fp.PERSON], tracker=str(TRACKER),
                                  device=device, verbose=False)[0]
             frame_id += 1
-            people = [(i, box, fp.look(image, box)) for i, box in fp.track_boxes(result)]
+            boxes = fp.track_boxes(result)
+            looks = app.appearance.looks(image, [b for _, b in boxes])
+            people = [(i, b, lk) for (i, b), lk in zip(boxes, looks)]
             app.status()                            # the page polls
             app.step(frame_id, t, people, sc.W, sc.H, 1 / sw.CAMERA_FPS, sw.CAMERA_FPS, tilt)
             step_s.append(time.perf_counter() - t0)

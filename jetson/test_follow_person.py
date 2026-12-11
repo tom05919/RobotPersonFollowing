@@ -312,6 +312,24 @@ class FakeLidar:
         pass
 
 
+class TestLookChoice(unittest.TestCase):
+    """--look: the app tells people apart by the look it's given (appearance.py)."""
+
+    ARGS = dict(dry_run=False, port=None, hfov=100.0, cam_height=0.4, pitch=0.0)
+
+    def test_default_look_is_colour(self):
+        from appearance import Colour
+        app = follow_person.Follower(argparse.Namespace(**self.ARGS))
+        self.assertIsInstance(app.appearance, Colour)
+
+    def test_uses_the_look_given(self):
+        class Stub:
+            name, near, far, margin = "stub", 0.8, 0.9, 0.05
+            similarity = staticmethod(lambda a, b: None)
+        app = follow_person.Follower(argparse.Namespace(appearance=Stub(), **self.ARGS))
+        self.assertEqual(app.target.far, 0.9)
+
+
 class TestStackFollower(unittest.TestCase):
     """--controller stack: the LD19's legs, the person filter, map, A*, RMPs."""
 

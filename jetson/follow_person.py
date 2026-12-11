@@ -62,7 +62,8 @@ from odometry import TICK, Odometry
 from person import Sighting, freeze_looks
 from rmp import limit_speed
 from stack import Stack, StackConfig
-from target_lock import TargetLock, look, whole_people
+from appearance import Colour, make as make_look
+from target_lock import TargetLock, whole_people
 from world import Pose2D
 
 HERE = Path(__file__).resolve().parent
@@ -129,7 +130,9 @@ class Follower:
         self.clock = time.monotonic        # the main loop's clock (its `now`); tests replace it
         self.controller = FollowController()
         self.follow = False
-        self.target = TargetLock()         # the person clicked
+        # The look that tells people apart (--look): colour histograms or OSNet.
+        self.appearance = getattr(args, "appearance", None) or Colour()
+        self.target = TargetLock(self.appearance)   # the person clicked
         self.last_distance, self.last_distance_at = None, float("-inf")
         self.driven = 0.0                  # m the robot drove towards them since last_distance
         self.heights = deque()             # (time, height) of their box over the last second
@@ -776,11 +779,19 @@ def main():
                         help="MEASURE: the firmware's angle (deg) at which the scan plane is level")
     parser.add_argument("--calib", default=str(HERE.parent / "calib" / "camera_lidar.json"),
                         help="camera-to-LiDAR calibration (camera_lidar_calib.py); used if it exists")
+    parser.add_argument("--look", choices=("colour", "osnet"), default="colour",
+                        help="how people are told apart: colour histograms, or OSNet-AIN embeddings "
+                             "(needs models/osnet_ain_x1_0_msmt17.pth)")
     parser.add_argument("--record-world", action="store_true",
                         help="save every top-down snapshot to logs/topdown_*.jsonl")
     parser.add_argument("--map-dir", type=Path, default=LOGS / "maps",
                         help="where the web viewer saves individual maps")
     args = parser.parse_args()
+    try:
+        args.appearance = make_look(args.look)
+    except FileNotFoundError as e:
+        raise SystemExit(str(e))
+    print(f"Look: {args.appearance.name}", flush=True)
     args.calib = CameraLidarCalib.load(args.calib)
     if args.calib is not None:
         print(f"Camera-to-LiDAR calibration: yaw {math.degrees(args.calib.cam_yaw):+.1f} deg, "
@@ -843,7 +854,9 @@ def main():
             fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-3)
             last_t = now
             frame_id += 1
-            people = [(i, box, look(frame, box)) for i, box in track_boxes(result)]
+            boxes = track_boxes(result)
+            looks = app.appearance.looks(frame, [b for _, b in boxes])
+            people = [(i, b, lk) for (i, b), lk in zip(boxes, looks)]
             app.step(frame_id, now, people, frame.shape[1], frame.shape[0], dt, fps, tilt)
             log.writerow(app.log_row(now))
 
