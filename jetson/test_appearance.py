@@ -1,11 +1,10 @@
-"""Tests for the two looks TargetLock can use (jetson/appearance.py): today's
-colour histograms and OSNet-AIN embeddings.
+"""Tests for OSNet looks (jetson/appearance.py).
 
     python3 -m unittest jetson/test_appearance.py
 
-The OSNet tests need torch and models/osnet_ain_x1_0_msmt17.pth, so they run
-in ~/.venvs/carlab-sim on the Mac and in ~/carlab/.venv on the Jetson, and
-are skipped elsewhere.
+They need torch and models/osnet_ain_x1_0_msmt17.pth, so they run in
+~/.venvs/carlab-sim on the Mac and in ~/carlab/.venv on the Jetson, and are
+skipped elsewhere. The CUDA test runs only on the Jetson.
 """
 import sys
 import unittest
@@ -16,8 +15,6 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import appearance                                                      # noqa: E402
-from appearance import Colour, make                                    # noqa: E402
-from target_lock import LOOK_FAR, LOOK_MARGIN, LOOK_NEAR, look, similarity   # noqa: E402
 
 
 def _torch_works():
@@ -34,20 +31,10 @@ A = (100.0, 100.0, 300.0, 600.0)
 B = (700.0, 150.0, 900.0, 700.0)
 
 
-class TestColour(unittest.TestCase):
-    def test_colour_matches_target_lock(self):
-        mine = Colour().looks(IMAGE, [A, B])
-        np.testing.assert_allclose(mine[0], look(IMAGE, A))
-        np.testing.assert_allclose(mine[1], look(IMAGE, B))
-        self.assertEqual(Colour.similarity(mine[0], mine[1]), similarity(mine[0], mine[1]))
-
-    def test_colour_thresholds_are_todays(self):
-        self.assertEqual(Colour().thresholds, (LOOK_NEAR, LOOK_FAR, LOOK_MARGIN))
-
-    def test_make(self):
-        self.assertIsInstance(make("colour"), Colour)
-        with self.assertRaises(ValueError):
-            make("nope")
+def _cosines(a, b):
+    a = a / np.linalg.norm(a, axis=1, keepdims=True)
+    b = b / np.linalg.norm(b, axis=1, keepdims=True)
+    return np.sum(a * b, axis=1)
 
 
 @unittest.skipUnless(HAVE_OSNET, "needs torch and models/osnet_ain_x1_0_msmt17.pth")
@@ -83,6 +70,21 @@ class TestOSNet(unittest.TestCase):
     def test_no_boxes(self):
         self.assertEqual(self.osnet.looks(IMAGE, []), [])
 
+    def test_only_the_8_biggest_get_looks(self):
+        boxes = [(100.0 * k, 0.0, 100.0 * k + 20 + 5 * k, 300.0) for k in range(10)]   # wider each time
+        out = self.osnet.looks(IMAGE, boxes)
+        self.assertEqual([o is None for o in out], [True, True] + [False] * 8)
+
+    def test_folding_batchnorm_changes_nothing(self):
+        import torch
+        raw = appearance.load_model(appearance.DEFAULT_WEIGHTS)
+        folded = appearance.load_model(appearance.DEFAULT_WEIGHTS)
+        self.assertGreater(appearance.fold_batchnorm(folded), 60)
+        x = torch.randn(3, 3, 256, 128)
+        with torch.no_grad():
+            cos = _cosines(raw(x).numpy(), folded(x).numpy())
+        self.assertGreater(float(cos.min()), 0.9999)
+
     def test_missing_weights_says_how_to_get_them(self):
         with self.assertRaises(FileNotFoundError) as caught:
             appearance.OSNet(weights="/nope.pth", device="cpu")
@@ -93,8 +95,18 @@ class TestOSNet(unittest.TestCase):
         with mock.patch.object(torch.cuda, "is_available", return_value=False):
             self.assertEqual(appearance.OSNet.pick_device(), "cpu")
 
-    def test_make_osnet(self):
-        self.assertIsInstance(make("osnet", device="cpu"), appearance.OSNet)
+
+@unittest.skipUnless(HAVE_OSNET and _torch_works() and __import__("torch").cuda.is_available(),
+                     "needs CUDA (the Jetson)")
+class TestOSNetCuda(unittest.TestCase):
+    def test_fast_path_matches_the_cpu(self):
+        """fp16 and CUDA graphs on the GPU give the same looks as fp32 on the CPU."""
+        gpu = appearance.OSNet(device="cuda")
+        cpu = appearance.OSNet(device="cpu")
+        for n in (1, 3, 8):
+            boxes = [(50.0 + 140 * k, 40.0, 170.0 + 140 * k, 700.0) for k in range(n)]
+            g, c = np.array(gpu.looks(IMAGE, boxes)), np.array(cpu.looks(IMAGE, boxes))
+            self.assertGreater(float(_cosines(g, c).min()), 0.999)
 
 
 if __name__ == "__main__":
