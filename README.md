@@ -346,7 +346,9 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
 | `jetson/odometry.py` | `Odometry`: pose (x, y, heading, pitch) from the telemetry's encoders and turn gyro; `pose_at(t)` for deskewing scans |
 | `jetson/square_test.py` | Drives a 2 m square by odometry; how far from the start it really ends is the odometry's error (`--sim` for the sim) |
-| `jetson/follow_person.py` | Click a person in the browser, the robot follows them. `--controller stack --condition 2-5` runs the following-and-search stack; the default is today's direct following |
+| `jetson/follow_person.py` | Click a person in the browser, the robot follows them. `--controller stack --condition 2-5` runs the following-and-search stack; the default is today's direct following. `--record` saves each follow session to `runs/` |
+| `jetson/target_lock.py` | Who the clicked person is, by looks only: OSNet looks, an online classifier of them against the people around them (refit every 0.5 s), evidence per track number. No position |
+| `jetson/appearance.py` | OSNet-AIN x1.0 looks (512 numbers per box). On the Jetson's GPU: BatchNorm folded, fp16, CUDA graphs: about 6 ms for 1 person, 17 ms for 4. Needs `models/osnet_ain_x1_0_msmt17.pth` (where from: `docs/superpowers/specs/2026-12-11-osnet-look-design.md`; `jetson/osnet_ain.py` is the model, copied from the authors) |
 | `jetson/stack.py` | The whole following-and-search stack in one object: scan cleanup, legs, person filter, map, goal, A*, RMPs, safety gate. `make_controller(condition)` for the sim and the evaluation |
 | `jetson/world.py`, `scan.py`, `legs.py`, `person.py`, `grid.py`, `astar.py`, `frontiers.py`, `rmp.py`, `goals.py`, `search.py` | The stack's parts, in order: shared types, scan cleanup (tilt filter, deskew, mask), leg finder, person filter, occupancy grid, A*, frontiers, RMPs, goal choice, frontier search. Each has a `test_*.py` |
 | `jetson/ld19.py` | Reads the LD19 LiDAR (finds its CP2102 adapter). `python3 jetson/ld19.py` prints scans/s, points/s and the range ahead; `--record` / `--replay` save and play the raw bytes |
@@ -356,7 +358,8 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/setup/ch341.sh` | Builds/installs the USB driver the Jetson lacks for the robot's CH340 chip |
 | `jetson/record_run.py` | Record a real run (frames, tracked boxes, telemetry) into `~/carlab/runs/<name>/` (`run_files.py`: the format) |
 | `jetson/label_run.py` | On the Mac: click who the target is every few frames of a run |
-| `jetson/reid_compare.py` | `TargetLock` colour matching vs OSNet x0.25 (and the tracker alone) on labelled runs |
+| `jetson/reid_compare.py` | `TargetLock` vs the tracker alone on labelled runs; prints the cosine band (`COS_LO`, `COS_HI`) to refit `target_lock.py` with |
+| `jetson/run_video.py` | Draw a recorded run as a video: every box grey, the app's chosen box green |
 | `jetson/bench_yolo.py` | Export YOLO to TensorRT and time it against the `.pt`, with and without BoT-SORT's ReID |
 | `jetson/camera_check.py` | Measure the camera's field of view (and where the height goes) |
 

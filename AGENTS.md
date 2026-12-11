@@ -20,7 +20,8 @@ with stages, pass checks and the evaluation, is
 | Jetson drives the robot (`$V` commands), click-to-follow at 0.5 m | Works on the robot: `jetson/follow_person.py`, default `--controller direct` |
 | Following-and-search stack, W0-W13 | Merged. Unit-tested and run in the sim only, never on the robot. Covers: LD19 driver, scan cleanup, legs, person filter, grid, A*, RMPs, goals, frontier search, safety gate, top-down view, sim scenes, evaluation (`jetson/stack.py` ties them together) |
 | Firmware ultrasonic stop (`firmware/APP/ultra_guard.c`) | Merged, not flashed, bench test not done |
-| W9 perception tools (run recorder, colour vs OSNet, TensorRT timing, camera field of view) | Merged, not run on the Jetson yet |
+| W9 perception tools (run recorder, TensorRT timing, camera field of view) | Merged, not run on the Jetson yet |
+| Who the person is (`target_lock.py`) | Branch `osnet-look`, 2026-12-11: by OSNet looks only (colour removed), with an online classifier and evidence per track number. Sim 15/15. OSNet 17 ms for 4 people on the Jetson. Not run on the robot yet. Thresholds fitted on the sim: refit on recorded runs (`--record`, `label_run.py`, `reid_compare.py`) |
 | LD19 LiDAR | On its way, not here yet |
 
 Unmerged work on GitHub:
@@ -50,8 +51,9 @@ Follow the plan's build order:
    `docs/2026-12-02-ultrasonic-stop-bench-test.md`.
 3. **Stage 1:** `jetson/square_test.py`, `jetson/camera_check.py` (field of
    view), `jetson/camera_lidar_calib.py`.
-4. **Stage 2:** record real runs and compare colour matching with OSNet
-   (`docs/2026-12-02-w9-perception-checks.md`).
+4. **Stage 2:** record real follow sessions (`follow_person.py --record`),
+   watch them (`run_video.py`), label them and refit `target_lock.py`'s
+   cosine band with `reid_compare.py`.
 5. **Then:**
    - Run `follow_person.py --controller stack --condition 3` with the top-down
      view open, then condition 5.
