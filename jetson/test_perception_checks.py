@@ -113,14 +113,17 @@ class ReidCompareTest(unittest.TestCase):
             self.assertGreater(tracker["wrong"], 0)
             self.assertEqual(tracker["switches"], 1)
 
-    def test_rules_restored_after_replay(self):
+    def test_replay_leaves_module_constants_alone(self):
+        """The replay hands the method to TargetLock; target_lock's own constants stay."""
         before = (target_lock.similarity, target_lock.LOOK_NEAR, target_lock.LOOK_FAR)
 
-        class Fake:
-            thresholds = (0.1, 0.2, 0.3)
-            similarity = staticmethod(lambda a, b: 1.0)
-        with reid_compare.look_rules(Fake()):
-            self.assertEqual(target_lock.LOOK_FAR, 0.2)
+        class Stub:                                  # appearance.py's shape, no thresholds tuple
+            name, near, far, margin = "stub", 0.1, 0.2, 0.3
+            similarity = staticmethod(target_lock.similarity)
+        with tempfile.TemporaryDirectory() as d:
+            looks = crossing_run(Path(d) / "r")
+            outcomes = reid_compare.replay_lock(Run(Path(d) / "r"), looks, Stub())
+        self.assertTrue(outcomes)
         self.assertEqual((target_lock.similarity, target_lock.LOOK_NEAR, target_lock.LOOK_FAR), before)
 
     def test_ranking(self):

@@ -3,7 +3,8 @@
 Workstream W9 of the beacon-free following plan
 (`docs/superpowers/specs/2026-12-02-beacon-free-following-and-search-plan.md`):
 record real runs, measure YOLO with TensorRT, compare `TargetLock`'s colour
-matching with OSNet x0.25, and measure the camera for `jetson/geometry.py`.
+matching with OSNet, and measure the camera for `jetson/geometry.py`. Since
+2026-12-11 OSNet means OSNet-AIN x1.0 (`jetson/appearance.py`), not x0.25.
 The scripts are written and tested off the robot; everything below needs
 the Jetson, the camera, the robot or people. About 2 hours in all, with
 one helper for the recordings.
@@ -22,14 +23,16 @@ one helper for the recordings.
 On the Mac: `bash jetson/sync.sh`. On the Jetson:
 
 ```
-~/carlab/.venv/bin/pip install lap torchreid scipy gdown tensorboard
+~/carlab/.venv/bin/pip install lap scipy
 ```
 
-`torchreid` brings no torch of its own, so the Jetson's CUDA PyTorch stays.
-For OSNet's Re-ID weights, download `osnet_x0_25` trained on MSMT17 from the
-torchreid model zoo (deep-person-reid's MODEL_ZOO page) into
-`~/carlab/models/`. Without them the compare runs on ImageNet features,
-which isn't a fair test and is marked so in its table.
+- **Don't `pip install torchreid`.** PyPI's `torchreid` is a third party's
+  repackaging, not the authors' package.
+- **The OSNet model file is already in the repo:** `jetson/osnet_ain.py`,
+  copied from the authors' repo. It needs only torch.
+- **The weights** (`osnet_ain_x1_0_msmt17.pth`) go in `~/carlab/models/`.
+  `docs/superpowers/specs/2026-12-11-osnet-look-design.md` says where they
+  come from, with their SHA-256.
 
 ## 2. TensorRT (Jetson only, robot not needed)
 
@@ -119,8 +122,7 @@ On the Jetson, so the OSNet time is the real one:
 
 ```
 cd ~/carlab/jetson
-../.venv/bin/python reid_compare.py ~/carlab/runs/* --device cuda \
-    --osnet-weights ~/carlab/models/<osnet_x0_25 msmt17>.pth --out ~/carlab/logs/reid_1
+../.venv/bin/python reid_compare.py ~/carlab/runs/* --device cuda --out ~/carlab/logs/reid_1
 ```
 
 It prints one row per clip and method:

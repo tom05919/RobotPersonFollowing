@@ -1,14 +1,14 @@
-"""Compare TargetLock's colour matching with OSNet x0.25 on labelled real runs.
+"""Compare TargetLock's colour matching with OSNet-AIN x1.0 on labelled runs.
 
     python3 jetson/reid_compare.py runs/crossing_01 runs/bystander_01 ... \
-        [--osnet-weights models/osnet_x0_25_msmt17.pth] [--device cuda] [--out results.md]
+        [--osnet-weights models/osnet_ain_x1_0_msmt17.pth] [--device cuda] [--out results.md]
 
 Runs on the Mac or the Jetson. Each run needs labels.csv (label_run.py).
 
 What is compared, on the same recorded boxes:
   colour   today's TargetLock: look() colour histograms, Bhattacharyya likeness
   osnet    the same TargetLock rules (split leg boxes, feet, "where a box first
-           turns up", swaps), with OSNet x0.25 embeddings and cosine likeness
+           turns up", swaps), with OSNet-AIN x1.0 embeddings and cosine likeness
            as the look. Only the look changes: the plan keeps TargetLock's rules
   tracker  no TargetLock: follow the clicked track number until it disappears
            (what BoT-SORT alone would do; a floor for the other two)
@@ -30,94 +30,24 @@ is about how well each rejects other people. That calibrates on the runs it
 scores: fix them with --osnet-thresholds NEAR FAR MARGIN, from the table
 printed on earlier runs, before scoring new ones.
 
-OSNet needs torchreid (pip install torchreid scipy gdown tensorboard; it
-leaves torch alone) and Re-ID weights (--osnet-weights, a .pth from the
-torchreid model zoo, e.g. osnet_x0_25 trained on MSMT17). Without weights it
-runs on ImageNet features only, which says little: the table marks it.
+Both looks come from appearance.py, as the follow app uses them. OSNet needs
+torch and its weights (appearance.DEFAULT_WEIGHTS, models/osnet_ain_x1_0_msmt17.pth;
+docs/superpowers/specs/2026-12-11-osnet-look-design.md says where from).
 """
 import argparse
 import json
 import statistics
 import sys
 import time
-from contextlib import contextmanager
 
 import numpy as np
 
 import geometry
-import target_lock
+from appearance import DEFAULT_WEIGHTS, Colour, OSNet
 from run_files import Run
 from target_lock import TargetLock, whole_people
 
 RIGHT, WRONG, LOST, CLEAR, WRONG_HIDDEN = "right", "wrong", "lost", "clear", "wrong_hidden"
-
-
-# --- looks ------------------------------------------------------------------
-
-class Colour:
-    name = "colour"
-    thresholds = (target_lock.LOOK_NEAR, target_lock.LOOK_FAR, target_lock.LOOK_MARGIN)
-
-    def looks(self, image, boxes):
-        return [target_lock.look(image, box) for box in boxes]
-
-    @staticmethod
-    def similarity(a, b):
-        if a is None or b is None:
-            return None
-        return float(np.sum(np.sqrt(a * b)))
-
-
-class OSNet:
-    name = "osnet"
-    MIN_SIDE_PX = 8                   # smaller crops get no look (as look() does)
-
-    def __init__(self, weights=None, device="cpu"):
-        try:
-            from torchreid.reid.utils import FeatureExtractor
-        except ImportError:
-            from torchreid.utils import FeatureExtractor
-        self.weights = weights
-        self.extract = FeatureExtractor(model_name="osnet_x0_25", model_path=weights or "",
-                                        device=device, verbose=False)
-        self.thresholds = None
-
-    def looks(self, image, boxes):
-        crops, keep = [], []
-        h, w = image.shape[:2]
-        for k, (x1, y1, x2, y2) in enumerate(boxes):
-            xa, ya, xb, yb = max(int(x1), 0), max(int(y1), 0), min(int(x2), w), min(int(y2), h)
-            if xb - xa >= self.MIN_SIDE_PX and yb - ya >= self.MIN_SIDE_PX:
-                crops.append(np.ascontiguousarray(image[ya:yb, xa:xb, ::-1]))   # BGR -> RGB
-                keep.append(k)
-        out = [None] * len(boxes)
-        if crops:
-            feats = self.extract(crops).detach().cpu().numpy().astype(np.float64)
-            feats /= np.maximum(np.linalg.norm(feats, axis=1, keepdims=True), 1e-12)
-            for k, f in zip(keep, feats):
-                out[k] = f
-        return out
-
-    @staticmethod
-    def similarity(a, b):
-        if a is None or b is None:
-            return None
-        return float(np.dot(a, b))
-
-
-@contextmanager
-def look_rules(method):
-    """TargetLock with method's likeness and thresholds; target_lock.py itself is untouched."""
-    names = ("similarity", "LOOK_NEAR", "LOOK_FAR", "LOOK_MARGIN")
-    saved = {n: getattr(target_lock, n) for n in names}
-    near, far, margin = method.thresholds
-    target_lock.similarity = method.similarity
-    target_lock.LOOK_NEAR, target_lock.LOOK_FAR, target_lock.LOOK_MARGIN = near, far, margin
-    try:
-        yield
-    finally:
-        for n, v in saved.items():
-            setattr(target_lock, n, v)
 
 
 # --- scoring ----------------------------------------------------------------
@@ -188,21 +118,20 @@ def replay_lock(run, looks, method):
         return []
     frame0, point = click
     times = run.times()
-    lock, outcomes = TargetLock(), []
-    with look_rules(method):
-        for frame, t, _ in run.frames:
-            if frame < frame0:
-                continue
-            people = frame_people(run, frame, looks[frame])
-            if frame == frame0:
-                chosen = target_box(people, point, run.size[0])
-                if chosen is None:
-                    return []
-                lock.lock(chosen, times[frame])
-                continue
-            box = lock.update(people, t)
-            if frame in run.labels:
-                outcomes.append(outcome(box, run.labels[frame]))
+    lock, outcomes = TargetLock(method), []
+    for frame, t, _ in run.frames:
+        if frame < frame0:
+            continue
+        people = frame_people(run, frame, looks[frame])
+        if frame == frame0:
+            chosen = target_box(people, point, run.size[0])
+            if chosen is None:
+                return []
+            lock.lock(chosen, times[frame])
+            continue
+        box = lock.update(people, t)
+        if frame in run.labels:
+            outcomes.append(outcome(box, run.labels[frame]))
     return outcomes
 
 
@@ -262,7 +191,7 @@ def matched_thresholds(colour_same, colour_other, osnet_same, osnet_other):
     def share_at_least(values, threshold):
         return sum(v >= threshold for v in values) / len(values)
 
-    near_c, far_c, margin_c = Colour.thresholds
+    near_c, far_c, margin_c = Colour().thresholds
     if not colour_same or not osnet_same:
         return None
     q = np.asarray(osnet_same)
@@ -311,7 +240,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("runs", nargs="+", help="labelled run folders")
     p.add_argument("--no-osnet", action="store_true", help="colour and tracker only")
-    p.add_argument("--osnet-weights", default=None, help="torchreid .pth Re-ID weights for osnet_x0_25")
+    p.add_argument("--osnet-weights", default=str(DEFAULT_WEIGHTS),
+                   help="OSNet-AIN x1.0 Re-ID weights (torchreid model zoo, MSMT17)")
     p.add_argument("--osnet-thresholds", type=float, nargs=3, metavar=("NEAR", "FAR", "MARGIN"),
                    help="fixed OSNet thresholds (default: matched acceptance on these runs)")
     p.add_argument("--device", default="cpu", help="OSNet device: cpu or cuda")
@@ -323,12 +253,12 @@ def main():
         if first_click(run) is None:
             sys.exit(f"{run.run}: no labels with the target in view (run label_run.py first)")
     methods = [Colour()]
-    notes = {"lines": [], "likeness": {}, "thresholds": {"colour": Colour.thresholds}}
+    notes = {"lines": [], "likeness": {}, "thresholds": {"colour": Colour().thresholds}}
     if not args.no_osnet:
-        methods.append(OSNet(args.osnet_weights, args.device))
-        if not args.osnet_weights:
-            notes["lines"].append("OSNet ran WITHOUT Re-ID weights (ImageNet features only): "
-                                  "not a fair test of OSNet.")
+        try:
+            methods.append(OSNet(weights=args.osnet_weights, device=args.device))
+        except FileNotFoundError as e:
+            sys.exit(str(e))
 
     looks, ms, rank = {}, {}, {}
     for m in methods:
@@ -343,12 +273,12 @@ def main():
     if len(methods) > 1:
         osnet = methods[1]
         if args.osnet_thresholds:
-            osnet.thresholds = tuple(args.osnet_thresholds)
+            osnet.near, osnet.far, osnet.margin = args.osnet_thresholds
             notes["lines"].append("OSNet thresholds fixed by --osnet-thresholds.")
         else:
             c, o = notes["likeness"]["colour"], notes["likeness"]["osnet"]
-            osnet.thresholds = matched_thresholds(c["same"], c["other"], o["same"], o["other"]) \
-                or (0.6, 0.75, 0.05)
+            osnet.near, osnet.far, osnet.margin = \
+                matched_thresholds(c["same"], c["other"], o["same"], o["other"]) or osnet.thresholds
             notes["lines"].append("OSNet thresholds matched to colour's acceptance of the target "
                                   "on these same runs (optimistic for OSNet: fix them for new runs).")
         notes["thresholds"]["osnet"] = osnet.thresholds
