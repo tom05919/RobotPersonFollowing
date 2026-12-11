@@ -128,3 +128,84 @@ These would count as failure even if OSNet works:
 - JPEG quality for recorded frames (`record_run.py` uses its own default).
 - How to show the look in use on the follow page (a line in the status text
   is enough).
+
+## Revision 2026-12-11 (later the same day): OSNet only
+
+**What changed:**
+- **The first build's two checks failed:**
+  - Sim: 14/15. Crossing seed 2 spent 11.1 s on the wrong person.
+  - Jetson: 60-70 ms a frame against a 20 ms budget.
+- **Tom's decision:** colour is removed completely. It can't tell people
+  apart: in the sim, other people score 0.78 like the person, against 0.40
+  with OSNet.
+
+**Why the Jetson was slow** (measured, with Ty's service stopped and the
+GPU profiled):
+- The cost doesn't come from GPU sharing. Ty's service made no difference.
+- About 50 ms goes to PyTorch launching 541 small GPU steps one by one from
+  the CPU.
+- About 46 ms is GPU work (batch 5, 32-bit): 1×1 convolutions 14 ms,
+  depthwise 11, normalisation 8, ReLU 5.
+- The two overlap.
+
+**The speed fix,** measured on the Jetson:
+- **Fold** each BatchNorm into the convolution before it (exact: cosine ≥
+  0.99999 against the trained model).
+- **Run in fp16.**
+- **Replay one CUDA graph per batch size from 1 to 8.**
+- Result: 5.2 ms for 1 box, 9.2 for 2, 15.4 for 4, 30.7 for 8. Cosine
+  ≥ 0.99995 against the trained model.
+- At most 8 boxes a frame get a look, the 8 biggest. Smaller ones get none,
+  as tiny crops get none today.
+- On a CPU (the Mac, the tests), it stays fp32 without graphs.
+
+**Why crossing seed 2 failed:**
+- At t = 6.74 s BoT-SORT moved the man's number onto the woman. The man was
+  hidden behind her.
+- `TargetLock._anchor` keeps the box carrying their number when it doesn't
+  look like them and no look-alike is close by (`max(swaps, default=same)`).
+  That was right for colour, which couldn't be trusted. With OSNet, a box
+  that clearly isn't them must lose their number.
+- The fitted near threshold (0.43) also sat inside other people's scores
+  (up to about 0.46). It came from matching colour's acceptance.
+
+**The design from here:**
+1. **Colour is gone.**
+   - Removed: `appearance.Colour`, `target_lock.look()`,
+     `target_lock.similarity()`, the colour thresholds, and `--look`
+     (follow app, sim).
+   - `TargetLock(appearance)` requires a look.
+   - The app always uses OSNet. Missing weights stop it at start, with the
+     path and where to get them.
+2. **OSNet runs fast** on CUDA as above (fold, fp16, graphs, at most 8 crops).
+3. **TargetLock rule:** if the box carrying their number scores below `near`,
+   their number is treated as gone this frame (like the position check).
+   Another box must then be them by the usual rules, or they're unseen. Boxes
+   with no look (too small) still pass, as today.
+4. **Thresholds from OSNet's own scores,** on sim runs with two different
+   people (crossing and bystander, seed 0):
+   - `near` = 5th percentile of the person's own scores;
+   - `far` = 99th percentile of other people's scores, and at least `near`;
+   - `margin` = 0.1.
+
+   The lookalike scene's identical twin is left out of the fit: no look can
+   tell twins apart, and that's the position check's job.
+   `reid_compare.py` reports these instead of colour's matched acceptance,
+   and compares OSNet with the tracker alone.
+5. **Tests:** TargetLock's tests and `sim/check_follow.py` use made-up
+   embeddings (unit vectors, with noise for each person) instead of colour
+   histograms. The test rules stay the same.
+6. **Unchanged from the first build:** `--record`, `run_video.py`, and
+   `run_app.py --record-run`.
+
+**Pass checks:**
+1. All tests pass.
+2. Realistic sim, 5 scenes × seeds 0-2: 15/15 succeed, with wrong-person time
+   no worse than today's colour runs in each scene and seed.
+   - Crossing s2: 0.8 s.
+   - Lookalike s1: 0.2 s.
+   - Lookalike s2: 0.1 s.
+   - Everything else: 0.
+3. Jetson: OSNet at or under 20 ms with 4 boxes, and the live app at 8 fps
+   or more.
+4. Then deploy to Ty's service with `--record`.
