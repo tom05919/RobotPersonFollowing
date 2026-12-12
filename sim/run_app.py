@@ -89,9 +89,14 @@ class LidarFeed:
         return self.world.scans[-1] if self.world.scans else None
 
 
-def make_app(world, appearance=None, voice=False):
+DIRECT_LOST_S = target_lock.LOST_S
+
+
+def make_app(world, appearance=None, voice=False, controller="stack"):
     """A Follower set up as on the robot with --controller stack --condition 5,
-    telling people apart by appearance (an appearance.OSNet). voice: as with --voice."""
+    telling people apart by appearance (an appearance.OSNet). voice: as with --voice.
+    controller "direct": as without --controller, and no LiDAR."""
+    stack = controller == "stack"
     world.advance(0.2)                             # a few telemetry rows and a scan first
     row = world.rows[-1]
     # The firmware's angle when the chassis (and the LiDAR on it) is level:
@@ -99,9 +104,9 @@ def make_app(world, appearance=None, voice=False):
     level = row["angle_x100"] / 100 - world.robot.pitch_deg()
     args = types.SimpleNamespace(
         dry_run=False, port=None, hfov=sc.HFOV_DEG, cam_height=sc.HEIGHT, pitch=sc.PITCH_DEG,
-        controller="stack", condition=5, lidar=LidarFeed(world), lidar_height=SIM_LIDAR_HEIGHT,
+        controller=controller, condition=5, lidar=LidarFeed(world) if stack else None, lidar_height=SIM_LIDAR_HEIGHT,
         lidar_x=0.0, level_pitch=level, calib=None, topdown_log=None, appearance=appearance, voice=voice)
-    target_lock.LOST_S = fp.STACK_LOST_S           # as main() does with the stack
+    target_lock.LOST_S = fp.STACK_LOST_S if stack else DIRECT_LOST_S       # as main() does
     app = fp.Follower(args)
     app.clock = lambda: world.t
     app.link = world.link
@@ -109,14 +114,15 @@ def make_app(world, appearance=None, voice=False):
     return app
 
 
-def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None, talk=None):
+def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None, talk=None,
+        controller="stack"):
     """One scene with the app. run_dir: also save the run there (frames, boxes,
     lock.csv, labels.csv). osnet: an appearance.OSNet to reuse (else one on the CPU).
     talk: a run_voice.Talk, which tells the app who to follow instead of a click."""
     from ultralytics import YOLO
     scene = talk.scene if talk else EXTRA.get(scene_name) or sw.SCENES[scene_name]
     world = sw.SimWorld(scene, seed=seed, camera="render")
-    app = make_app(world, osnet or OSNet(device="cpu"), voice=talk is not None)
+    app = make_app(world, osnet or OSNet(device="cpu"), voice=talk is not None, controller=controller)
     if talk:
         talk.start(app, world)
     saved = RunWriter(run_dir, {"frame_size": [sc.W, sc.H], "scene": scene_name, "seed": seed,
@@ -186,7 +192,7 @@ def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None,
                 if talk:
                     talk.caption(shown, t)
                 video.add(shown, topdown(app.feed.latest(), scene, world, t, app))
-        est = app.stack.estimate
+        est = app.stack.estimate if app.stack is not None else None
         estimates.append((t, *(est.xy if est is not None else (math.nan, math.nan))))
         if world.fallen():
             break

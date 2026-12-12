@@ -22,6 +22,7 @@ with stages, pass checks and the evaluation, is
 | Firmware ultrasonic stop (`firmware/APP/ultra_guard.c`) | Merged, not flashed, bench test not done |
 | W9 perception tools (run recorder, TensorRT timing, camera field of view) | Merged, not run on the Jetson yet |
 | Who the person is (`target_lock.py`) | Branch `osnet-look`, 2026-12-11: by OSNet looks only (colour removed), with an online classifier and evidence per track number. Sim 15/15. OSNet 17 ms for 4 people on the Jetson. Not run on the robot yet. Thresholds fitted on the sim: refit on recorded runs (`--record`, `label_run.py`, `reid_compare.py`) |
+| Talking robot (`jetson/voice.py`, `follow_person.py --voice`) | Branch `w14-talking-robot`, 2026-12-12: pick someone by shirt colour, talk, stop, all by voice. Sim 114/114 checks (4 scenes, 6 seeds). Not run on the Jetson or the robot: memory, frame rate beside the language model, and the microphone near the motors are unknown. `docs/superpowers/specs/2026-12-11-talking-robot-design.md` |
 | LD19 LiDAR | On its way, not here yet |
 
 Unmerged work on GitHub:

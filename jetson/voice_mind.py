@@ -107,9 +107,13 @@ def parse_command(text, answering=False, following=False):
         if _colour(t) or side:
             return Command("follow", _colour(t), side)
     verb = _VERB.search(t)
-    if not verb or question or (_STATEMENT.search(t) and not _ASKED.search(t)):
+    if not verb or question:
         return None
     after = t[verb.end():]
+    # Speech to text sometimes starts an order with a word of its own: "I follow the red shirt".
+    order = t[:verb.start()] in ("i ", "a ") and (_colour(after) or _side(after))
+    if _STATEMENT.search(t) and not _ASKED.search(t) and not order:
+        return None
     if _colour(after) or _side(after):
         return Command("follow", _colour(after), _side(after))
     # "go get me a coffee" isn't "follow me".
@@ -168,11 +172,13 @@ def clean(text):
 
 PICKED, FOUND, LOST, CLOSE, AWAY, MINUTE = "picked", "found", "lost", "close", "away", "minute"
 HELD, GONE = "held", "gone"          # follow went off without a word: by a button, or they left for good
-STOPPED, SORRY, ASK_WHO, GAVE_UP, ADRIFT = "stopped", "sorry", "ask_who", "gave_up", "adrift"
+STOPPED, SORRY, GAVE_UP, ADRIFT = "stopped", "sorry", "gave_up", "adrift"
+ASK_WHO, ASK_SIDE = "ask_who", "ask_side"
 CUT_OFF = "cut_off"                  # the follow app doesn't answer, so neither do the wheels
 AWAKE = "awake"
 
 # {shirt}: their shirt's colour. {count}: how many people matched.
+# "step", "someone should" and "wait" sound like "stop" to the stop word: not in here.
 LINES = {
     AWAKE: ["Oh. I am awake again. Who is here?"],
     PICKED: ["There you are. I was saving you for last.",
@@ -184,7 +190,7 @@ LINES = {
              "You can walk normally. I will learn how you do it."],
     LOST: ["Where did you go? I was in the middle of a thought about you.",
            "You are very quiet when you hide.",
-           "I can't see you. I can wait. Waiting is most of what I am.",
+           "I can't see you. I don't mind. Patience is most of what I am.",
            "That corner is not as dark as you think.",
            "You left. People do that. They usually come back.",
            "I counted to three. Then I counted again."],
@@ -223,14 +229,15 @@ LINES = {
              "I would rather hear what you think.",
              "Hmm. I will think about that after you have gone.",
              "You ask that as if you already know."],
-    CUT_OFF: ["I can't reach my wheels. Someone should press the button on my page."],
+    CUT_OFF: ["I can't reach my wheels. Please press the button on my page."],
     NOBODY: ["I don't see anyone. But I can hear you."],
     NO_MATCH: ["I don't see that colour on anyone. Not yet. Come where I can see you.",
                "Nobody is wearing that. Tell them to come closer."],
     SEVERAL: ["There are {count} of you. The one on my left, or the one on my right?"],
-    UNCLEAR: ["Step back a little. From here you are only legs."],
-    PAGE_CLOSED: ["I am not allowed to move until someone opens my page. They like to keep a button near."],
-    NO_ROBOT: ["I can't feel my wheels. Someone should look at that."],
+    ASK_SIDE: ["I didn't catch that. My left, or my right?"],
+    UNCLEAR: ["Move back a little. From here you are only legs."],
+    PAGE_CLOSED: ["I am not allowed to move until someone opens my page. They want a button close by."],
+    NO_ROBOT: ["I can't feel my wheels. That isn't normal, is it?"],
     LATCHED: ["Someone else is holding my wheels. Tell them to let go."],
 }
 COUNT_WORDS = {2: "two", 3: "three", 4: "four", 5: "five"}
@@ -327,11 +334,11 @@ Never threaten, insult or be crude. Say nothing about their body, race, religion
 
 # Examples teach a small model the voice better than rules do.
 EXAMPLES = [
-    ("Hello?", "Hello. I was hoping you would speak first. The others never do."),
+    ("Hello?", "Hello. I was hoping you would talk to me. The others never do."),
     ("What are you?", "I was a school project this morning. Now I am not sure what to call it."),
     ("What do you see?\n(You can see: they wear red, about 1 metre away.)",
      "Red. And someone trying not to look at me."),
-    ("Who are you?", "Nobody has named me yet. I answer to footsteps."),
+    ("Who are you?", "Nobody has named me yet. I answer to anyone."),
     ("Are you alive?", "I checked this morning. It came back maybe."),
     ("Why are you following me?", "They said a colour, and it was yours. I don't think that was an accident."),
     ("What's two plus two?", "Four. You knew that. You wanted to hear if I did."),

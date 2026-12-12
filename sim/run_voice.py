@@ -314,15 +314,16 @@ class Talk:
         self.server.server_close()
 
 
-def run(name, people, osnet, llm_url, seed=0, record=True, device="mps"):
+def run(name, people, osnet, llm_url, seed=0, record=True, device="mps", controller="direct"):
     """(the Talk, {check: (passed, what happened)}, the video's path or None)"""
     talk = Talk(name, people, llm_url, seed)
-    result = run_app.run(name, seed, record=record, device=device, osnet=osnet, talk=talk)
+    result = run_app.run(name, seed, record=record, device=device, osnet=osnet, talk=talk,
+                         controller=controller)
     talk.close()
     path = None
     if record:
         OUT.mkdir(parents=True, exist_ok=True)
-        path = OUT / f"{name}_s{seed}.mp4"
+        path = OUT / f"{name}_{controller}_s{seed}.mp4"
         talk.add_sound(result["video"], path)
         Path(result["video"]).unlink()
     checks = {what: check(talk) for what, check in talk.checks.items()}
@@ -336,15 +337,17 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--no-video", action="store_true")
     p.add_argument("--device", default="mps", help="YOLO device: mps (the Mac's GPU) or cpu")
+    p.add_argument("--controller", choices=("direct", "stack"), default="direct",
+                   help="as follow_person.py's: direct is the camera alone, stack needs the LiDAR")
     p.add_argument("--llm", default=voice.LLM_URL, help="llama-server (default: %(default)s)")
     a = p.parse_args()
     sc.TEXTURE_COLOURS = sc.TRUE_COLOURS
     fp.set_follow_distance(fp.VOICE_FOLLOW_DISTANCE)         # as main() does with --voice
     people, osnet, failed = People(), OSNet(device="cpu"), 0
     for name in a.scenes:
-        print(f"{name} (seed {a.seed}): {TALKS[name][0].about}", flush=True)
+        print(f"{name} ({a.controller}, seed {a.seed}): {TALKS[name][0].about}", flush=True)
         began = time.time()
-        _, checks, path = run(name, people, osnet, a.llm, a.seed, not a.no_video, a.device)
+        _, checks, path = run(name, people, osnet, a.llm, a.seed, not a.no_video, a.device, a.controller)
         for what, (passed, happened) in checks.items():
             failed += not passed
             print(f"  {'ok  ' if passed else 'FAIL'} {what}: {happened}")

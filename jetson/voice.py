@@ -23,8 +23,8 @@ import time
 from pathlib import Path
 
 from robot_client import (NO_MATCH, NOBODY, SEVERAL, UNCLEAR, RobotClient, RobotError)
-from voice_mind import (ADRIFT, ASK_WHO, AWAKE, CUT_OFF, FOUND, GAVE_UP, GONE, HELD, LOST, MAYBE, PICKED, SORRY,
-                        STOP, STOPPED, WHO, Command, LanguageModel, Lines, ModelError, Watcher, parse_command, upset)
+from voice_mind import (ADRIFT, ASK_SIDE, ASK_WHO, AWAKE, CUT_OFF, FOUND, GAVE_UP, GONE, HELD, LOST, MAYBE, PICKED,
+                        SORRY, STOP, STOPPED, WHO, Command, LanguageModel, Lines, ModelError, Watcher, parse_command, upset)
 from voice_speech import RATE, Detector, SelfCheck, StopWord, Transcriber, Voice, Volume
 
 ROBOT_URL = "http://127.0.0.1:8000"
@@ -36,7 +36,9 @@ ANSWER_S = 12.0                      # "the left one, or the right one?": a bare
 REMARK_GAP_S = 12.0                  # between remarks nobody asked for
 OWN_STOP_S = 3.0                     # follow going off this soon after a stop is our own doing
 ECHO_S = 0.25                        # after it falls silent, the room still holds its voice
-OWN_WORD_S = 0.7                     # a "stop" this close to where its own words sound like one is its own
+OWN_WORD_S = 0.3                     # a "stop" this close to where its own words sound like one is its own
+SAME_STOP_S = 1.5                    # "stop, please stop" gets one answer
+SHORT_ANSWER = 4                     # words: to "left or right?", this few that make no sense are asked for again
 REMEMBERED = 8                       # exchanges kept
 STILL_LOOKING = (NOBODY, NO_MATCH, UNCLEAR)      # reasons that may pass in a moment
 STANDING_STILL = {"following": False, "locked": False, "seen": False, "shirt": None,
@@ -126,15 +128,18 @@ class Conversation:
 
     def stop_now(self, line=STOPPED):
         """Wheels first, words after."""
+        again = self.clock() - self.stopped_at < SAME_STOP_S and line == STOPPED
         self.stopped_at = self.clock()           # everything said or begun before now is off
         self.wanted = None
-        self.mouth.hush()
+        if not again:
+            self.mouth.hush()
         try:
             self.robot.stop()
         except RobotError as e:
             say_log("STOP DID NOT GET THROUGH", e)
             line = CUT_OFF
-        self.say(line)
+        if not again:
+            self.say(line)
 
     # --- hearing --------------------------------------------------------
 
@@ -153,6 +158,9 @@ class Conversation:
         command = parse_command(text, answering=now < self.asked_until, following=self.facts["following"])
         if command == MAYBE:
             command = self._ask_model(text)
+        if command is None and now < self.asked_until and self.asked_colour and len(text.split()) <= SHORT_ANSWER:
+            self.asked_until = now + ANSWER_S
+            return self.say(ASK_SIDE)
         if command is None:
             return self._chat(text)
         if command == STOP:

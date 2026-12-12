@@ -1,6 +1,7 @@
 # Talking robot: design and build steps
 
-Branch `w14-talking-robot`. Ty asked for it on 2026-12-11.
+Branch `w14-talking-robot`. Ty asked for it on 2026-12-11. Updated 2026-12-12 to
+what was built and measured. Run on a Mac and in the sim, not yet on the Jetson.
 
 ## What people see
 
@@ -36,11 +37,15 @@ microphone -> voice.py (its own process) -> speaker
 | Question | Decision | Why |
 |---|---|---|
 | Speech in and out | `sherpa-onnx` 2.0.4 (Apache-2.0): voice detection, speech to text, stop word, text to speech | One package, ready-built for the Mac and the Jetson (Python 3.12, aarch64) |
+| Speech to text | Moonshine base | 40 commands in 5 voices, exactly right: 39 in quiet, 36 at 10 dB, 34 at 3 dB. Parakeet 110M: 39, 38, 31. Moonshine tiny once heard "left" as "right" |
+| Its voice | Piper, `en_GB-alan-medium`, lowered and roughened | 0.045 s per second of speech on the Mac's CPU; Kokoro takes 0.95. Piper's Ryan is for non-commercial use only |
+| How words sound | A pronunciation list (`lexicon-en-us.txt`) | sherpa-onnx 2 dropped the engine that worked it out. Words not in the list are skipped in silence, so common missing ones are respelled (`RESPELL`) |
 | Sound card | `miniaudio` 1.73 (MIT) | Ready-built for both, so no `sudo apt` on the Jetson |
-| Language model | A 1-2 B model in `llama-server`, over HTTP | Runs in its own process. `--llm` can point at a laptop instead |
+| Language model | Qwen3-1.7B (Q4_K_M, 1.1 GB, Apache-2.0) in `llama-server`, over HTTP | Short, eerie answers that stay in character. Qwen3.5-2B rambled and made up facts; LFM2.5-1.2B was bland and dropped the act. Its own process, and `--llm` can point at a laptop instead |
 | Who decides to move | Word rules first. The model is asked only when the words sound like a command and the rules can't read it, and its answer must fit a fixed JSON schema | A chatty model can't invent a movement |
 | "Stop" | A keyword spotter that listens all the time, also while the robot talks. The transcript is checked too | It doesn't wait for the sentence to end, or for the language model |
-| Hearing itself | Speech heard while it talks, and for 0.25 s after, is dropped. The stop word isn't, so the robot never says it: its replies are reworded | No echo cancellation on the $8 sound board |
+| Quiet speakers | `Volume` raises the sound by how quiet the background is | The voice detector misses quiet speech: 54 of 60 sentences found without it, 60 of 60 with |
+| Hearing itself | Speech heard while it talks, and for 0.25 s after, is dropped. The stop word isn't, so the robot never says it, and its written lines avoid words that sound like it ("step", "someone should"). Before each sentence `SelfCheck` listens to it and marks where it might be mistaken | No echo cancellation on the $8 sound board |
 | Follow gap | 1.0 m with `--voice` (`--follow-distance` changes it) | At 0.5 m the camera sees only legs (computed from the placeholder camera height and tilt) |
 
 ## Picking by shirt (`shirts.py`)
@@ -52,8 +57,8 @@ microphone -> voice.py (its own process) -> speaker
 - **What colour it is:** each pixel gets one of 11 names from its hue,
   saturation and brightness. A reading is the share of pixels per name.
 - **Votes:** the average of a track's last 8 readings, once it has 3.
-- **Match:** a colour covering at least 35% of the shirt. If two people match
-  and neither leads by 20 points, the robot asks "left or right?".
+- **Match:** everyone whose shirt is more than half that colour or, failing
+  them, at least 35%. If two people match, the robot asks "left or right?".
 - **"Follow me":** the nearest person.
 
 Answers are codes, so the voice program chooses the words: `nobody`,
@@ -70,8 +75,32 @@ Answers are codes, so the voice program chooses the words: `nobody`,
   robot says lines written in advance.
 - **What it says to strangers:** eerie and curious. No threats, nothing
   sexual, no insults, nothing about anyone's body, race, religion or health.
-  It drops the act if someone sounds really upset. Replies are cut at 45
-  words.
+  If someone sounds really upset it stops and says something kind, without the
+  model. Replies are cut at 35 words.
+- **If the voice program ends,** its microphone is unplugged, or it's
+  interrupted, it stops the robot on the way out.
+
+### How far to trust a spoken "stop"
+
+The whole chain (stop word, transcriber, `voice.py`), in simulated sound, with
+"stop" said at random moments while the robot talks or just after, 66 times per
+row (2026-12-12):
+
+| The robot's voice at its microphone, beside the person's | Said while it talks | Said while it's silent |
+|---|---|---|
+| a quarter as loud | 92% | 18 of 18 |
+| half as loud | 90% | 17 of 17 |
+| as loud | 76% | 21 of 21 |
+| twice as loud | 37% | 15 of 15 |
+
+It stops about 1 s after the first sound. The robot never stopped itself. Measure
+the first column on the robot: with the speaker next to the microphone it could
+well be the last row. Pointing the speaker away helps. A USB speakerphone that
+cancels its own echo would help most. Until then the page's Stop button is the
+one to rely on.
+
+The stop word's model is deaf for a moment after each 1.5 s of silence, when it
+starts over. Three of them run in turn, so two are always listening.
 
 ## Files
 
@@ -81,9 +110,10 @@ Answers are codes, so the voice program chooses the words: `nobody`,
 | `jetson/follow_person.py` | `--voice`, `--follow-distance`, `pick()`, `voice_follow()`, `voice_facts()`, the `/voice/` endpoints |
 | `jetson/robot_client.py` | Talks to those endpoints |
 | `jetson/voice_mind.py` | Commands from words, what's worth remarking on, the persona, the language model client |
-| `jetson/voice_speech.py` | Ears (voice detection and speech to text), stop word, voice |
-| `jetson/voice_audio.py` | Microphone, speaker, the eerie effect |
+| `jetson/voice_speech.py` | Ears (volume, voice detection and speech to text), stop word, voice and its eerie effect |
+| `jetson/voice_audio.py` | Microphone, speaker |
 | `jetson/voice.py` | The program: puts them together |
+| `jetson/setup/voice_models.sh`, `jetson/run_llm.sh` | Get the models; run the language model |
 | `sim/run_voice.py` | Spoken commands through real speech to text, into the follow app in the sim, with the sound in the video |
 
 ## Build steps
@@ -107,6 +137,33 @@ Each step: tests first, then code, then commit.
 6. **Sim checks:** two people in red and blue, spoken "follow the person in
    the red shirt" follows red; then "the blue shirt" switches; two reds makes
    it ask; "stop" stops it; a pink shirt isn't taken for red.
+
+## Sim results (2026-12-12)
+
+`sim/run_voice.py`. With `--controller stack`, seeds 0 to 5, language model off
+for the last: all 114 checks pass. With `--controller direct`: SEEDS. Four seeds run before that found and fixed: "I follow the person in the red
+shirt" (speech to text added the "I") taken for talk; "the last one" for "the left
+one" not asked about again; one "stop" ignored because the robot's own words
+just before had sounded like it.
+
+**The sim's colours.** MuJoCo 4 draws the people's clothes darker and stronger than
+their textures: a pink shirt comes out red. `run_voice.py` draws them true
+(`sim_camera.TRUE_COLOURS`). Tom fitted `target_lock.py` on the dark ones, so his
+runs still use those. With true colours his five scenes still pass, but `lookalike`
+has 2 identity switches (0.1 s on the wrong person) where it had none.
+
+**Use `--controller direct` for talking.** Standing in front of it at 2.6 m, beside
+someone dressed much like them, with a 1 m gap asked for:
+
+| | nearest it came | lost them |
+|---|---|---|
+| `direct` (camera alone, the default) | 1.11 m in 4 of 4 runs | never |
+| `stack` (LiDAR) | 0.76 m in 3 runs, 0.46 m in the fourth | 73% of the fourth |
+
+`stack` overshoots the gap, and at that range the lock can lose someone. Then it
+does what it's built to do, drive to where it last saw them, and they're still
+standing there: up to 0.25 m/s toward a person 0.8 m away. For Tom, before `stack`
+runs near people.
 
 ## Not shown by the sim
 

@@ -215,6 +215,23 @@ the truth.
   0.40 m up, aimed 10° up) are the app's placeholders, told to the app as if
   measured.
 
+### Talking to the robot in the sim
+
+`sim/run_voice.py` adds the talking robot to the run above: synthetic people say
+commands, with noise and the robot's own voice mixed in, and the sound goes through
+`jetson/voice.py`'s own code into the app. Each scene checks what the robot did and
+said, and is recorded with its sound to `logs/sim_voice/<scene>_<controller>_s<seed>.mp4`.
+
+- It needs, in the same environment, `pip install pyserial sherpa-onnx==2.0.4 miniaudio==1.73`,
+  then `bash jetson/setup/voice_models.sh --sim` and `bash jetson/run_llm.sh` (`brew
+  install llama.cpp`) in another terminal.
+- `~/.venvs/carlab-sim/bin/python sim/run_voice.py [scenes] [--seed N] [--controller stack]`. Scenes:
+  `red-shirt`, `switch` (red, then blue), `two-reds` (it has to ask), `no-red`
+  (someone in pink).
+- It draws clothes in their true colours (`sim_camera.TRUE_COLOURS`). The other runs
+  draw them darker and stronger than the textures are, so pink looks red; those are
+  the pictures `target_lock.py`'s thresholds were fitted on.
+
 ### Logging the robot and comparing it with the sim
 
 The firmware sends one CSV line every 5 ms on the USB-C port (230400 baud): tilt, gyro,
@@ -356,6 +373,10 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/topdown.py` | Top-down view data (scan, map, person estimate, route, goal) and its `/world` endpoint; drawn by `topdown.js` on the follow page or `/topdown` |
 | `jetson/topdown_replay.py` | Play a recorded top-down log in the browser, a sim scene run (`--sim RUN.npz`), or `--demo` |
 | `jetson/setup/ch341.sh` | Builds/installs the USB driver the Jetson lacks for the robot's CH340 chip |
+| `jetson/voice.py` | The talking robot: "follow the person in the red shirt", "stop", and a conversation. Runs beside `follow_person.py --voice`; see below |
+| `jetson/voice_mind.py`, `voice_speech.py`, `voice_audio.py`, `robot_client.py` | Its parts: commands, persona and language model; voice detection, stop word, speech to text and back; microphone and speaker; the follow app's `/voice/` endpoints |
+| `jetson/shirts.py` | Shirt colours per box and who matches. Only picks who to follow: `target_lock.py` keeps them |
+| `jetson/setup/voice_models.sh`, `jetson/run_llm.sh` | Get the speech and language models (1.3 GB); run the language model |
 | `jetson/record_run.py` | Record a real run (frames, tracked boxes, telemetry) into `~/carlab/runs/<name>/` (`run_files.py`: the format) |
 | `jetson/label_run.py` | On the Mac: click who the target is every few frames of a run |
 | `jetson/reid_compare.py` | `TargetLock` vs the tracker alone on labelled runs; prints the cosine band (`COS_LO`, `COS_HI`) to refit `target_lock.py` with |
@@ -364,6 +385,41 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/camera_check.py` | Measure the camera's field of view (and where the height goes) |
 
 What to run on the robot for these: `docs/2026-12-02-w9-perception-checks.md`.
+
+### The talking robot
+
+Say "follow the person in the red shirt". The robot picks them out, follows them
+1 m behind, and talks to them as if it were alive. They can answer. "Stop", "go
+away" or "leave me alone" from anyone stops it. Everything runs on the Jetson and
+no audio is saved. **Run in the sim only, not on the Jetson or the robot yet.**
+
+Once, on the Jetson: `~/carlab/.venv/bin/pip install sherpa-onnx==2.0.4 miniaudio==1.73`,
+`bash ~/carlab/jetson/setup/voice_models.sh`, and
+[llama.cpp](https://github.com/ggml-org/llama.cpp) built with `-DGGML_CUDA=ON`, its
+`llama-server` on the PATH (not tried there yet). Then, in three terminals, with
+`~/carlab/.venv` active:
+
+```
+python3 ~/carlab/jetson/follow_person.py --voice
+bash ~/carlab/jetson/run_llm.sh
+python3 ~/carlab/jetson/voice.py            # --devices lists microphones and speakers
+```
+
+- **Keep the follow page open.** Its Stop button is the sure way to stop. As ever,
+  Follow turns off 3 s after the page closes, and a spoken "follow" is refused
+  without it.
+- **Leave `--controller` alone** (camera only). With the LiDAR stack the robot came
+  within 0.46 m of someone it had lost at close range, in the sim (see the design).
+- **Don't count on a spoken "stop" while the robot talks.** In simulated sound it
+  worked every time while the robot was silent, 1 s after the first sound. While the
+  robot talked it depended on how loud the robot is at its own microphone: 90 % with
+  it half as loud there as the person, 76 % as loud, 37 % twice as loud. Point the
+  speaker away from the microphone.
+- It can only pick someone the camera sees down to their feet, so from about 1.5 m.
+  Two people in the colour: it asks "left or right?" (its own left).
+- Without the language model it still takes commands, and answers with written lines.
+
+Design, numbers and limits: `docs/superpowers/specs/2026-12-11-talking-robot-design.md`.
 
 With a LiDAR map in the live viewer, **Save map** writes a timestamped
 snapshot to `~/carlab/logs/maps` or the directory set by `--map-dir`.

@@ -107,9 +107,12 @@ class StopWord:
     the robot stay put. "halt", "freeze", "go away" and the rest go through the
     transcriber (voice_mind.parse_command).
 
-    It can't do magic over the robot's own voice: about 3 in 4 heard with that half as
-    loud at the microphone as the person's, 1 in 3 when as loud. So the follow page
-    with its Stop button stays open, and an echo-cancelling speakerphone would help.
+    The whole chain (this, the transcriber, voice.py), "stop" said at random moments,
+    66 each: 71 of 71 stopped the robot while it was silent, 1 s after the first sound.
+    While it talks it depends on how loud its voice is at the microphone beside the
+    person's: 92 % at a quarter, 90 % at half, 76 % as loud, 37 % twice as loud. So the
+    follow page with its Stop button stays open, the speaker points away from the
+    microphone, and an echo-cancelling speakerphone would be better still.
     """
     FOLDER = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
     PART = "{}-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
@@ -130,15 +133,19 @@ class StopWord:
         self.ages = [i * self.START_OVER_S / self.LISTENERS for i in range(self.LISTENERS)]     # s
 
     def feed(self, samples):
+        """Each listener may hear the same "stop", so it can come up to LISTENERS times."""
         heard = False
         for i in range(self.LISTENERS):
             if self.ages[i] >= self.START_OVER_S - 1e-6:
-                self.streams[i], self.ages[i] = self.spotter.create_stream(), 0.0
+                self._start_over(i)
             self.ages[i] += len(samples) / RATE
-            heard |= self._heard(self.streams[i], samples)
-        if heard:
-            self.reset()             # once for each time it's said
+            if self._heard(self.streams[i], samples):
+                heard = True
+                self._start_over(i)          # only this one: the others still hear what comes next
         return heard
+
+    def _start_over(self, i):
+        self.streams[i], self.ages[i] = self.spotter.create_stream(), 0.0
 
     def _heard(self, stream, samples):
         stream.accept_waveform(RATE, samples)
@@ -151,8 +158,8 @@ class StopWord:
 
 class SelfCheck:
     """Where the robot's own words could be taken for "stop", found before it says
-    them by a much more sensitive StopWord. Of 426 lines said, 5 set off its stop
-    word, and this saw all 5 coming; it flags 3 % of the time it talks (2026-12-12)."""
+    them by a more sensitive StopWord. It sees about 3 in 4 coming, to the tenth of a
+    second; voice_mind's written lines avoid the words that do it (2026-12-12)."""
     THRESHOLD, BOOST = 0.05, 2.5
     BLOCK = RATE // 10
     AFTER_S = 0.5                    # the model needs to hear a little past the word

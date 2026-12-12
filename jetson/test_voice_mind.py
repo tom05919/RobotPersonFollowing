@@ -81,6 +81,12 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(parse_command("Start following the red shirt"), Command("follow", "red"))
         self.assertIsNone(parse_command("Where should we start?", following=True))
 
+    def test_a_stray_first_word_is_still_an_order(self):
+        """ "Follow the person in the red shirt" came back with an "I" in front (2026-12-12)."""
+        self.assertEqual(parse_command("I follow the person in the red shirt"), Command("follow", "red"))
+        self.assertIsNone(parse_command("I follow."))
+        self.assertIsNone(parse_command("They follow the red team."))
+
     def test_fetching_things_is_not_following(self):
         """ "go get me a coffee" once meant "follow me"."""
         for text in ("Go get me a coffee", "Find me a chair", "Can you find me something to eat?"):

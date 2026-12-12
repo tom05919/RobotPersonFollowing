@@ -11,12 +11,14 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
     import numpy as np
     import voice
+    import voice_speech
 except ImportError:
     np = None
 import voice_mind as vm                                  # noqa: E402
@@ -155,6 +157,21 @@ class TestFollow(ConversationCase):
         self.assertEqual(self.follows()[-1], ("follow", "red", "left"))
         self.assertSaid(vm.PICKED)
 
+    def test_an_answer_it_cannot_make_out_is_asked_for_again(self):
+        self.robot.answers = [{"follow": False, "code": SEVERAL, "matches": 2}, {"follow": True}]
+        self.hear("Follow the person in the red shirt.")
+        self.hear("The last one.")                # what speech to text made of "the left one"
+        self.assertSaid(vm.ASK_SIDE)
+        self.assertEqual(self.model.asked, [])
+        self.hear("The left one.")
+        self.assertEqual(self.follows()[-1], ("follow", "red", "left"))
+
+    def test_a_question_instead_of_an_answer_is_talk(self):
+        self.robot.answers = [{"follow": False, "code": SEVERAL, "matches": 2}]
+        self.hear("Follow the person in the red shirt.")
+        self.hear("Wait, why are you asking me that now?")
+        self.assertEqual(len(self.model.asked), 1)
+
     def test_a_late_answer_is_just_talk(self):
         self.robot.answers = [{"follow": False, "code": SEVERAL, "matches": 2}]
         self.hear("Follow the red shirt.")
@@ -198,6 +215,13 @@ class TestStop(ConversationCase):
         self.talk.stop_now()
         self.assertEqual(order, ["stop", "say"])
         self.assertEqual(self.mouth.hushed, 1)
+
+    def test_said_twice_stops_twice_and_answers_once(self):
+        self.talk.stop_now()
+        self.t += 0.8
+        self.talk.stop_now()
+        self.assertEqual(self.robot.calls, [("stop",), ("stop",)])
+        self.assertEqual((len(self.mouth.said), self.mouth.hushed), (1, 1))
 
     def test_by_sentence(self):
         for text in ("Stop.", "Go away!", "Leave me alone.", "Please don't follow me."):
@@ -501,6 +525,74 @@ class TestListen(unittest.TestCase):
     def test_knows_when_someone_is_talking(self):
         self.assertTrue(self.listen([0, 1])[2].someone_talking)
         self.assertFalse(self.listen([0, 1, 0])[2].someone_talking)
+
+
+class FakeCard:
+    """Stands in for voice_audio's Microphone and Speaker."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+
+def _have_models():
+    if np is None:
+        return False
+    try:
+        import miniaudio                                 # noqa: F401
+        import sherpa_onnx                               # noqa: F401
+    except ImportError:
+        return False
+    return (voice_speech.MODELS / voice_speech.Voice.FOLDER).exists()
+
+
+@unittest.skipUnless(_have_models(), "needs sherpa-onnx, miniaudio and models/voice (tools/get_voice_models.sh)")
+class TestMain(unittest.TestCase):
+    """The whole program, real models and threads, with a stand-in sound card and robot."""
+
+    def run_main(self, said, robot):
+        """Hears `said` (by the robot's own plain voice), then the microphone is unplugged."""
+        import voice_audio
+        speaker_voice = voice_speech.Voice()
+        sound = speaker_voice.tts.generate(said, sid=0, speed=1.0)
+        speech = voice_speech.resample(np.array(sound.samples, np.float32), sound.sample_rate)
+        hum = np.random.default_rng(0).normal(scale=1e-3, size=len(speech) + 5 * voice.RATE).astype(np.float32)
+        hum[3 * voice.RATE:3 * voice.RATE + len(speech)] += speech
+        played = []
+
+        class Microphone(FakeCard):
+            def __init__(self, rate, name):
+                pass
+
+            def __iter__(self):
+                for i in range(0, len(hum), rate := voice.RATE // 10):
+                    time.sleep(0.1)
+                    yield hum[i:i + rate]
+                raise voice_audio.AudioError("unplugged")
+
+        class Speaker(FakeCard):
+            def __init__(self, rate, name):
+                pass
+
+            def play(self, samples, still_wanted):
+                played.append(len(samples))
+
+        out = io.StringIO()
+        with mock.patch.multiple(voice_audio, Microphone=Microphone, Speaker=Speaker), \
+                mock.patch.object(voice, "RobotClient", lambda url, password: robot), \
+                mock.patch.object(sys, "argv", ["voice.py", "--llm", "http://127.0.0.1:9"]), redirect_stdout(out):
+            code = voice.main()
+        return code, played, out.getvalue()
+
+    def test_follows_on_command_and_stops_when_the_microphone_dies(self):
+        robot = FakeRobot()
+        code, played, log = self.run_main("Follow the person in the red shirt.", robot)
+        self.assertIn(("follow", "red", None), robot.calls, log)
+        self.assertEqual(robot.calls[-1], ("stop",), log)
+        self.assertEqual(code, 1)
+        self.assertGreaterEqual(len(played), 2, log)     # awake, and picked
 
 
 if __name__ == "__main__":
