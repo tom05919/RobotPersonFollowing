@@ -49,6 +49,7 @@ from urllib.parse import parse_qs, urlsplit
 import math
 
 import cv2
+import numpy as np
 from ultralytics import YOLO
 
 import geometry
@@ -98,10 +99,26 @@ LOG_COLUMNS = ["t", "frame", "people", "target", "x1", "y1", "x2", "y2", "bearin
                # the stack's side (empty with --controller direct, except the pose)
                "pose_x", "pose_y", "pose_heading_deg", "goal", "goal_x", "goal_y",
                "est_x", "est_y", "est_seen", "hidden_by", "gate"]
+# How long this frame's steps took (ms), and how old the picture was when its
+# boxes came out (age_ms). ms_after: recording, drawing, the page's JPEG and
+# the top-down view, all in the same loop.
+TIMING_COLUMNS = ["ms_track", "ms_looks", "ms_scan", "ms_lock", "ms_stack", "ms_after", "age_ms"]
+LOG_COLUMNS += TIMING_COLUMNS
 STACK_LOST_S = 40.0                        # with the stack, TargetLock keeps their looks this long:
                                            # past the search's 30 s, so a person found again is known
 
 GREEN, ORANGE, WHITE, BLACK = (0, 200, 0), (0, 140, 255), (255, 255, 255), (0, 0, 0)
+
+
+def _plain(v):
+    """v with numpy numbers and tuples made JSON's own (floats and lists)."""
+    if isinstance(v, dict):
+        return {str(k): _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple, np.ndarray)):
+        return [_plain(x) for x in v]
+    if isinstance(v, (bool, str)) or v is None:
+        return v
+    return float(v)
 
 
 def set_follow_distance(m):
@@ -217,6 +234,7 @@ class Follower:
         self.frame_id = 0                  # id of the frame being processed now
         self.link = None
         self.row_sink = None               # --record: SessionRecorder.telemetry(t, row)
+        self.timing = {}                   # TIMING_COLUMNS of the frame being processed (ms)
         self.last_poll = 0.0               # when the page last asked for /status
         self.next_connect = 0.0
         self.link_error = None
@@ -428,10 +446,14 @@ class Follower:
             while now - self.history[0][1] > HISTORY_S:
                 self.history.popleft()
 
+            t0 = time.perf_counter()
             if self.stack is not None:
                 self._take_scan()
+            t1 = time.perf_counter()
             was = self.target.track_id
             box = self.target.update(people, now)
+            t2 = time.perf_counter()
+            self.timing.update(ms_scan=1000 * (t1 - t0), ms_lock=1000 * (t2 - t1))
             if was is not None and not self.target.locked:
                 self.note = f"lost #{was} for too long: click them again"
                 self.follow = False
@@ -477,8 +499,10 @@ class Follower:
                 self.follow = False        # page closed or unreachable: its Stop button is gone
                 self.note = "page stopped polling: follow off"
 
+            t3 = time.perf_counter()
             if self.stack is not None:
                 command = self._stack_step(now, dt, box, distance, people, frame_w, taken)
+                self.timing["ms_stack"] = 1000 * (time.perf_counter() - t3)
             else:
                 if not self.follow:
                     target = None          # ramp down whatever is left (after Clear)
@@ -579,6 +603,7 @@ class Follower:
             snap = topdown.snapshot(t=now, pose=pose, scan=st.scan, grid=st.grid,
                                     person=st.estimate, goal=st.goal, route=st.route,
                                     people=st.others, status=st.status)
+            snap["nav"] = _plain(st.nav.last)  # what pushed the robot: goal, walls, people, facing
         else:
             scan = self.lidar.latest if self.lidar is not None else None
             snap = topdown.snapshot(t=now, pose=pose, scan=scan,
@@ -637,7 +662,9 @@ class Follower:
                     v["lean_deg"], v["aim_seen_deg"], *cmd, int(self.follow), row.get("state"), row.get("angle_x100"),
                     row.get("encoder_left"), row.get("encoder_right"), row.get("velocity_pwm"),
                     row.get("cmd_speed"), row.get("latched"), row.get("battery_mv"),
-                    *self._stack_log(now)]
+                    *self._stack_log(now),
+                    *(None if self.timing.get(k) is None else f"{self.timing[k]:.1f}"
+                      for k in TIMING_COLUMNS)]
 
     def _stack_log(self, now):
         """The stack's columns of the log (caller holds the lock)."""
@@ -944,8 +971,10 @@ def main():
                 continue
             last_count = count
             tilt = app.tilt()                  # the lean as the picture was taken, near enough
+            t0 = time.perf_counter()
             result = model.track(frame, persist=True, classes=[PERSON], tracker=args.tracker,
                                  device=0, verbose=False)[0]
+            t1 = time.perf_counter()
             now = time.monotonic()
             dt = min(now - last_t, MAX_DT)
             fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-3)
@@ -953,9 +982,10 @@ def main():
             frame_id += 1
             boxes = track_boxes(result)
             looks = app.appearance.looks(frame, [b for _, b in boxes])
+            t2 = time.perf_counter()
             people = [(i, b, lk) for (i, b), lk in zip(boxes, looks)]
             app.step(frame_id, now, people, frame.shape[1], frame.shape[0], dt, fps, tilt, taken=taken)
-            log.writerow(app.log_row(now))
+            t3 = time.perf_counter()
 
             with app.lock:
                 selected, follow, view, shown = app.selected, app.follow, dict(app.view), app.shown
@@ -967,6 +997,10 @@ def main():
             if ok:
                 app.publish(frame_id, jpeg.tobytes())
             app.publish_world(now)
+            app.timing.update(ms_track=1000 * (t1 - t0), ms_looks=1000 * (t2 - t1),
+                              ms_after=1000 * (time.perf_counter() - t3),
+                              age_ms=None if taken is None else 1000 * (now - taken))
+            log.writerow(app.log_row(now))
             if now - last_print > 5:
                 brightness, sharpness = frame_stats(frame)
                 print(f"{fps:.1f} fps, {len(shown)} people, inference "

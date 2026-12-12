@@ -493,6 +493,17 @@ class TestStackFollower(unittest.TestCase):
         self.assertEqual(len(self.app.log_row(self.now)), len(follow_person.LOG_COLUMNS))
         self.assertEqual(self.app.log_row(self.now)[follow_person.LOG_COLUMNS.index("goal")], "follow")
 
+    def test_log_row_has_how_long_each_step_took(self):
+        self.follow()
+        row = self.app.log_row(self.now)
+        for col in ("ms_lock", "ms_stack"):
+            self.assertGreaterEqual(float(row[follow_person.LOG_COLUMNS.index(col)]), 0.0, col)
+
+    def test_top_down_view_has_the_navigators_pushes(self):
+        self.follow()
+        self.app.publish_world(self.now)
+        self.assertIn("goal", self.app.feed.latest()["nav"])
+
     def test_top_down_view_has_the_person_and_goal(self):
         self.follow()
         self.app.publish_world(self.now)
