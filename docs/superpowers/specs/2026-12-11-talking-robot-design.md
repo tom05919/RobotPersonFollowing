@@ -163,33 +163,32 @@ Each step: tests first, then code, then commit.
 
 ## Sim results (2026-12-12)
 
-`sim/run_voice.py`. With `--controller stack`, seeds 0 to 5, language model off
-for the last: all 114 checks pass. With `--controller direct`: SEEDS. Four seeds run before that found and fixed: "I follow the person in the red
-shirt" (speech to text added the "I") taken for talk; "the last one" for "the left
-one" not asked about again; one "stop" ignored because the robot's own words
-just before had sounded like it. An independent review of the code then found ten
-more problems, all fixed and tested: ordinary sentences taken for orders ("I don't
-want you to follow me" made it follow them), the page's Stop not ending a search,
-"leave me alone" waiting for the language model.
+`sim/run_voice.py`, with Tom's fixes of 2026-12-12 merged and the language model on:
+4 scenes, seeds 0 to 5, each with `--controller direct` and `--controller stack`. All
+240 checks pass (20 a seed). Earlier runs found and fixed: "I follow the person in the
+red shirt" (speech to text added the "I") taken for talk; "the left one" heard as "the
+last one"; one "stop" ignored because the robot's own words just before had sounded
+like it; the robot hearing "stop" in its own "I like this part". An independent review
+of the code then found ten more problems, all fixed and tested: ordinary sentences taken
+for orders ("I don't want you to follow me" made it follow them), the page's Stop not
+ending a search, "leave me alone" waiting for the language model.
 
 **The sim's colours.** MuJoCo 4 draws the people's clothes darker and stronger than
 their textures: a pink shirt comes out red. `run_voice.py` draws them true
 (`sim_camera.TRUE_COLOURS`). Tom fitted `target_lock.py` on the dark ones, so his
-runs still use those. With true colours his five scenes still pass, but `lookalike`
-has 2 identity switches (0.1 s on the wrong person) where it had none.
+runs still use those. His five scenes pass either way, with no identity switches
+(seed 0).
 
-**Use `--controller direct` for talking.** Standing in front of it at 2.6 m, beside
-someone dressed much like them, with a 1 m gap asked for:
+**Use `--controller direct` for talking.** In the sim both behave. Someone standing
+2.6 m away, beside someone dressed much like them:
 
-| | nearest it came | lost them |
-|---|---|---|
-| `direct` (camera alone, the default) | 1.11 m in 4 of 4 runs | never |
-| `stack` (LiDAR) | 0.76 m in 3 runs, 0.46 m in the fourth | 73% of the fourth |
+| | gap asked for | nearest it came | lost them |
+|---|---|---|---|
+| `direct` (camera alone, the default) | 1.0 m | 1.11 m in 4 of 4 runs | never |
+| `stack` (LiDAR) | 1.2 m | 0.96 m in 4 of 4 runs | never |
 
-`stack` overshoots the gap, and at that range the lock can lose someone. Then it
-does what it's built to do, drive to where it last saw them, and they're still
-standing there: up to 0.25 m/s toward a person 0.8 m away. For Tom, before `stack`
-runs near people.
+But `stack` isn't working well on the robot yet (`docs/2026-12-11-following-on-the-robot.md`),
+and it stops closer than asked.
 
 ## Not shown by the sim
 

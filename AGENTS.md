@@ -22,7 +22,7 @@ with stages, pass checks and the evaluation, is
 | Firmware ultrasonic stop (`firmware/APP/ultra_guard.c`) | Merged, not flashed, bench test not done |
 | W9 perception tools (run recorder, TensorRT timing, camera field of view) | Merged, not run on the Jetson yet |
 | Who the person is (`target_lock.py`) | On main, 2026-12-11: by OSNet looks only (colour removed), with an online classifier and evidence per track number. Sim 15/15. On the robot since 2026-12-11; cosine band refit on three labelled real sessions (0.62 / 0.85). OSNet costs about 23 ms a frame, which slowed the loop from 8.3 to 6 Hz |
-| Talking robot (`jetson/voice.py`, `follow_person.py --voice`) | Branch `w14-talking-robot`, 2026-12-12: pick someone by shirt colour, talk, stop, all by voice. Sim 114/114 checks (4 scenes, 6 seeds). Not run on the Jetson or the robot: memory, frame rate beside the language model, and the microphone near the motors are unknown. `docs/superpowers/specs/2026-12-11-talking-robot-design.md` |
+| Talking robot (`jetson/voice.py`, `follow_person.py --voice`) | Branch `w14-talking-robot`, 2026-12-12: pick someone by shirt colour, talk, stop, all by voice. Sim 240/240 checks (4 scenes, 6 seeds, both controllers). Never run on the robot. The language model was timed on the Jetson beside the follow app: 1.6-1.8 GB, 9.3 to 7.8 fps while it writes. Unknown: what hearing and the voice cost there, and the microphone near the motors. `docs/superpowers/specs/2026-12-11-talking-robot-design.md` |
 | LD19 LiDAR | Mounted and in use. Its height, offset and blind wedge are not measured; it sees the robot's own body behind it (finding 1 of the following doc) |
 
 Unmerged work on GitHub:
