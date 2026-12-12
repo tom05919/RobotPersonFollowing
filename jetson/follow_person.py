@@ -33,6 +33,10 @@ Two controllers:
 Either way the LD19 (if plugged in) and the wheel odometry feed the top-down
 view on the page (/world, /topdown), and the camera's bearing is corrected by
 the camera-to-LiDAR calibration (camera_lidar_calib.py) when it's saved.
+
+--voice lets voice.py pick people by shirt colour and ask what's going on
+(/voice/follow, /voice/facts). The page's rules stay: it must be open, and
+its Stop works as before.
 """
 import argparse
 import csv
@@ -57,6 +61,7 @@ import topdown
 from camera import Camera, tailscale_ip
 from camera_lidar_calib import CameraLidarCalib
 from follow import FollowController, Target
+from goals import GoalSelector
 from link import COLUMNS as LINK_COLUMNS, RobotLink
 from odometry import TICK, Odometry
 from person import Sighting
@@ -64,6 +69,7 @@ from platform_info import platform_info
 from record_run import tracked_boxes
 from rmp import limit_speed
 from run_files import FrameSaver, RunWriter
+from shirts import COLOURS, ShirtVotes
 from stack import Stack, StackConfig
 from appearance import OSNet
 from target_lock import TargetLock, whole_people
@@ -100,7 +106,18 @@ LOG_COLUMNS = ["t", "frame", "people", "target", "x1", "y1", "x2", "y2", "bearin
 STACK_LOST_S = 40.0                        # with the stack, TargetLock keeps their looks this long:
                                            # past the search's 30 s, so a person found again is known
 
+VOICE_FOLLOW_DISTANCE = 1.0                # m, the gap with --voice: at 0.5 m the camera sees only legs
+SIDES = ("left", "middle", "right")        # of the picture: as the robot sees it
+# Why a spoken "follow" did nothing (voice.py picks the words).
+NOBODY, NO_MATCH, SEVERAL, UNCLEAR = "nobody", "no_match", "several", "unclear"
+PAGE_CLOSED, NO_ROBOT, LATCHED = "page_closed", "no_robot", "latched"
+
 GREEN, ORANGE, WHITE, BLACK = (0, 200, 0), (0, 140, 255), (255, 255, 255), (0, 0, 0)
+
+
+def set_follow_distance(metres):
+    """The gap both controllers keep to the person."""
+    FollowController.FOLLOW_DISTANCE = GoalSelector.FOLLOW_DISTANCE = metres
 
 
 class TickClock:
@@ -230,6 +247,10 @@ class Follower:
                 lidar_offset=(args.lidar_x, 0.0),
                 gate_limits={"scan": 0.35, "telemetry": 0.10}))
         self.feed = topdown.Feed(record_to=getattr(args, "topdown_log", None))
+        # --voice: everyone's shirt colour, to pick someone by; None without it.
+        self.shirts = ShirtVotes() if getattr(args, "voice", False) else None
+        self.shirt = None                  # the followed person's, as last seen
+        self.follow_since = None
 
     # --- robot link -----------------------------------------------------
 
@@ -345,26 +366,33 @@ class Follower:
             track_id = geometry.pick_track([p[:2] for p in people], x, y, self.frame_w)
             if track_id is None:
                 return {"track_id": self.selected, "error": "no person there"}
-            if track_id != self.selected:
-                self.target.lock(next(p for p in people if p[0] == track_id), entry[1],
-                                 others=[p for p in people if p[0] != track_id])
-                self.last_distance, self.last_distance_at = None, float("-inf")
-                self.heights.clear()
-                if self.stack is not None:
-                    self.stack.reset()     # a new person: a fresh filter (and map)
-                self.note = f"selected #{track_id}"
+            self._lock_onto(people, track_id, entry[1])
             return {"track_id": track_id}
+
+    def _lock_onto(self, people, track_id, seen_at):
+        """Make track_id, one of people, the person to follow (caller holds the lock)."""
+        if track_id == self.selected:
+            return
+        self.target.lock(next(p for p in people if p[0] == track_id), seen_at,
+                         others=[p for p in people if p[0] != track_id])
+        self.last_distance, self.last_distance_at = None, float("-inf")
+        self.heights.clear()
+        self.shirt = None
+        if self.stack is not None:
+            self.stack.reset()             # a new person: a fresh filter (and map)
+        self.note = f"selected #{track_id}"
 
     def start_follow(self):
         with self.lock:
             if not self.target.locked:
                 return {"follow": False, "error": "click a person first"}
             if not self.args.dry_run and self.link is None:
-                return {"follow": False, "error": "no robot connected"}
+                return {"follow": False, "error": "no robot connected", "code": NO_ROBOT}
             if self._latched():
-                return {"follow": False,
+                return {"follow": False, "code": LATCHED,
                         "error": "robot latched by a key press: let go and try again"}
             if not self.follow:
+                self.follow_since = self.clock()
                 self.controller.reset()
                 if self.stack is not None:
                     self.stack.nav.reset()
@@ -404,6 +432,70 @@ class Follower:
             self._publish_world(self.clock())
             return {"message": "Map cleared. Rebuilding from live scans."}
 
+    # --- voice.py (HTTP threads, only with --voice) ---------------------
+
+    def see_shirts(self, image, people, now):
+        """One frame's shirt colours (main loop). people: as step()'s."""
+        if self.shirts is None:
+            return
+        with self.lock:
+            view = (self.args.hfov, self.args.cam_height, self.args.pitch - self.view["lean_deg"])
+            self.shirts.update(image, whole_people(people), now, view)
+
+    def pick(self, colour=None, side=None):
+        """Lock onto the person in a colour shirt, or on a side of the picture, or
+        both; with neither, the nearest. {"track_id": ...}, or {"code": why not}."""
+        with self.lock:
+            people, seen_at = [], None
+            if self.history:
+                _, seen_at, boxes = self.history[-1]
+                people = sorted(whole_people(boxes), key=lambda p: p[1][0] + p[1][2])   # left to right
+            if not people:
+                return {"code": NOBODY}
+            ids = [p[0] for p in people]
+            if colour is not None:
+                match = self.shirts.wearing(colour, ids)
+                if not match:
+                    unread = any(self.shirts.shares(i) is None for i in ids)
+                    return {"code": UNCLEAR if unread else NO_MATCH}
+                ids = [i for i in ids if i in match]
+            if side is not None:
+                ids = [ids[{"left": 0, "middle": len(ids) // 2, "right": -1}[side]]]
+            elif colour is None:
+                ids = [max(people, key=lambda p: p[1][3] - p[1][1])[0]]        # the tallest box: the nearest
+            if len(ids) > 1:
+                return {"code": SEVERAL, "matches": len(ids)}
+            self._lock_onto(people, ids[0], seen_at)
+            return {"track_id": ids[0]}
+
+    def voice_follow(self, colour=None, side=None):
+        """pick(), then Follow. Only while the page is open: it has the Stop button."""
+        with self.lock:
+            if not self._page_open():
+                return {"follow": False, "code": PAGE_CLOSED}
+        picked = self.pick(colour, side)
+        if "code" in picked:
+            return {"follow": False, **picked}
+        started = self.start_follow()
+        started.pop("error", None)         # voice.py goes by the code
+        return {**started, **picked}
+
+    def _page_open(self):
+        return self.clock() - self.last_poll <= PAGE_TIMEOUT_S
+
+    def voice_facts(self):
+        """What the robot sees and does, for voice.py to talk about. Unlike
+        status(), asking doesn't count as the page being open."""
+        with self.lock:
+            now, v = self.clock(), self.view
+            return {"following": self.follow, "locked": self.target.locked, "seen": v["seen"],
+                    "people": len(whole_people(self.history[-1][2])) if self.history else 0,
+                    "shirt": self.shirt, "distance_m": v["distance_m"], "bearing_deg": v["bearing_deg"],
+                    "speed_m_s": v["command"][0] if v["command"] else 0.0,
+                    "following_s": now - self.follow_since if self.follow else 0.0,
+                    "unseen_s": now - self.target.seen_at if self.target.locked else None,
+                    "page_open": self._page_open()}
+
     # --- main loop ------------------------------------------------------
 
     def step(self, frame_id, now, people, frame_w, frame_h, dt, fps, tilt_deg=None):
@@ -425,6 +517,8 @@ class Follower:
             if was is not None and not self.target.locked:
                 self.note = f"lost #{was} for too long: click them again"
                 self.follow = False
+            if box is not None and self.shirts is not None:
+                self.shirt = self.shirts.name(self.target.track_id) or self.shirt
             self.shown = ([(self.target.track_id, box, True)] if box is not None else []) + [
                 (p[0], p[1], False) for p in whole_people(people) if p[0] not in self.target.members]
             bearing = distance = target = None
@@ -729,6 +823,8 @@ def make_handler(app):
                         self._send(200, jpeg, "image/jpeg", [("X-Frame-Id", str(frame_id))])
                 elif url.path == "/status":
                     self._json(app.status())
+                elif url.path == "/voice/facts" and app.shirts is not None:
+                    self._json(app.voice_facts())
                 else:
                     self.send_error(404)
             except (BrokenPipeError, ConnectionResetError):
@@ -749,6 +845,16 @@ def make_handler(app):
                     self._json(app.stop())
                 elif path == "/clear":
                     self._json(app.clear())
+                elif path == "/voice/follow" and app.shirts is not None:
+                    if self.headers.get_content_type() != "application/json":
+                        self._json({"error": "Expected a JSON request."}, 415)
+                        return
+                    req = json.loads(body)
+                    colour, side = req.get("colour"), req.get("side")
+                    if colour not in (None, *COLOURS) or side not in (None, *SIDES):
+                        self._json({"error": f"colour: one of {COLOURS}; side: one of {SIDES}"}, 400)
+                        return
+                    self._json(app.voice_follow(colour, side))
                 elif path == "/clear-map":
                     if self.headers.get_content_type() != "application/json":
                         self._json({"error": "Expected a JSON request."}, 415)
@@ -832,9 +938,19 @@ def main():
                         help="where --record saves its runs")
     parser.add_argument("--record-world", action="store_true",
                         help="save every top-down snapshot to logs/topdown_*.jsonl")
+    parser.add_argument("--voice", action="store_true",
+                        help="let voice.py pick people by shirt colour; keeps a "
+                             f"{VOICE_FOLLOW_DISTANCE:g} m gap unless --follow-distance says otherwise")
+    parser.add_argument("--follow-distance", type=float, default=None,
+                        help=f"gap to the person, metres (default {FollowController.FOLLOW_DISTANCE:g}, "
+                             f"{VOICE_FOLLOW_DISTANCE:g} with --voice)")
     parser.add_argument("--map-dir", type=Path, default=LOGS / "maps",
                         help="where the web viewer saves individual maps")
     args = parser.parse_args()
+    if args.follow_distance is None and args.voice:
+        args.follow_distance = VOICE_FOLLOW_DISTANCE
+    if args.follow_distance is not None:
+        set_follow_distance(args.follow_distance)
     try:
         args.appearance = OSNet()
     except FileNotFoundError as e:
@@ -914,6 +1030,7 @@ def main():
             boxes = track_boxes(result)
             looks = app.appearance.looks(frame, [b for _, b in boxes])
             people = [(i, b, lk) for (i, b), lk in zip(boxes, looks)]
+            app.see_shirts(frame, people, now)
             app.step(frame_id, now, people, frame.shape[1], frame.shape[0], dt, fps, tilt)
             log.writerow(app.log_row(now))
 
