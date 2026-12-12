@@ -58,6 +58,7 @@ ROBOT_LEVEL = 0.03                    # and of the robot's own voice: half as lo
 NOISE_LEVEL = 0.01                    # motors and fans, 15 dB below people. ESTIMATE
 VOICES = {"man": 5, "woman": 1}       # Kokoro's speaker numbers
 CAPTION_S = 1.0                       # captions stay this long after the words
+REPLY_S = 0.8                         # s a person takes to repeat themselves when asked again
 
 
 @dataclass
@@ -131,26 +132,28 @@ def _scene(name, about, seconds, people, looks):
 
 # name: (scene, cues, {what should happen: check})
 TALKS = {s[0].name: s for s in [
-    (_scene("red-shirt", "pick the red shirt out of two, follow, talk, stop", 30.0,
+    # The first question has written answers; the second is for the language model.
+    (_scene("red-shirt", "pick the red shirt out of two, follow, talk, stop", 35.0,
             [sw.Route([(2.5, 0.8), (7.0, 0.8), (7.0, -2.0)], speed=0.35, start=8.0, face=TOWARD),
              sw.stand(2.6, -0.9)], (RED, BLUE)),
      [Cue(2.0, "Follow the person in the red shirt."), Cue(15.0, "Why are you following me?"),
-      Cue(24.0, "Stop. Please stop.")],
-     {"picks red out of red and blue": says(vm.PICKED, 3.0, 8.0), "follows them": follows(0, 6.0, 24.0),
-      "keeps up": near(0, 23.0), "answers a question": answers(16.0, 23.0),
-      "stops when told": stays(26.5, 30.0)}),
+      Cue(22.5, "What do you think about at night?"), Cue(29.5, "Stop. Please stop.")],
+     {"picks red out of red and blue": says(vm.PICKED, 3.0, 8.0), "follows them": follows(0, 6.0, 29.5),
+      "keeps up": near(0, 28.5), "says why": says(vm.WHY, 16.0, 22.0), "answers a question": answers(23.5, 29.5),
+      "stops when told": stays(32.0, 35.0)}),
     # Blue stands further off: it can only pick someone its camera sees.
     (_scene("switch", "told to follow red, then blue", 30.0,
             [sw.Route([(2.5, 0.9), (3.5, 0.9)], speed=0.35, start=8.0, face=TOWARD),
              sw.Route([(5.5, -0.8), (8.5, -1.2)], speed=0.35, start=19.0, face=TOWARD)], (RED, BLUE)),
      [Cue(2.0, "Follow the person in the red shirt."), Cue(13.0, "Now follow the guy in the blue shirt.", "woman")],
      {"follows red first": follows(0, 6.0, 13.0), "then blue": follows(1, 18.0, 30.0), "keeps up": near(1, 29.5)}),
-    (_scene("two-reds", "two red shirts: it has to ask which", 28.0,
-            [sw.Route([(2.6, 0.9), (6.5, 1.0)], speed=0.35, start=16.0, face=TOWARD), sw.stand(2.6, -0.9)],
+    # Time to be asked twice: speech to text can make "the last one" of "the left one".
+    (_scene("two-reds", "two red shirts: it has to ask which", 34.0,
+            [sw.Route([(2.6, 0.9), (6.5, 1.0)], speed=0.35, start=22.0, face=TOWARD), sw.stand(2.6, -0.9)],
             (RED, DARK_RED)),
      [Cue(2.0, "Follow the person in the red shirt."), Cue(11.5, "The left one.", "woman")],
      {"asks which": says(vm.SEVERAL, 3.0, 8.0), "doesn't guess": stays(3.0, 11.5),
-      "takes the answer": follows(0, 15.0, 28.0), "keeps up": near(0, 27.5)}),
+      "takes the answer": follows(0, 23.0, 34.0), "keeps up": near(0, 33.5)}),
     (_scene("no-red", "nobody in red, but someone in pink", 18.0, [sw.stand(2.5, 0.8), sw.stand(2.5, -0.8)],
             (PINK, STRIPES)),
      [Cue(2.0, "Follow the person in the red shirt.")],
@@ -242,7 +245,7 @@ class Talk:
         self.said = [Sound(c.t, c.text, people.say(c.text, c.who), PERSON_LEVEL) for c in self.cues]
         self.llm_url, self.seed, self.rng = llm_url, seed, np.random.default_rng(seed)
         self.frames = []              # (t, person in the app's box or None, following)
-        self.heard, self.waiting = queue.Queue(), []
+        self.heard, self.waiting, self.repeated = queue.Queue(), [], None
         self.t = self.heard_to = self.tick_at = 0.0
 
     def start(self, app, world):
@@ -281,6 +284,15 @@ class Talk:
         if t >= self.tick_at:
             self.tick_at = t + voice.TICK_S
             self.conversation.tick()
+        self._repeat()
+
+    def _repeat(self):
+        """Whoever spoke last says it again if the robot didn't catch it."""
+        asked = next(iter(self.mouth.spoken[-1:]), None)
+        if asked and asked.text in vm.LINES[vm.ASK_SIDE] and asked is not self.repeated:
+            self.repeated = asked
+            last = max((s for s in self.said if s.start < asked.start), key=lambda s: s.start)
+            self.said.append(Sound(asked.end + REPLY_S, last.text, last.samples, last.level))
 
     def saw(self, t, on):
         self.frames.append((t, on, self.app.follow))
@@ -343,7 +355,7 @@ def main():
     p.add_argument("--llm", default=voice.LLM_URL, help="llama-server (default: %(default)s)")
     a = p.parse_args()
     sc.TEXTURE_COLOURS = sc.TRUE_COLOURS
-    fp.set_follow_distance(fp.VOICE_FOLLOW_DISTANCE)         # as main() does with --voice
+    fp.set_voice_distance()         # as main() does with --voice
     people, osnet, failed = People(), OSNet(device="cpu"), 0
     for name in a.scenes:
         print(f"{name} ({a.controller}, seed {a.seed}): {TALKS[name][0].about}", flush=True)

@@ -23,6 +23,10 @@ import numpy as np
 DEFAULT_WEIGHTS = Path(__file__).resolve().parent.parent / "models" / "osnet_ain_x1_0_msmt17.pth"
 MAX_BOXES = 8                 # boxes per frame that get a look: the biggest ones
 MIN_SIDE_PX = 8               # smaller crops get no look
+BLUR_MIN = 0.12               # sharpness (Laplacian variance / variance, crop in grey at 128x256) under
+                              # which a crop is too blurred for a look. Measured 2026-12-11 on the
+                              # robot's recorded sessions: blurred crops 0.02-0.19, sharp ones 0.12-0.51;
+                              # 0.12 drops 7 of 10 blurred and none of 14 sharp
 WIDTH, HEIGHT = 128, 256      # the network's input, as it was trained
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)    # ImageNet, RGB
 STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
@@ -81,6 +85,15 @@ def fold_batchnorm(model):
         fc[1] = nn.Identity()
         n += 1
     return n
+
+
+def sharpness(crop):
+    """How sharp a BGR crop is: the variance of its Laplacian over the variance
+    of its grey levels, so a dark jacket with little texture isn't taken for
+    blur. Motion blur scores low."""
+    import cv2
+    g = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float64)
+    return float(cv2.Laplacian(g, cv2.CV_64F).var() / max(g.var(), 1e-6))
 
 
 class OSNet:
@@ -144,7 +157,8 @@ class OSNet:
         return y.float().cpu().numpy()
 
     def looks(self, image, boxes):
-        """[look or None per box]: the MAX_BOXES biggest boxes at least MIN_SIDE_PX a side."""
+        """[look or None per box]: the MAX_BOXES biggest boxes at least MIN_SIDE_PX
+        a side whose crops aren't too blurred (sharpness() at least BLUR_MIN)."""
         import cv2
         h, w = image.shape[:2]
         clipped = []
@@ -156,9 +170,17 @@ class OSNet:
         out = [None] * len(boxes)
         if not clipped:
             return out
-        crops = np.stack([cv2.resize(image[ya:yb, xa:xb], (WIDTH, HEIGHT), interpolation=cv2.INTER_LINEAR)
-                          for _, _, (xa, ya, xb, yb) in clipped])
-        feats = self._embed(crops)
+        crops, kept = [], []
+        for item in clipped:
+            xa, ya, xb, yb = item[2]
+            crop = cv2.resize(image[ya:yb, xa:xb], (WIDTH, HEIGHT), interpolation=cv2.INTER_LINEAR)
+            if sharpness(crop) >= BLUR_MIN:
+                crops.append(crop)
+                kept.append(item)
+        clipped = kept
+        if not crops:
+            return out
+        feats = self._embed(np.stack(crops))
         feats /= np.maximum(np.linalg.norm(feats, axis=1, keepdims=True), 1e-12)
         for (_, k, _), f in zip(clipped, feats):
             out[k] = f.astype(np.float32)

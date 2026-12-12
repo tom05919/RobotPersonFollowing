@@ -50,6 +50,12 @@ class TestFuse(unittest.TestCase):
         self.assertAlmostEqual(det.range, math.hypot(2.0, 0.05))
         self.assertEqual(det.track_id, 7)
 
+    def test_direction_is_the_cameras_range_is_the_legs(self):
+        det, i = fuse(0.0, Sighting(0.1, None), [leg(2.0, 0.0)])
+        self.assertEqual(i, 0)
+        self.assertEqual(det.bearing, 0.1)
+        self.assertAlmostEqual(det.range, 2.0)
+
     def test_box_range_breaks_ties_in_line(self):
         # Two people in line with the camera: the box height says the far one.
         cands = [leg(1.0, 0.0), leg(3.0, 0.05)]
@@ -92,6 +98,47 @@ class TestTracker(unittest.TestCase):
                                 legs=legs_seen(pose, [xy], room(6.0), seed=k))
                 self.assertEqual(tr.detection.range_source, "legs")
             self.assertLess(math.hypot(est.xy[0] - xy[0], est.xy[1] - xy[1]), 0.10, d)
+
+    def test_a_biased_box_range_is_learned_from_their_legs(self):
+        """On the robot the camera's box range read about 0.45 m short (its
+        tilt and field of view are placeholders), so frames without their legs
+        threw the estimate 0.5-1 m (2026-12-11). Their legs teach the bias."""
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        xy = (1.75, 0.0)
+        short = Sighting(0.0, 1.30, 1, 0.9)                 # the camera's biased box range
+        for k in range(30):
+            tr.update(k * DT, pose, short, legs=legs_seen(pose, [xy], seed=k))
+        self.assertAlmostEqual(tr.box_scale, 1.75 / 1.30, delta=0.05)
+        self.assertAlmostEqual(tr.scaled(short).box_range, 1.75, delta=0.08)
+
+    def test_a_frame_without_their_legs_keeps_the_legs_range(self):
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        xy = (1.75, 0.0)
+        for k in range(10):
+            tr.update(k * DT, pose, sighting_of(pose, xy), legs=legs_seen(pose, [xy], seed=k))
+        for k in range(10, 13):                             # legs missed; the box says 1.30
+            est = tr.update(k * DT, pose, Sighting(0.0, 1.30, 1, 0.9), legs=[])
+        self.assertAlmostEqual(est.xy[0], 1.75, delta=0.1)
+
+    def test_hopping_between_their_legs_does_not_move_them(self):
+        """On the robot (2026-12-11, log 22:00) the LiDAR saw one person
+        standing still as two clusters 0.43 m apart, at -17 and -30 deg, while
+        the camera's bearing held at -22.7 deg (sd 0.2). Taking each cluster's
+        direction made the estimate hop between them at about 0.9 m/s, so the
+        goal swung behind them as if they walked. The camera gives the
+        direction now: the hop only changes the range, by 8 cm."""
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        cam = Sighting(math.radians(-22.7), 1.40, 31, 0.9)
+        a = leg(1.86 * math.cos(math.radians(-17)), 1.86 * math.sin(math.radians(-17)), 1)
+        b = leg(1.94 * math.cos(math.radians(-30)), 1.94 * math.sin(math.radians(-30)), 1)
+        ys, speeds = [], []
+        for k in range(60):
+            est = tr.update(k * DT, pose, cam, legs=[a] if (k // 3) % 2 else [b])
+            if k >= 10:
+                ys.append(est.xy[1])
+                speeds.append(math.hypot(*est.velocity))
+        self.assertLess(max(ys) - min(ys), 0.05)
+        self.assertLess(max(speeds), 0.2)                # goals.MOVING_OFF: never "walking"
 
     def test_box_height_alone_without_a_scan(self):
         rng = np.random.default_rng(2)

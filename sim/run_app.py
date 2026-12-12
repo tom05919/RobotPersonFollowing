@@ -159,7 +159,7 @@ def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None,
             app.status()                            # the page polls
             if talk:
                 app.see_shirts(image, people, t)
-            app.step(frame_id, t, people, sc.W, sc.H, 1 / sw.CAMERA_FPS, sw.CAMERA_FPS, tilt)
+            app.step(frame_id, t, people, sc.W, sc.H, 1 / sw.CAMERA_FPS, sw.CAMERA_FPS, tilt, taken=taken)
             step_s.append(time.perf_counter() - t0)
             in_sight = any(i == 0 and s for i, s, _, _ in truth_of.get(round(taken, 6), ()))
             if talk:

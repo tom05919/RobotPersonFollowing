@@ -141,7 +141,7 @@ class TestTargetLock(unittest.TestCase):
         for _ in range(20):
             r.frame((1, MY_BOX, r.v(ME)), (2, behind, r.v(OTHER)))
         self.assertEqual(r.lock.members, {1})
-        self.assertLess(max(float(np.dot(p, OTHER)) for p in r.lock.positives), 0.6)
+        self.assertFalse(any(float(np.dot(p, OTHER)) > 0.6 for p in r.lock.positives))
 
     def test_someone_right_beside_them_is_not_a_part(self):
         """Someone standing at their shoulder has a box nearly as big as theirs,
@@ -151,7 +151,7 @@ class TestTargetLock(unittest.TestCase):
         for _ in range(20):
             r.frame((1, MY_BOX, r.v(ME)), (2, beside, r.v(OTHER)))
         self.assertEqual(r.lock.members, {1})
-        self.assertLess(max(float(np.dot(p, OTHER)) for p in r.lock.positives), 0.6)
+        self.assertFalse(any(float(np.dot(p, OTHER)) > 0.6 for p in r.lock.positives))
 
     def test_a_stranger_never_carries_them(self):
         r = Run()
@@ -209,15 +209,38 @@ class TestTargetLock(unittest.TestCase):
             r.frame((2, OTHER_BOX, r.v(OTHER)))
         self.assertEqual(len(r.lock.negatives), before)
 
-    def test_positives_never_drift_from_the_click(self):
-        """Their look changes a little at a time; it stops learning once a look
-        is too far from the click, so a slow slide can't end on someone else."""
-        r = Run(click=ME)
-        away = unit(np.random.default_rng(9).normal(size=D))
-        for k in range(150):
-            r.frame((1, MY_BOX, unit(ME + 0.02 * k * away)))
-        cos = [float(np.dot(p, ME)) for p in r.lock.positives]
-        self.assertGreaterEqual(min(cos), target_lock.DRIFT_COS)
+    def test_learns_new_views_of_them_while_nobody_is_near(self):
+        """Their back or a new pose looks unlike the click (cosine about 0.5).
+        While nobody's box touches theirs, the tracker can't have swapped
+        numbers, so the box keeps them and its looks are learned as them."""
+        back = person(6, like=ME, alike=0.55)
+        r = Run(others=[(2, FAR_BOX, view(OTHER, 60))])
+        for _ in range(30):
+            self.assertEqual(r.frame((1, MY_BOX, r.v(back)), (2, FAR_BOX, r.v(OTHER))), MY_BOX)
+        self.assertGreater(max(float(np.dot(p, back)) for p in r.lock.positives), 0.85)
+        self.assertGreater(r.lock.score(r.v(back)), r.lock.score(r.v(OTHER)) + 0.3)
+
+    def test_after_someone_touches_their_box_nothing_is_learned_until_their_looks_confirm(self):
+        """Boxes touching is when the tracker can swap numbers: from then on
+        their number is only trusted again once their looks say it's them."""
+        r = Run()
+        for _ in range(10):
+            r.frame((1, MY_BOX, r.v(ME)), (2, FAR_BOX, r.v(OTHER)))
+        touching = (700.0, 130.0, 850.0, 690.0)
+        for _ in range(3):
+            r.frame((1, MY_BOX, r.v(ME)), (2, touching, r.v(OTHER)))
+        before = (len(r.lock.positives), len(r.lock.negatives))
+        for _ in range(10):                                  # the tracker put their number on the other
+            r.frame((1, MY_BOX, r.v(OTHER)))
+        self.assertEqual((len(r.lock.positives), len(r.lock.negatives)), before)
+
+    def test_a_blurred_click_takes_the_first_sharp_look(self):
+        r = Run(click=None)
+        r.lock.click = None                                  # the clicked box was too blurred for a look
+        r.lock.lock((1, MY_BOX, None), r.t)
+        for _ in range(3):
+            self.assertEqual(r.frame((1, MY_BOX, r.v(ME))), MY_BOX)
+        self.assertIsNotNone(r.lock.click)
 
     def test_leg_boxes_are_members(self):
         r = Run()

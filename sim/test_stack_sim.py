@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "jetson"))
 import run_scenes as rs                       # noqa: E402
 from sim_lidar import HIT_FLOOR, HIT_WALL     # noqa: E402
 from sim_world import SCENES                  # noqa: E402
+from goals import GoalSelector               # noqa: E402
 from stack import ScanCleaner, make_controller, sim_config   # noqa: E402
 
 
@@ -30,18 +31,18 @@ class TestStackInScenes(unittest.TestCase):
         summary, world = rs.run(SCENES["chair"], controller=make_controller(3))
         self.assertEqual(summary["contact_ticks"], 0)
         self.assertFalse(summary["fell"])
-        self.assertLess(gap_to_person(world), 0.8)
+        self.assertLess(gap_to_person(world), GoalSelector.FOLLOW_DISTANCE + 0.3)
 
     def test_blind_corner_keeps_them(self):
         # Today's app (condition 1) loses them at the corner and ends 5 m off.
         summary, world = rs.run(SCENES["blind-corner"], controller=make_controller(5))
         self.assertEqual(summary["contact_ticks"], 0)
-        self.assertLess(gap_to_person(world), 1.0)
+        self.assertLess(gap_to_person(world), GoalSelector.FOLLOW_DISTANCE + 0.5)
 
     def test_t_junction_keeps_them(self):
         summary, world = rs.run(SCENES["t-junction"], controller=make_controller(5))
         self.assertEqual(summary["contact_ticks"], 0)
-        self.assertLess(gap_to_person(world), 1.0)
+        self.assertLess(gap_to_person(world), GoalSelector.FOLLOW_DISTANCE + 0.5)
 
 
 class TestTiltFilterInTheSim(unittest.TestCase):

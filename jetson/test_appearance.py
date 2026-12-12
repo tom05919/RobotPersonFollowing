@@ -67,6 +67,18 @@ class TestOSNet(unittest.TestCase):
         np.testing.assert_allclose(both[0], self.osnet.looks(IMAGE, [A])[0], atol=1e-4)
         np.testing.assert_allclose(both[1], self.osnet.looks(IMAGE, [B])[0], atol=1e-4)
 
+    def test_a_blurred_crop_gets_no_look(self):
+        """Motion blur (the robot turning or rocking): no look, so nothing is
+        learned or judged from it. Sharp crops still get one."""
+        import cv2
+        img = IMAGE.copy()
+        yy, xx = np.mgrid[0:500, 0:200]
+        checks = np.where((yy // 25 + xx // 25) % 2, 200, 50).astype(np.uint8)   # edges, like a photo
+        img[100:600, 100:300] = cv2.GaussianBlur(np.dstack([checks] * 3), (0, 0), 6)
+        out = self.osnet.looks(img, [A, B])
+        self.assertIsNone(out[0])
+        self.assertIsNotNone(out[1])
+
     def test_no_boxes(self):
         self.assertEqual(self.osnet.looks(IMAGE, []), [])
 

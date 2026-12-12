@@ -53,12 +53,13 @@ from urllib.parse import parse_qs, urlsplit
 import math
 
 import cv2
+import numpy as np
 from ultralytics import YOLO
 
 import geometry
 import target_lock
 import topdown
-from camera import Camera, tailscale_ip
+from camera import Camera, frame_stats, set_exposure, tailscale_ip
 from camera_lidar_calib import CameraLidarCalib
 from follow import FollowController, Target
 from goals import GoalSelector
@@ -74,7 +75,7 @@ from shirts import COLOURS, ShirtVotes
 from stack import Stack, StackConfig
 from appearance import OSNet
 from target_lock import TargetLock, whole_people
-from world import Pose2D
+from world import Pose2D, wrap_angle
 
 HERE = Path(__file__).resolve().parent
 MODELS = HERE.parent / "models"            # ~/carlab/models on the Jetson
@@ -104,6 +105,11 @@ LOG_COLUMNS = ["t", "frame", "people", "target", "x1", "y1", "x2", "y2", "bearin
                # the stack's side (empty with --controller direct, except the pose)
                "pose_x", "pose_y", "pose_heading_deg", "goal", "goal_x", "goal_y",
                "est_x", "est_y", "est_seen", "hidden_by", "gate"]
+# How long this frame's steps took (ms), and how old the picture was when its
+# boxes came out (age_ms). ms_after: recording, drawing, the page's JPEG and
+# the top-down view, all in the same loop.
+TIMING_COLUMNS = ["ms_track", "ms_looks", "ms_scan", "ms_lock", "ms_stack", "ms_after", "age_ms"]
+LOG_COLUMNS += TIMING_COLUMNS
 STACK_LOST_S = 40.0                        # with the stack, TargetLock keeps their looks this long:
                                            # past the search's 30 s, so a person found again is known
 
@@ -113,9 +119,28 @@ SIDES = ("left", "middle", "right")        # of the picture: as the robot sees i
 GREEN, ORANGE, WHITE, BLACK = (0, 200, 0), (0, 140, 255), (255, 255, 255), (0, 0, 0)
 
 
-def set_follow_distance(metres):
-    """The gap both controllers keep to the person."""
-    FollowController.FOLLOW_DISTANCE = GoalSelector.FOLLOW_DISTANCE = metres
+def _plain(v):
+    """v with numpy numbers and tuples made JSON's own (floats and lists)."""
+    if isinstance(v, dict):
+        return {str(k): _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple, np.ndarray)):
+        return [_plain(x) for x in v]
+    if isinstance(v, (bool, str)) or v is None:
+        return v
+    return float(v)
+
+
+def set_follow_distance(m):
+    """The gap the stack keeps from the person, m (--follow-distance). The
+    direct controller keeps FollowController.FOLLOW_DISTANCE: it judges distance
+    from the camera alone, which a wrong --pitch throws off more further away."""
+    GoalSelector.FOLLOW_DISTANCE = m
+
+
+def set_voice_distance():
+    """With --voice the direct controller keeps VOICE_FOLLOW_DISTANCE, so the
+    camera still sees who it's talking to. --follow-distance stays the stack's."""
+    FollowController.FOLLOW_DISTANCE = VOICE_FOLLOW_DISTANCE
 
 
 class TickClock:
@@ -224,6 +249,7 @@ class Follower:
         self.frame_id = 0                  # id of the frame being processed now
         self.link = None
         self.row_sink = None               # --record: SessionRecorder.telemetry(t, row)
+        self.timing = {}                   # TIMING_COLUMNS of the frame being processed (ms)
         self.last_poll = 0.0               # when the page last asked for /status
         self.next_connect = 0.0
         self.link_error = None
@@ -504,11 +530,13 @@ class Follower:
 
     # --- main loop ------------------------------------------------------
 
-    def step(self, frame_id, now, people, frame_w, frame_h, dt, fps, tilt_deg=None):
+    def step(self, frame_id, now, people, frame_w, frame_h, dt, fps, tilt_deg=None, taken=None):
         """One processed frame: remember its boxes, work out the target, send a command.
         people: [(track_id, box, look), ...]. tilt_deg: the firmware's angle
         (forward +) when the picture was taken, or None; the lean is that minus
-        the angle it stands at."""
+        the angle it stands at. taken: when the picture was taken (this clock),
+        or None for now: the stack turns its bearings by how far the robot has
+        turned since."""
         a = self.args
         with self.lock:
             self.frame_id, self.frame_w, self.frame_h = frame_id, frame_w, frame_h
@@ -516,10 +544,14 @@ class Follower:
             while now - self.history[0][1] > HISTORY_S:
                 self.history.popleft()
 
+            t0 = time.perf_counter()
             if self.stack is not None:
                 self._take_scan()
+            t1 = time.perf_counter()
             was = self.target.track_id
             box = self.target.update(people, now)
+            t2 = time.perf_counter()
+            self.timing.update(ms_scan=1000 * (t1 - t0), ms_lock=1000 * (t2 - t1))
             if was is not None and not self.target.locked:
                 self.note = f"lost #{was} for too long: click them again"
                 self.follow = False
@@ -567,8 +599,10 @@ class Follower:
                 self.follow = False        # page closed or unreachable: its Stop button is gone
                 self.note = "page stopped polling: follow off"
 
+            t3 = time.perf_counter()
             if self.stack is not None:
-                command = self._stack_step(now, dt, box, distance, people, frame_w)
+                command = self._stack_step(now, dt, box, distance, people, frame_w, taken)
+                self.timing["ms_stack"] = 1000 * (time.perf_counter() - t3)
             else:
                 if not self.follow:
                     target = None          # ramp down whatever is left (after Clear)
@@ -604,22 +638,39 @@ class Follower:
             return self.calib.robot_bearing(self.calib.camera_bearing(cx, frame_w), distance)
         return math.radians(geometry.bearing_deg(cx, frame_w, self.args.hfov))
 
-    def _stack_step(self, now, dt, box, distance, people, frame_w):
+    def _turned_since(self, taken, now):
+        """How far (rad, left +) the robot has turned between taken and now, by
+        odometry; 0 without a time or a pose history."""
+        if taken is None or taken >= now:
+            return 0.0
+        then = self._pose_at(taken)
+        if then is None:
+            return 0.0
+        return wrap_angle(self.pose(now).heading - then.heading)
+
+    def _stack_step(self, now, dt, box, distance, people, frame_w, taken=None):
         """One frame through the stack (caller holds the lock). Returns the
-        command sent, or None."""
+        command sent, or None.
+
+        Bearings are measured in the picture, taken a moment ago; the stack
+        places them with the robot's pose now. While the robot turns, that
+        drags their estimate along with the turn (at 120 deg/s and 0.1 s, 12
+        deg), the goal follows, and it spins away from them (seen on the robot
+        2026-12-11). So each bearing is turned back by the turn since."""
         a = self.args
+        turned = self._turned_since(taken, now)
         target = None
         if box is not None:
             # The direction to the box carrying them, not to the union of
             # their parts, which can take in someone stepping out from behind.
-            target = Sighting(self._robot_bearing(self.target.carrier or box, distance, frame_w),
+            target = Sighting(self._robot_bearing(self.target.carrier or box, distance, frame_w) - turned,
                               distance, self.target.track_id, None)
         others = []
         for tid, obox, _ in whole_people(people):
             if tid in self.target.members:
                 continue
             d = geometry.distance_m(obox, frame_w, self.frame_h, a.hfov, a.cam_height, a.pitch)
-            others.append(Sighting(self._robot_bearing(obox, d, frame_w), d, tid, None))
+            others.append(Sighting(self._robot_bearing(obox, d, frame_w) - turned, d, tid, None))
         if not self.target.locked:
             target = None
         cmd = self.stack.update(now, self.pose(now), dt, frame=True, target=target, others=others)
@@ -652,6 +703,7 @@ class Follower:
             snap = topdown.snapshot(t=now, pose=pose, scan=st.scan, grid=st.grid,
                                     person=st.estimate, goal=st.goal, route=st.route,
                                     people=st.others, status=st.status)
+            snap["nav"] = _plain(st.nav.last)  # what pushed the robot: goal, walls, people, facing
         else:
             scan = self.lidar.latest if self.lidar is not None else None
             snap = topdown.snapshot(t=now, pose=pose, scan=scan,
@@ -710,7 +762,9 @@ class Follower:
                     v["lean_deg"], v["aim_seen_deg"], *cmd, int(self.follow), row.get("state"), row.get("angle_x100"),
                     row.get("encoder_left"), row.get("encoder_right"), row.get("velocity_pwm"),
                     row.get("cmd_speed"), row.get("latched"), row.get("battery_mv"),
-                    *self._stack_log(now)]
+                    *self._stack_log(now),
+                    *(None if self.timing.get(k) is None else f"{self.timing[k]:.1f}"
+                      for k in TIMING_COLUMNS)]
 
     def _stack_log(self, now):
         """The stack's columns of the log (caller holds the lock)."""
@@ -937,6 +991,15 @@ def main():
                         help="MEASURE: the firmware's angle (deg) at which the scan plane is level")
     parser.add_argument("--calib", default=str(HERE.parent / "calib" / "camera_lidar.json"),
                         help="camera-to-LiDAR calibration (camera_lidar_calib.py); used if it exists")
+    parser.add_argument("--follow-distance", type=float, default=GoalSelector.FOLLOW_DISTANCE,
+                        help="m, the gap the stack keeps from the person (closer than ~0.8 m only legs show)")
+    parser.add_argument("--exposure-ms", type=float, default=6.0,
+                        help="fixed camera exposure, ms, against motion blur (0: the camera's auto "
+                             "exposure, which blurs when the robot moves). GUESS: tune by the logged brightness")
+    parser.add_argument("--gain", type=int, default=50,
+                        help="camera gain (0-100) with a fixed exposure. GUESS: tune by the logged brightness")
+    parser.add_argument("--mains-hz", type=int, choices=(50, 60), default=60,
+                        help="mains frequency, so lights don't flicker in the picture (US: 60)")
     parser.add_argument("--record", action="store_true",
                         help="save each follow session (pictures, every box, the chosen box, "
                              "telemetry) under --runs; run_video.py draws one")
@@ -945,18 +1008,14 @@ def main():
     parser.add_argument("--record-world", action="store_true",
                         help="save every top-down snapshot to logs/topdown_*.jsonl")
     parser.add_argument("--voice", action="store_true",
-                        help="let voice.py pick people by shirt colour; keeps a "
-                             f"{VOICE_FOLLOW_DISTANCE:g} m gap unless --follow-distance says otherwise")
-    parser.add_argument("--follow-distance", type=float, default=None,
-                        help=f"gap to the person, metres (default {FollowController.FOLLOW_DISTANCE:g}, "
-                             f"{VOICE_FOLLOW_DISTANCE:g} with --voice)")
+                        help="let voice.py pick people by shirt colour; the direct controller "
+                             f"then keeps {VOICE_FOLLOW_DISTANCE:g} m, not {FollowController.FOLLOW_DISTANCE:g}")
     parser.add_argument("--map-dir", type=Path, default=LOGS / "maps",
                         help="where the web viewer saves individual maps")
     args = parser.parse_args()
-    if args.follow_distance is None and args.voice:
-        args.follow_distance = VOICE_FOLLOW_DISTANCE
-    if args.follow_distance is not None:
-        set_follow_distance(args.follow_distance)
+    set_follow_distance(args.follow_distance)
+    if args.voice:
+        set_voice_distance()
     try:
         args.appearance = OSNet()
     except FileNotFoundError as e:
@@ -993,6 +1052,9 @@ def main():
     app = Follower(args)
     app.maybe_connect()
     camera = Camera(CAMERA, WIDTH, HEIGHT)
+    set_exposure(CAMERA, args.exposure_ms or None, args.gain, args.mains_hz)
+    print(f"Camera: exposure {f'{args.exposure_ms:g} ms, gain {args.gain}' if args.exposure_ms else 'auto'}, "
+          f"mains {args.mains_hz} Hz", flush=True)
     rec = None
     if args.record:
         rec = SessionRecorder(args.runs, {
@@ -1020,14 +1082,16 @@ def main():
         last_t = last_print = time.monotonic()
         while True:
             app.maybe_connect()
-            frame, count = camera.latest()
+            frame, count, taken = camera.latest_taken()
             if frame is None or count == last_count:
                 time.sleep(0.002)
                 continue
             last_count = count
             tilt = app.tilt()                  # the lean as the picture was taken, near enough
+            t0 = time.perf_counter()
             result = model.track(frame, persist=True, classes=[PERSON], tracker=args.tracker,
                                  device=0, verbose=False)[0]
+            t1 = time.perf_counter()
             now = time.monotonic()
             dt = min(now - last_t, MAX_DT)
             fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-3)
@@ -1036,9 +1100,10 @@ def main():
             boxes = track_boxes(result)
             looks = app.appearance.looks(frame, [b for _, b in boxes])
             people = [(i, b, lk) for (i, b), lk in zip(boxes, looks)]
-            app.see_shirts(frame, people, now)
-            app.step(frame_id, now, people, frame.shape[1], frame.shape[0], dt, fps, tilt)
-            log.writerow(app.log_row(now))
+            app.see_shirts(frame, people, now)         # in ms_looks; does nothing without --voice
+            t2 = time.perf_counter()
+            app.step(frame_id, now, people, frame.shape[1], frame.shape[0], dt, fps, tilt, taken=taken)
+            t3 = time.perf_counter()
 
             with app.lock:
                 selected, follow, view, shown = app.selected, app.follow, dict(app.view), app.shown
@@ -1050,10 +1115,16 @@ def main():
             if ok:
                 app.publish(frame_id, jpeg.tobytes())
             app.publish_world(now)
+            app.timing.update(ms_track=1000 * (t1 - t0), ms_looks=1000 * (t2 - t1),
+                              ms_after=1000 * (time.perf_counter() - t3),
+                              age_ms=None if taken is None else 1000 * (now - taken))
+            log.writerow(app.log_row(now))
             if now - last_print > 5:
+                brightness, sharpness = frame_stats(frame)
                 print(f"{fps:.1f} fps, {len(shown)} people, inference "
                       f"{result.speed['inference']:.0f} ms, selected {selected}, "
-                      f"follow {'on' if follow else 'off'}", flush=True)
+                      f"follow {'on' if follow else 'off'}, brightness {brightness:.0f}, "
+                      f"sharpness {sharpness:.0f}", flush=True)
                 last_print = now
     except KeyboardInterrupt:
         pass

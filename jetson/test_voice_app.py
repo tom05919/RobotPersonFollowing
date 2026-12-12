@@ -275,14 +275,13 @@ class TestWithoutVoice(VoiceAppCase):
 
 @unittest.skipUnless(HAVE, "needs OpenCV and ultralytics")
 class TestFollowDistance(unittest.TestCase):
-    def test_sets_both_controllers(self):
-        before = FollowController.FOLLOW_DISTANCE, GoalSelector.FOLLOW_DISTANCE
-        self.assertEqual(before, (0.5, 0.5), "the default gap changed")
-        try:
-            fp.set_follow_distance(1.0)
-            self.assertEqual((FollowController().FOLLOW_DISTANCE, GoalSelector.FOLLOW_DISTANCE), (1.0, 1.0))
-        finally:
-            fp.set_follow_distance(before[0])
+    def test_voice_moves_the_direct_controller_back_and_leaves_the_stack(self):
+        self.addCleanup(setattr, FollowController, "FOLLOW_DISTANCE", FollowController.FOLLOW_DISTANCE)
+        stack = GoalSelector.FOLLOW_DISTANCE
+        self.assertEqual(FollowController.FOLLOW_DISTANCE, 0.5, "the default gap changed")
+        fp.set_voice_distance()
+        self.assertEqual((FollowController().FOLLOW_DISTANCE, GoalSelector.FOLLOW_DISTANCE),
+                         (fp.VOICE_FOLLOW_DISTANCE, stack))
 
 
 @unittest.skipUnless(HAVE, "needs OpenCV and ultralytics")
