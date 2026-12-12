@@ -193,9 +193,14 @@ class Transcriber:
             tokens=_model(folder, "tokens.txt"), num_threads=THREADS)
 
     def text(self, samples):
+        """Of 429 short answers ("Left.") in 11 voices it made nothing of 73, with the
+        quiet around them, and of 5 when those were tried again without (2026-12-12)."""
         margin = np.zeros(int(self.MARGIN_S * RATE), np.float32)
+        return self._text(np.concatenate([margin, samples, margin])) or self._text(samples)
+
+    def _text(self, samples):
         stream = self.model.create_stream()
-        stream.accept_waveform(RATE, np.concatenate([margin, samples, margin]))
+        stream.accept_waveform(RATE, samples)
         self.model.decode_stream(stream)
         return stream.result.text.strip()
 

@@ -46,8 +46,8 @@ microphone -> voice.py (its own process) -> speaker
 | "Stop" | A keyword spotter that listens all the time, also while the robot talks. The transcript is checked too | It doesn't wait for the sentence to end, or for the language model |
 | Other ways to say it | "Go away", "leave me alone", "don't follow me", "wait", "get away from me" and the like, from the transcript. Any refusal to be followed counts. Generous on purpose | A stop it needn't have made costs nothing. But it only hears these while it's silent |
 | Quiet speakers | `Volume` raises the sound by how quiet the background is | The voice detector misses quiet speech: 54 of 60 sentences found without it, 60 of 60 with |
-| Hearing itself | Speech heard while it talks, and for 0.25 s after, is dropped. The stop word isn't, so the robot never says it, and its written lines avoid words that sound like it ("step", "someone should"). Before each sentence `SelfCheck` listens to it and marks where it might be mistaken | No echo cancellation on the $8 sound board |
-| Follow gap | 1.0 m with `--voice` (`--follow-distance` changes it) | At 0.5 m the camera sees only legs (computed from the placeholder camera height and tilt) |
+| Hearing itself | Speech heard while it talks, and for 0.25 s after, is dropped. The stop word isn't, so the robot never says it, and its written lines avoid words that sound like it ("step", "someone should"). Before each sentence `SelfCheck` listens to it and marks where it might be mistaken | No echo cancellation on the $8 sound board. A Bluetooth speaker plays late, so all of this shifts by `--speaker-delay` |
+| Follow gap | 1.0 m with `--voice` and the direct controller (`VOICE_FOLLOW_DISTANCE`). The stack keeps its own, 1.2 m (`--follow-distance`) | At 0.5 m the camera sees only legs (computed from the placeholder camera height and tilt) |
 
 ## Picking by shirt (`shirts.py`)
 
@@ -122,7 +122,7 @@ starts over. Three of them run in turn, so two are always listening.
 | File | What it does |
 |---|---|
 | `jetson/shirts.py` | Shirt colours per box, votes per track, who matches |
-| `jetson/follow_person.py` | `--voice`, `--follow-distance`, `pick()`, `voice_follow()`, `voice_facts()`, the `/voice/` endpoints |
+| `jetson/follow_person.py` | `--voice`, `pick()`, `voice_follow()`, `voice_facts()`, the `/voice/` endpoints |
 | `jetson/robot_client.py` | Talks to those endpoints |
 | `jetson/voice_mind.py` | Commands from words, what's worth remarking on, the persona, the language model client |
 | `jetson/voice_speech.py` | Ears (volume, voice detection and speech to text), stop word, voice and its eerie effect |
@@ -185,6 +185,16 @@ runs near people.
 
 ## Not shown by the sim
 
-Motor noise at the microphone, echo in a room, whether the Jetson keeps its
-frame rate with a language model running, and real light on real shirts.
-Measure those on the robot before relying on them.
+Motor noise at the microphone, echo in a room, real light on real shirts (the camera's
+exposure is fixed now, and a dark picture turns colours black), and what hearing and
+the voice cost the Jetson's CPU. Measure those on the robot before relying on them.
+
+## On the Jetson (2026-12-12)
+
+The language model only, next to the live follow app with the robot standing still
+(`bench_llm.py`, branch `w15-jetson-llm-bench`):
+
+- **Frame rate:** 9.3 to 7.8 a second while it writes, unchanged while it's silent.
+- **Memory:** 1.6 to 1.8 GB. 2.4 GB were left at worst.
+- **Waiting:** the first sentence is ready in 0.6 s, 1.1 s at the 90th percentile. The
+  first answer ever took 5 s, so `voice.py` asks it something as it starts (`wake()`).

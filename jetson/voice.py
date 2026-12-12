@@ -31,7 +31,7 @@ from pathlib import Path
 
 from robot_client import (NO_MATCH, NOBODY, SEVERAL, STOPPED_SINCE, UNCLEAR, RobotClient, RobotError)
 from voice_mind import (ADRIFT, ASK_SIDE, ASK_WHO, AWAKE, CUT_OFF, FOUND, GAVE_UP, GONE, HELD, LOST, MAYBE, PICKED,
-                        SORRY, STOP, STOPPED, WHO, Command, LanguageModel, Lines, ModelError, Watcher, asked,
+                        SORRY, STOP, STOPPED, WHO, Command, LanguageModel, Lines, ModelError, Watcher, asked, is_short,
                         parse_command, upset)
 from voice_speech import RATE, Detector, SelfCheck, StopWord, Transcriber, Voice, Volume
 
@@ -46,7 +46,6 @@ OWN_STOP_S = 3.0                     # follow going off this soon after a stop i
 ECHO_S = 0.25                        # after it falls silent, the room still holds its voice
 OWN_WORD_S = 0.3                     # a "stop" this close to where its own words sound like one is its own
 SAME_STOP_S = 1.5                    # "stop, please stop" gets one answer
-SHORT_ANSWER = 4                     # words: to "left or right?", this few that make no sense are asked for again
 REMEMBERED = 8                       # exchanges kept
 STILL_LOOKING = (NOBODY, NO_MATCH, UNCLEAR)      # reasons that may pass in a moment
 STANDING_STILL = {"following": False, "locked": False, "seen": False, "shirt": None,
@@ -202,7 +201,7 @@ class Conversation:
             command = self._ask_model(text)
             if self._off(began):
                 return
-        if command is None and now < self.asked_until and self.asked_colour and len(text.split()) <= SHORT_ANSWER:
+        if command is None and now < self.asked_until and self.asked_colour and is_short(text):       # and makes no sense
             self.asked_until = now + ANSWER_S
             return self.say(ASK_SIDE)
         if command is None:

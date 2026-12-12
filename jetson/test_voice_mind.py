@@ -139,6 +139,23 @@ class TestCommands(unittest.TestCase):
                 self.assertIsNone(parse_command(text, answering=True))
         self.assertEqual(parse_command("Leave the red one alone", answering=True), STOP)
 
+    def test_left_and_right_as_speech_to_text_hears_them(self):
+        """What it made of short answers in 11 voices, 2026-12-12."""
+        for side, heard in {
+                "left": ("You're left.", "Left it", "The lefty", "The last one", "The last two", "And lastly",
+                         "You're left here.", "Left, left."),
+                "right": ("You're right.", "Right here", "A right", "Right, right, right, right, right, right,")}.items():
+            for text in heard:
+                with self.subTest(text):
+                    self.assertEqual(parse_command(text, answering=True), Command("follow", side=side))
+                    self.assertNotIsInstance(parse_command(text), Command, "an answer to a question nobody asked")
+
+    def test_not_an_answer_to_left_or_right(self):
+        for text in ("All right.", "That's right.", "Not the left one", "Left or right?", "Your life",
+                     "I think we should have left here by now"):
+            with self.subTest(text):
+                self.assertIsNone(parse_command(text, answering=True))
+
     def test_every_colour_word_is_a_real_colour(self):
         import ast
         source = (Path(__file__).resolve().parent / "shirts.py").read_text()

@@ -223,6 +223,25 @@ def _words(text):
     return "".join(c for c in text.lower() if c.isalpha() or c == " ").split()
 
 
+@unittest.skipUnless(np, "needs numpy")
+class TestTranscriber(unittest.TestCase):
+    def test_nothing_made_of_a_short_word_it_tries_without_the_quiet(self):
+        class Half(vs.Transcriber):
+            def __init__(self, hears):
+                self.hears, self.lengths = hears, []
+
+            def _text(self, samples):
+                self.lengths.append(len(samples))
+                return self.hears.pop(0)
+        word, margins = np.ones(8000, np.float32), 2 * int(Half.MARGIN_S * vs.RATE)
+        for hears, text, lengths in ((["Left."], "Left.", [8000 + margins]),
+                                     (["", "Left."], "Left.", [8000 + margins, 8000]),
+                                     (["", ""], "", [8000 + margins, 8000])):
+            with self.subTest(hears):
+                transcriber = Half(list(hears))
+                self.assertEqual((transcriber.text(word), transcriber.lengths), (text, lengths))
+
+
 @unittest.skipUnless(HAVE_MODELS, "needs sherpa-onnx and models/voice (jetson/setup/voice_models.sh --sim)")
 class TestStopWord(unittest.TestCase):
     @classmethod

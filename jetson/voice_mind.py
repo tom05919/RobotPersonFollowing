@@ -91,6 +91,12 @@ _SIDES = {
     "right": re.compile(r"\b(?:the|my|your|far) right\b|\bright (?:one|side|hand)\b|est right\b|\brightmost\b"),
     "middle": re.compile(r"\b(?:middle|cent(?:er|re))\b"),
 }
+# The same in a short answer to "left or right?", with what speech to text makes of one:
+# "your left" comes back as "you're left", "the left one" as "the last one". Nothing
+# said for "right" came back as "last" (330 answers in 11 voices, 2026-12-12).
+_ANSWERS = {**_SIDES, "left": re.compile(r"\b(?:left|lefty|lastly)\b|\blast (?:one|two)\b"),
+            "right": re.compile(r"(?<!\ball )(?<!that's )\bright\b")}
+SHORT_ANSWER = 4                     # different words, at most
 
 
 def _normal(text):
@@ -111,6 +117,17 @@ def _side(t):
     return next((side for side, words in _SIDES.items() if words.search(t)), None)
 
 
+def _answer(t):
+    """The side in a short answer, or None: no side, or more than one."""
+    t = _NOT_THESE.sub(" ", t)
+    sides = [side for side, words in _ANSWERS.items() if words.search(t)]
+    return sides[0] if len(sides) == 1 and is_short(t) else None
+
+
+def is_short(text):
+    return len(set(text.lower().split())) <= SHORT_ANSWER
+
+
 def parse_command(text, answering=False, following=False):
     """A Command, MAYBE, or None (chat). answering: the robot just asked who it
     should follow, so a bare "the left one" or "blue" is an answer. following: it
@@ -124,8 +141,7 @@ def parse_command(text, answering=False, following=False):
     if any(_REFUSED.search(c) and not _QUESTION.match(c) for c in clauses):
         return STOP
     if answering and not _QUESTION.match(t) and not _NO_ANSWER.search(t):
-        bare = re.sub(r"^(?:the|your|my|on|to|um|uh|yes|yeah|no|please| )+", "", t)
-        colour, side = _colour(t), _side(t) or (bare if bare in _SIDES else None)
+        colour, side = _colour(t), _side(t) or _answer(t)
         if colour or side:
             return Command("follow", colour, side)
     for i, clause in enumerate(clauses):

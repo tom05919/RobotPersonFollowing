@@ -172,7 +172,7 @@ class TestFollow(ConversationCase):
     def test_an_answer_it_cannot_make_out_is_asked_for_again(self):
         self.robot.answers = [{"follow": False, "code": SEVERAL, "matches": 2}, {"follow": True}]
         self.hear("Follow the person in the red shirt.")
-        self.hear("The last one.")                # what speech to text made of "the left one"
+        self.hear("Your life.")                   # what speech to text made of "your left"
         self.assertSaid(vm.ASK_SIDE)
         self.assertEqual(self.model.asked, [])
         self.hear("The left one.")

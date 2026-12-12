@@ -391,14 +391,24 @@ What to run on the robot for these: `docs/2026-12-02-w9-perception-checks.md`.
 
 Say "follow the person in the red shirt". The robot picks them out, follows them
 1 m behind, and talks to them as if it were alive. They can answer. "Stop" from
-anyone stops it; so do "go away", "leave me alone" and the like while it's silent. Everything runs on the Jetson and
-no audio is saved. **Run in the sim only, not on the Jetson or the robot yet.**
+anyone stops it; so do "go away", "leave me alone" and the like while it's silent.
+Everything runs on the Jetson and no audio is saved. **The whole thing has run in the
+sim only.** On the Jetson, the language model has been timed next to the follow app:
+it fits, and answers start in 0.6 s.
 
-Once, on the Jetson: `~/carlab/.venv/bin/pip install sherpa-onnx==2.0.4 miniaudio==1.73`,
-`bash ~/carlab/jetson/setup/voice_models.sh`, and
-[llama.cpp](https://github.com/ggml-org/llama.cpp) built with `-DGGML_CUDA=ON`, its
-`llama-server` on the PATH (not tried there yet). Then, in three terminals, with
-`~/carlab/.venv` active:
+Once, on the Jetson:
+
+- `~/carlab/.venv/bin/pip install sherpa-onnx==2.0.4 miniaudio==1.73`
+- `bash ~/carlab/jetson/setup/voice_models.sh`
+- llama.cpp's ready-made
+  [Vulkan build for 64-bit Arm](https://github.com/ggml-org/llama.cpp/releases/tag/b10090)
+  (`llama-b10090-bin-ubuntu-vulkan-arm64.tar.gz`), its `llama-server` on the PATH
+- Sound: `sudo usermod -aG audio <account>`, then log in again. For a Bluetooth
+  speaker, NVIDIA's Bluetooth service also has sound turned off (`systemctl cat
+  bluetooth`: `--noplugin=audio,a2dp,...`)
+
+Only one program can use the camera, so stop the follow service first (`sudo systemctl
+stop ty-follow`). Then, in three terminals, with `~/carlab/.venv` active:
 
 ```
 python3 ~/carlab/jetson/follow_person.py --voice
@@ -409,8 +419,10 @@ python3 ~/carlab/jetson/voice.py            # --devices lists microphones and sp
 - **Keep the follow page open.** Its Stop button is the sure way to stop. As ever,
   Follow turns off 3 s after the page closes, and a spoken "follow" is refused
   without it.
-- **Leave `--controller` alone** (camera only). With the LiDAR stack the robot came
-  within 0.46 m of someone it had lost at close range, in the sim (see the design).
+- **Leave `--controller` alone** (camera only). The LiDAR stack isn't working well up
+  close yet (`docs/2026-12-11-following-on-the-robot.md`).
+- **Bluetooth speaker:** it plays late, so add `--speaker-delay 0.25` to `voice.py`, and
+  more if the robot answers itself.
 - **Don't count on a spoken "stop" while the robot talks.** In simulated sound it
   worked every time while the robot was silent, 1 s after the first sound. While the
   robot talked it depended on how loud the robot is at its own microphone: 90 % with
