@@ -64,7 +64,7 @@ microphone -> voice.py (its own process) -> speaker
   set on). Red cloth there (shorts, a bag) reads 70-100% red, and nobody's top reads
   red who isn't wearing it. Nobody wore a red shirt.
 - **It needs the camera's aim** (`--pitch`) when a head or feet are out of the
-  picture. With 0 instead of the real 13 degrees or so it reads jeans.
+  picture. With 0 instead of the 14 degrees or so the recordings show it reads jeans.
 - **Votes:** the average of a track's last 8 readings, once it has 3.
 - **Match:** everyone whose shirt is more than half that colour or, failing
   them, at least 35%. If two people match, the robot asks "left or right?".

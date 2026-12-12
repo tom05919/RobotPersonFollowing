@@ -419,10 +419,11 @@ python3 ~/carlab/jetson/voice.py            # --devices lists microphones and sp
 - **Keep the follow page open.** Its Stop button is the sure way to stop. As ever,
   Follow turns off 3 s after the page closes, and a spoken "follow" is refused
   without it.
-- **`--pitch` matters.** The camera points about 13 degrees up (9 to 18 over 12 clear
-  views in the 2026-12-11 recordings). Left at 0, the app thinks people are 0.7 m nearer
-  than they are, and looks for shirts on their jeans. Compare it with the page's "aim
-  seen" while someone stands 2-3 m away, all in view.
+- **`--pitch` matters, and 13 is an ESTIMATE.** In the 2026-12-11 recordings the camera
+  points up by 14 degrees (median of 31 standing people; half of them gave 7 to 19, single
+  ones 0 to 24). Left at 0, the app puts people about 0.8 m nearer than their height says,
+  and looks for shirts on their jeans. Before a demo, have someone stand 2-3 m away, all in
+  view, and use the page's "aim seen".
 - **Try the shirt in the demo room first.** The colours were set on the sim and on one
   evening's pictures from the lab, where nobody wore a red shirt.
 - **Leave `--controller` alone** (camera only). The LiDAR stack isn't working well up
