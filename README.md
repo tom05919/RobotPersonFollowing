@@ -103,8 +103,21 @@ on the robot pushes it. On macOS the viewer needs `mjpython` instead of
 Run Task → **Check simulation (no window)** (`python3 sim/balance_sim.py --check`)
 runs a scripted drive and prints tilt, speed and turn for each step. Run it
 after changing gains. `--payload <g>,<mm>` adds a load on top.
-`python3 sim/check_battery_spots.py` compares places for a battery pack
-(`docs/2026-12-09-battery-placement.md`).
+The Jetson's battery pack (`docs/2026-12-12-battery-pack-placement-and-gains.md`;
+the earlier, larger pack is in `docs/2026-12-09-battery-placement.md`):
+
+- `python3 sim/check_battery_spots.py` compares places for the pack (about a
+  minute). `--follow` adds the follow scenarios per spot, `--lifts` compares
+  holder heights under the case, and `mjpython ... --view "<spot>"` shows one
+  layout.
+- `python3 sim/tune_gains.py` searches the four balance gains for the robot
+  with the pack on and says whether a change beats today's gains by more than
+  the sim's own spread (about 6 minutes; `--spot` picks the layout). It
+  changes nothing by itself.
+- `sim/balance_metrics.py` holds the tests both use (shoves, the biggest shove
+  survived, speed steps, braking, rocking after a stop, fast shake) and the
+  cost made from them. `bm.firmware(gains=..., mid_angle=...)` tries firmware
+  settings in the sim without changing `balance_sim.py`'s defaults.
 
 - `sim/balance_car.xml`: the robot model, built from Yahboom's URDF
   (`STM32-V2-V1.SLDASM.urdf`, from the ROS version of this chassis).
@@ -303,7 +316,7 @@ dimension is a constant at the top of the file.
 ```
 python3 -m venv cad/.venv && cad/.venv/bin/pip install -r cad/requirements.txt
 cad/.venv/bin/python cad/enclosure.py     # -> cad/out/*.stl, *.step, *.3mf, all_parts.3mf (one plate), assembly.step, previews
-cad/.venv/bin/python cad/battery_riser.py # -> cad/out/battery_riser.* (battery pack under the case, docs/2026-12-09-battery-placement.md)
+cad/.venv/bin/python cad/battery_riser.py # -> cad/out/battery_riser.* (battery pack holder under the case, docs/2026-12-12-battery-pack-placement-and-gains.md)
 cad/.venv/bin/python -m pytest cad -q     # fit checks: camera STEP, kit envelope, reference case
 ```
 
