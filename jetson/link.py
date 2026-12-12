@@ -133,7 +133,11 @@ class RobotLink:
         buf = b""
         while self._running:
             try:
-                buf += self.port.read(4096)
+                # What has arrived, or wait (up to the timeout) for one byte.
+                # read(4096) would sit out the whole 50 ms timeout every time:
+                # the robot sends about 700 bytes in that, so each row, and
+                # the pose with it, reached on_row up to 50 ms late.
+                buf += self.port.read(self.port.in_waiting or 1)
             except Exception:              # port closed or cable pulled
                 if self._running:
                     self.latest = None

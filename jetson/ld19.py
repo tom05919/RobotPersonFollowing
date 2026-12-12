@@ -266,7 +266,9 @@ class LD19:
     def _read_loop(self):
         while self._running:
             try:
-                data = self.port.read(4096)
+                # What has arrived, or wait for one byte: read(4096) would sit
+                # out the 50 ms timeout, and a finished turn with it (link.py).
+                data = self.port.read(self.port.in_waiting or 1)
             except Exception:              # port closed or cable pulled
                 if self._running:
                     self.latest = None

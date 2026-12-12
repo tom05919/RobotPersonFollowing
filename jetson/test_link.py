@@ -109,6 +109,22 @@ class TestRobotLinkOverPty(unittest.TestCase):
         os.write(self.master, ROW_18[30:])
         self.assertTrue(wait_for(lambda: self.robot.rows == 1))
 
+    def test_a_row_is_handed_on_as_it_arrives(self):
+        """The pose and the telemetry watchdog are only as fresh as the reader
+        makes them: a row must not sit in the port until a 50 ms read times out."""
+        import statistics
+        arrived = []
+        self.robot.on_row = lambda row: arrived.append(time.perf_counter())
+        delays = []
+        for k in range(10):
+            time.sleep(0.013)                          # not in step with any read timeout
+            sent = time.perf_counter()
+            os.write(self.master, ROW_18)
+            self.assertTrue(wait_for(lambda: len(arrived) == k + 1))
+            delays.append(1000 * (arrived[-1] - sent))
+        print(f"  row to on_row: median {statistics.median(delays):.1f} ms, worst {max(delays):.1f} ms")
+        self.assertLess(statistics.median(delays), 10.0)
+
     def test_on_row_callback(self):
         got = []
         self.robot.on_row = got.append
