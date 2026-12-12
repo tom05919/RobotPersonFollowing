@@ -34,7 +34,7 @@ class TestFollow(unittest.TestCase):
     def test_standing_person_set_point_on_line_to_robot(self):
         g = GoalSelector().update(est(0, 2.0, 0.0), Pose(), 0.0)
         self.assertEqual(g.kind, "follow")
-        self.assertAlmostEqual(g.x, 1.5)
+        self.assertAlmostEqual(g.x, 2.0 - GoalSelector.FOLLOW_DISTANCE)
         self.assertAlmostEqual(g.y, 0.0)
         self.assertAlmostEqual(g.face, 0.0)
 
@@ -42,7 +42,7 @@ class TestFollow(unittest.TestCase):
         # Walking left (+y), robot off to the side: the point goes behind them.
         g = GoalSelector().update(est(0, 2.0, 0.0, vx=0.0, vy=0.5), Pose(), 0.0)
         self.assertAlmostEqual(g.x, 2.0)
-        self.assertAlmostEqual(g.y, -0.5)
+        self.assertAlmostEqual(g.y, -GoalSelector.FOLLOW_DISTANCE)
         self.assertAlmostEqual(g.face, math.pi / 2)
 
     def test_one_missed_frame_keeps_following(self):

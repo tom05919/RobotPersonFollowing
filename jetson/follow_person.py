@@ -64,10 +64,11 @@ from platform_info import platform_info
 from record_run import tracked_boxes
 from rmp import limit_speed
 from run_files import FrameSaver, RunWriter
+from goals import GoalSelector
 from stack import Stack, StackConfig
 from appearance import OSNet
 from target_lock import TargetLock, whole_people
-from world import Pose2D
+from world import Pose2D, wrap_angle
 
 HERE = Path(__file__).resolve().parent
 MODELS = HERE.parent / "models"            # ~/carlab/models on the Jetson
@@ -101,6 +102,13 @@ STACK_LOST_S = 40.0                        # with the stack, TargetLock keeps th
                                            # past the search's 30 s, so a person found again is known
 
 GREEN, ORANGE, WHITE, BLACK = (0, 200, 0), (0, 140, 255), (255, 255, 255), (0, 0, 0)
+
+
+def set_follow_distance(m):
+    """The gap the stack keeps from the person, m (--follow-distance). The
+    direct controller keeps FollowController.FOLLOW_DISTANCE: it judges distance
+    from the camera alone, which a wrong --pitch throws off more further away."""
+    GoalSelector.FOLLOW_DISTANCE = m
 
 
 class TickClock:
@@ -406,11 +414,13 @@ class Follower:
 
     # --- main loop ------------------------------------------------------
 
-    def step(self, frame_id, now, people, frame_w, frame_h, dt, fps, tilt_deg=None):
+    def step(self, frame_id, now, people, frame_w, frame_h, dt, fps, tilt_deg=None, taken=None):
         """One processed frame: remember its boxes, work out the target, send a command.
         people: [(track_id, box, look), ...]. tilt_deg: the firmware's angle
         (forward +) when the picture was taken, or None; the lean is that minus
-        the angle it stands at."""
+        the angle it stands at. taken: when the picture was taken (this clock),
+        or None for now: the stack turns its bearings by how far the robot has
+        turned since."""
         a = self.args
         with self.lock:
             self.frame_id, self.frame_w, self.frame_h = frame_id, frame_w, frame_h
@@ -468,7 +478,7 @@ class Follower:
                 self.note = "page stopped polling: follow off"
 
             if self.stack is not None:
-                command = self._stack_step(now, dt, box, distance, people, frame_w)
+                command = self._stack_step(now, dt, box, distance, people, frame_w, taken)
             else:
                 if not self.follow:
                     target = None          # ramp down whatever is left (after Clear)
@@ -504,22 +514,39 @@ class Follower:
             return self.calib.robot_bearing(self.calib.camera_bearing(cx, frame_w), distance)
         return math.radians(geometry.bearing_deg(cx, frame_w, self.args.hfov))
 
-    def _stack_step(self, now, dt, box, distance, people, frame_w):
+    def _turned_since(self, taken, now):
+        """How far (rad, left +) the robot has turned between taken and now, by
+        odometry; 0 without a time or a pose history."""
+        if taken is None or taken >= now:
+            return 0.0
+        then = self._pose_at(taken)
+        if then is None:
+            return 0.0
+        return wrap_angle(self.pose(now).heading - then.heading)
+
+    def _stack_step(self, now, dt, box, distance, people, frame_w, taken=None):
         """One frame through the stack (caller holds the lock). Returns the
-        command sent, or None."""
+        command sent, or None.
+
+        Bearings are measured in the picture, taken a moment ago; the stack
+        places them with the robot's pose now. While the robot turns, that
+        drags their estimate along with the turn (at 120 deg/s and 0.1 s, 12
+        deg), the goal follows, and it spins away from them (seen on the robot
+        2026-12-11). So each bearing is turned back by the turn since."""
         a = self.args
+        turned = self._turned_since(taken, now)
         target = None
         if box is not None:
             # The direction to the box carrying them, not to the union of
             # their parts, which can take in someone stepping out from behind.
-            target = Sighting(self._robot_bearing(self.target.carrier or box, distance, frame_w),
+            target = Sighting(self._robot_bearing(self.target.carrier or box, distance, frame_w) - turned,
                               distance, self.target.track_id, None)
         others = []
         for tid, obox, _ in whole_people(people):
             if tid in self.target.members:
                 continue
             d = geometry.distance_m(obox, frame_w, self.frame_h, a.hfov, a.cam_height, a.pitch)
-            others.append(Sighting(self._robot_bearing(obox, d, frame_w), d, tid, None))
+            others.append(Sighting(self._robot_bearing(obox, d, frame_w) - turned, d, tid, None))
         if not self.target.locked:
             target = None
         cmd = self.stack.update(now, self.pose(now), dt, frame=True, target=target, others=others)
@@ -825,6 +852,8 @@ def main():
                         help="MEASURE: the firmware's angle (deg) at which the scan plane is level")
     parser.add_argument("--calib", default=str(HERE.parent / "calib" / "camera_lidar.json"),
                         help="camera-to-LiDAR calibration (camera_lidar_calib.py); used if it exists")
+    parser.add_argument("--follow-distance", type=float, default=GoalSelector.FOLLOW_DISTANCE,
+                        help="m, the gap the stack keeps from the person (closer than ~0.8 m only legs show)")
     parser.add_argument("--exposure-ms", type=float, default=6.0,
                         help="fixed camera exposure, ms, against motion blur (0: the camera's auto "
                              "exposure, which blurs when the robot moves). GUESS: tune by the logged brightness")
@@ -842,6 +871,7 @@ def main():
     parser.add_argument("--map-dir", type=Path, default=LOGS / "maps",
                         help="where the web viewer saves individual maps")
     args = parser.parse_args()
+    set_follow_distance(args.follow_distance)
     try:
         args.appearance = OSNet()
     except FileNotFoundError as e:
@@ -908,7 +938,7 @@ def main():
         last_t = last_print = time.monotonic()
         while True:
             app.maybe_connect()
-            frame, count = camera.latest()
+            frame, count, taken = camera.latest_taken()
             if frame is None or count == last_count:
                 time.sleep(0.002)
                 continue
@@ -924,7 +954,7 @@ def main():
             boxes = track_boxes(result)
             looks = app.appearance.looks(frame, [b for _, b in boxes])
             people = [(i, b, lk) for (i, b), lk in zip(boxes, looks)]
-            app.step(frame_id, now, people, frame.shape[1], frame.shape[0], dt, fps, tilt)
+            app.step(frame_id, now, people, frame.shape[1], frame.shape[0], dt, fps, tilt, taken=taken)
             log.writerow(app.log_row(now))
 
             with app.lock:

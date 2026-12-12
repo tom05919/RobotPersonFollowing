@@ -5,6 +5,7 @@ Commands go to a stand-in robot running the firmware's drive command
     python3 -m unittest jetson/test_follow_person.py
 """
 import argparse
+import math
 import importlib.util
 import sys
 import types
@@ -315,6 +316,24 @@ class FakeLidar:
         pass
 
 
+class TestFollowDistance(unittest.TestCase):
+    """Closer than about 0.8 m only their legs are in the picture, where looks
+    tell people apart worst (seen on the robot 2026-12-11): the stack keeps 1.2 m."""
+
+    def test_the_stack_keeps_1_2_m(self):
+        from goals import GoalSelector
+        self.assertEqual(GoalSelector.FOLLOW_DISTANCE, 1.2)
+
+    def test_the_option_sets_it(self):
+        from goals import GoalSelector
+        old = GoalSelector.FOLLOW_DISTANCE
+        try:
+            follow_person.set_follow_distance(1.5)
+            self.assertEqual(GoalSelector.FOLLOW_DISTANCE, 1.5)
+        finally:
+            GoalSelector.FOLLOW_DISTANCE = old
+
+
 class TestLookChoice(unittest.TestCase):
     """The app's looks come from appearance.OSNet, made in main()."""
 
@@ -444,6 +463,30 @@ class TestStackFollower(unittest.TestCase):
         est = self.app.stack.estimate
         self.assertTrue(est.seen)
         self.assertAlmostEqual(est.xy[0], 2.3 + 0.05, delta=0.15)    # legs, not the box
+
+    def test_a_bearing_is_turned_by_how_far_the_robot_turned_since_the_picture(self):
+        """A picture is about 0.1 s old by the time it's used. Turning at
+        120 deg/s, its bearings are 12 deg off in the direction of the turn,
+        which drags their estimate (and the goal) along: the robot spins away.
+        So the stack gets each bearing turned to the robot's heading now."""
+        from world import Pose2D
+        self.follow()
+        seen = []
+        real = self.app.stack.update
+
+        def spy(t, pose, dt, frame=False, target=None, others=()):
+            seen.append(target)
+            return real(t, pose, dt, frame=frame, target=target, others=others)
+        self.app.stack.update = spy
+        turned = math.radians(20.0)
+        self.app._pose_at = lambda t: Pose2D(t=t, heading=0.0 if t < self.now else turned)
+        self.app.pose = lambda t: Pose2D(t=t, heading=turned)
+        self.now += FRAME_S
+        self.app.step(self.frame_id + 1, self.now, [PERSON], W, H, FRAME_S, 10.0, taken=self.now)
+        straight = seen[-1].bearing
+        self.now += FRAME_S
+        self.app.step(self.frame_id + 2, self.now, [PERSON], W, H, FRAME_S, 10.0, taken=self.now - 0.1)
+        self.assertAlmostEqual(seen[-1].bearing, straight - turned, places=6)
 
     def test_log_row_matches_the_columns(self):
         self.follow()

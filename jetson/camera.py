@@ -51,8 +51,14 @@ def frame_stats(frame):
     return float(g.mean()), float(cv2.Laplacian(g, cv2.CV_64F).var())
 
 
+# A frame is read once it has arrived over USB: it was exposed about one frame
+# (33 ms at 30 fps) before that. GUESS, not measured.
+CAMERA_LAG_S = 0.03
+
+
 class Camera:
-    """Reads the USB camera in a thread and keeps the newest frame."""
+    """Reads the USB camera in a thread and keeps the newest frame, with when
+    it was taken (time.monotonic(), less CAMERA_LAG_S)."""
 
     def __init__(self, index, width, height):
         self.cap = cv2.VideoCapture(index, cv2.CAP_V4L2)
@@ -63,7 +69,7 @@ class Camera:
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if not self.cap.isOpened():
             raise SystemExit(f"Can't open camera /dev/video{index}")
-        self.frame, self.count = None, 0
+        self.frame, self.count, self.taken = None, 0, None
         self.lock = threading.Lock()
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -73,9 +79,15 @@ class Camera:
             if not ok:
                 time.sleep(0.01)
                 continue
+            taken = time.monotonic() - CAMERA_LAG_S
             with self.lock:
-                self.frame, self.count = frame, self.count + 1
+                self.frame, self.count, self.taken = frame, self.count + 1, taken
 
     def latest(self):
         with self.lock:
             return self.frame, self.count
+
+    def latest_taken(self):
+        """(frame, count, when it was taken)."""
+        with self.lock:
+            return self.frame, self.count, self.taken

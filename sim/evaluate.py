@@ -71,7 +71,16 @@ ID_RADIUS = 0.8           # m, an estimate this close to a person is "on" them
 END_GAP = 2.5             # m, success needs the robot this close to person 0 at the end
 END_WINDOW = 1.0          # s, the "end" for success
 LOSS_S = 1.0              # s out of sight that counts as losing them
-SET_GAP = FollowController.FOLLOW_DISTANCE
+SET_GAP = FollowController.FOLLOW_DISTANCE     # condition 1 (direct following)
+
+
+def set_gap(inner):
+    """The gap a trial's controller keeps: the direct controller's (condition 1)
+    or the stack's goal distance (everything else, run_app's stack too)."""
+    from goals import GoalSelector
+    stack = getattr(inner, "stack", inner)              # SimController wraps a Stack
+    condition = getattr(getattr(stack, "cfg", None), "condition", None)
+    return SET_GAP if condition == 1 else GoalSelector.FOLLOW_DISTANCE
 
 
 # ---- Controllers ------------------------------------------------------------
@@ -303,7 +312,7 @@ def score(scene, world, probe):
     # following distance while in sight
     idx = np.clip(np.searchsorted(poses[:, 0], frames_t[seen0]), 0, len(poses) - 1)
     gaps = np.hypot(*(people_at(frames_t[seen0])[:, 0, :] - poses[idx, 1:]).T) if seen0.any() else []
-    gap_err = float(np.mean(np.abs(np.asarray(gaps) - SET_GAP))) if len(gaps) else math.nan
+    gap_err = float(np.mean(np.abs(np.asarray(gaps) - set_gap(probe.inner)))) if len(gaps) else math.nan
 
     step_ms = np.array(probe.step_s) * 1e3
     return dict(

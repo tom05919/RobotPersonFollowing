@@ -36,7 +36,9 @@ def _hidden_by(est):
 
 
 class GoalSelector:
-    FOLLOW_DISTANCE = 0.5      # m, as FollowController
+    FOLLOW_DISTANCE = 1.2      # m, the gap kept. Was 0.5 (as FollowController): closer than about
+                               # 0.8 m only their legs are in the picture, where looks tell people
+                               # apart worst (robot, 2026-12-11). follow_person.py --follow-distance
     MOVING_SPEED = 0.2         # m/s: above this the set point goes behind them along their velocity
     LOST_GRACE_S = 0.3         # unseen this long before leaving follow (a missed frame isn't a loss)
     REACQUIRE_S = 0.4          # seen this long before following again (identity settles)
