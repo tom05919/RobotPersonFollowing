@@ -21,7 +21,9 @@ ASSETS = HERE / "assets"
 BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
 SOURCE = "https://raw.githubusercontent.com/microsoft/Microsoft-Rocketbox/master/Assets/Avatars/Adults"
 # Avatar folder: its texture prefix. Add more from the repo's Assets/Avatars/Adults.
-AVATARS = {"Male_Adult_01": "m002", "Female_Adult_01": "f001"}
+AVATARS = {"Male_Adult_01": "m002", "Female_Adult_01": "f001",         # white stripes, pink
+           "Male_Adult_06": "m011", "Male_Adult_10": "m024",           # red shirt, dark red jacket
+           "Male_Adult_08": "m014", "Female_Adult_17": "f006"}         # light blue, green
 
 
 def fetch(name, prefix):
