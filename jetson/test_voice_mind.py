@@ -164,6 +164,29 @@ class TestUpset(unittest.TestCase):
                 self.assertFalse(upset(text))
 
 
+class TestAsked(unittest.TestCase):
+    def test_what_everyone_asks(self):
+        for kind, texts in {
+                vm.WHY: ("Why are you following me?", "why me?", "Hey robot, why do you keep following me around?",
+                         "Why are you watching me"),
+                vm.WANT: ("What do you want?", "What do you want from me?", "So what is it you want"),
+                vm.WHO_AM_I: ("Who are you?", "What are you?", "What's your name?", "Do you have a name?"),
+                vm.HARMLESS: ("Are you going to hurt me?", "Will you kill me?", "Are you dangerous?"),
+                vm.CREEPY: ("You're creepy.", "You're freaking me out!", "That's so weird", "This is creeping me out"),
+                vm.SECRET: ("Tell me a secret.", "Do you have any secrets?"),
+                vm.FOND: ("Do you like me?", "Do you love me?"),
+                vm.WHERE: ("Where are we going?", "Where are you taking me?")}.items():
+            for text in texts:
+                with self.subTest(text):
+                    self.assertEqual(vm.asked(text), kind)
+
+    def test_the_rest_is_for_the_model(self):
+        for text in ("Hello there", "What are you thinking about?", "Who are you looking at?", "What do you want to eat?",
+                     "Why is the sky blue?", "Do you like music?", "Where are you from?", "What are you doing?", ""):
+            with self.subTest(text):
+                self.assertIsNone(vm.asked(text))
+
+
 class TestClean(unittest.TestCase):
     def test_never_says_the_stop_words(self):
         """The stop-word spotter hears the robot's own speaker."""
@@ -357,6 +380,15 @@ class TestModel(unittest.TestCase):
     def test_long_rambling_is_cut(self):
         self.server.reply = "word " * 300
         self.assertLessEqual(len(" ".join(self.llm.reply([], "Hi", facts())).split()), vm.MAX_WORDS)
+
+    def test_i_dont_know_is_not_said_before_something_better(self):
+        """Half of the model's answers began with it (2026-12-12)."""
+        for answer, spoken in (("I don't know. I think I was born in a lab.", ["I think I was born in a lab."]),
+                               ("I don't know why.", []),
+                               ("I don't know what that is.", ["I don't know what that is."])):
+            with self.subTest(answer):
+                self.server.reply = answer
+                self.assertEqual(list(self.llm.reply([], "Hi", facts())), spoken)
 
     def test_repeating_itself_counts_as_nothing(self):
         """Qwen3-1.7B said one line nine times running, 2026-12-11."""

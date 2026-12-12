@@ -79,6 +79,9 @@ Answers are codes, so the voice program chooses the words: `nobody`,
 - **Nothing slow stands between a stop and the wheels.** The stop word, the
   transcript and the language model each have their own thread. A stop that
   doesn't get through is tried again as soon as the app answers.
+- **The questions everyone asks have written answers** ("why are you following
+  me?", "what do you want?", "are you going to hurt me?"). The small model said "I
+  don't know. Maybe it's just... something" to most of them.
 - **If the language model is down,** commands and "stop" still work, and the
   robot says lines written in advance.
 - **What it says to strangers:** eerie and curious. No threats, nothing
@@ -104,8 +107,9 @@ row (2026-12-12):
 | as loud | 76% | 21 of 21 |
 | twice as loud | 37% | 15 of 15 |
 
-It stops about 1 s after the first sound. The robot never stopped itself. Measure
-the first column on the robot: with the speaker next to the microphone it could
+It stops about 1 s after the first sound. The robot takes its own voice for a
+"stop" about once in 370 of its written sentences, and stops. Measure the first
+column on the robot: with the speaker next to the microphone it could
 well be the last row. Pointing the speaker away helps. A USB speakerphone that
 cancels its own echo would help most. Until then the page's Stop button is the
 one to rely on.

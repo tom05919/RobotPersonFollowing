@@ -158,8 +158,11 @@ class StopWord:
 
 class SelfCheck:
     """Where the robot's own words could be taken for "stop", found before it says
-    them by a more sensitive StopWord. It sees about 3 in 4 coming, to the tenth of a
-    second; voice_mind's written lines avoid the words that do it (2026-12-12)."""
+    them by a more sensitive StopWord. It sees about half of them coming, to the tenth
+    of a second (19 of 34): the live one starts over at other moments. Checking from
+    three starting points saw 28, for three times the work before every sentence. So
+    voice_mind's written lines avoid the words that do it: 11 in 2952 sentences
+    sounded like "stop", 8 of them unforeseen (2026-12-12)."""
     THRESHOLD, BOOST = 0.05, 2.5
     BLOCK = RATE // 10
     AFTER_S = 0.5                    # the model needs to hear a little past the word

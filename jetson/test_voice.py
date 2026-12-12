@@ -411,14 +411,24 @@ class TestStop(ConversationCase):
 
 class TestChat(ConversationCase):
     def test_answers_and_remembers(self):
-        self.hear("Who are you?")
+        self.hear("Nice wheels.")
         self.assertEqual(self.mouth.said, ["I was listening.", "Were you?"])
         self.hear("Yes.")
-        self.assertEqual(self.model.asked[-1][0], [("Who are you?", "I was listening. Were you?")])
+        self.assertEqual(self.model.asked[-1][0], [("Nice wheels.", "I was listening. Were you?")])
+
+    def test_the_usual_questions_have_written_answers(self):
+        for _ in range(3):
+            self.hear("Why are you following me?")
+            self.assertSaid(vm.WHY)
+        self.assertEqual(len(set(self.mouth.said)), 3, "the same answer twice")
+        self.assertEqual(self.model.asked, [])
+        self.hear("Is that so?")
+        self.assertEqual(self.model.asked[-1][0][-1], ("Why are you following me?", self.mouth.said[2]),
+                         "the model should know what was just said")
 
     def test_model_down_it_still_answers_and_still_follows(self):
         self.model.down = True
-        self.hear("Who are you?")
+        self.hear("Nice wheels.")
         self.assertSaid(vm.ADRIFT)
         self.hear("Follow the green shirt.")
         self.assertEqual(self.robot.calls[-1], ("follow", "green", None))

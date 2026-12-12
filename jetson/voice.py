@@ -31,7 +31,8 @@ from pathlib import Path
 
 from robot_client import (NO_MATCH, NOBODY, SEVERAL, STOPPED_SINCE, UNCLEAR, RobotClient, RobotError)
 from voice_mind import (ADRIFT, ASK_SIDE, ASK_WHO, AWAKE, CUT_OFF, FOUND, GAVE_UP, GONE, HELD, LOST, MAYBE, PICKED,
-                        SORRY, STOP, STOPPED, WHO, Command, LanguageModel, Lines, ModelError, Watcher, parse_command, upset)
+                        SORRY, STOP, STOPPED, WHO, Command, LanguageModel, Lines, ModelError, Watcher, asked,
+                        parse_command, upset)
 from voice_speech import RATE, Detector, SelfCheck, StopWord, Transcriber, Voice, Volume
 
 ROBOT_PORT = 8000                    # follow_person.py's --http-port
@@ -222,9 +223,10 @@ class Conversation:
             return WHO
 
     def _chat(self, text):
-        began, said = self.clock(), []
+        began, said, usual = self.clock(), [], asked(text)
+        answer = [self.lines.pick(usual)] if usual else self.model.reply(self.history, text, self.facts)
         try:
-            for sentence in self.model.reply(self.history, text, self.facts):
+            for sentence in answer:
                 if self.stopped_at >= began:
                     return
                 self._speak(sentence)

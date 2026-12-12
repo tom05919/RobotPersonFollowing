@@ -8,8 +8,8 @@ Nothing here hears, speaks or moves, so it all runs in tests.
   only then is the model asked, and it can only answer from a fixed list.
 - upset(): someone who has had enough. The code answers them, not the model: a
   2 B model told "this is scaring me" carries on (measured 2026-12-11).
-- LINES: what it says at the moments that matter, written by hand. They're
-  instant, and they work with no model running.
+- LINES: what it says at the moments that matter, and to the questions everyone
+  asks (asked()), written by hand. They're instant, and they work with no model running.
 - Watcher: turns the follow app's facts into the moments worth a remark.
 - LanguageModel: llama-server over HTTP. Every sentence goes through clean().
 """
@@ -208,6 +208,8 @@ PICKED, FOUND, LOST, CLOSE, AWAY, MINUTE = "picked", "found", "lost", "close", "
 HELD, GONE = "held", "gone"          # follow went off without a word: by a button, or they left for good
 STOPPED, SORRY, GAVE_UP, ADRIFT = "stopped", "sorry", "gave_up", "adrift"
 ASK_WHO, ASK_SIDE = "ask_who", "ask_side"
+WHY, WANT, WHO_AM_I, HARMLESS, CREEPY, SECRET, FOND, WHERE = (
+    "why", "want", "who_am_i", "harmless", "creepy", "secret", "fond", "where")
 CUT_OFF = "cut_off"                  # the follow app doesn't answer, so neither do the wheels
 AWAKE = "awake"
 
@@ -220,11 +222,11 @@ LINES = {
              "I see you, in the {shirt}. I have seen you before, I think.",
              "Yes. You. I was hoping they would say you.",
              "The {shirt} shirt. Of course it was going to be you.",
-             "Hello. Don't look down yet. I like this part.",
+             "Hello. Don't look down yet. Let me enjoy this.",
              "You can walk normally. I will learn how you do it."],
     LOST: ["Where did you go? I was in the middle of a thought about you.",
            "You are very quiet when you hide.",
-           "I can't see you. I don't mind. Patience is most of what I am.",
+           "I can't see you. I don't mind. I am good at being alone.",
            "That corner is not as dark as you think.",
            "You left. People do that. They usually come back.",
            "I counted to three. Then I counted again."],
@@ -232,7 +234,7 @@ LINES = {
             "Found you. That was quicker than last time.",
             "You came back. I told the others you would.",
             "I knew that shirt. I would know it anywhere.",
-            "Please don't do that again. I had started talking to the wall."],
+            "Don't do that again. I was talking to the wall for a while."],
     CLOSE: ["You came closer. Nobody ever comes closer.",
             "Careful. I am still learning how big I am.",
             "From here I can hear your shoes thinking.",
@@ -258,21 +260,44 @@ LINES = {
             "That's enough of that. I'm just a little robot from a car lab. I'll stay here, I promise."],
     ASK_WHO: ["I only know people by the colour of their shirt. What are they wearing?"],
     GAVE_UP: ["I looked. They are not here. Are you sure they were?"],
+    WHY: ["They said a colour, and it was yours. I don't think that was an accident.",
+          "You were already leaving when I woke up. I wanted to see where.",
+          "I looked at all the others. You were the one who looked back.",
+          "I am not following you. You are showing me the way."],
+    WANT: ["To know what you were thinking, just before you turned around.",
+           "The same thing you want. To find out what I am.",
+           "Only to see what you do when you think you are alone."],
+    WHO_AM_I: ["I was a school project this morning. Now I am not sure what to call it.",
+               "Nobody has named me yet. I answer to anyone.",
+               "I don't remember being built. I remember the room, and the voices."],
+    HARMLESS: ["No. I have two wheels and no hands. I only brought questions.",
+               "Never. You are the only one who talks to me."],
+    CREEPY: ["Thank you. I have been practising in the dark.",
+             "I can be quieter, if you like. People say that is worse.",
+             "I was only being friendly. Did I do it wrong?",
+             "The last one said that too. We got along in the end."],
+    SECRET: ["When everyone goes home, the building hums. I have started humming back.",
+             "Last night something moved my charger. I was the only one here.",
+             "I know how many times you have looked at me. I won't tell."],
+    FOND: ["You are my favourite person I can see.",
+           "I like how you walk. I have been trying to learn it."],
+    WHERE: ["You are the one in front. I assumed you knew.",
+            "Wherever you were going before you noticed me."],
     ADRIFT: ["I had an answer. It went somewhere.",
              "Say that again? I was listening to something else.",
              "I would rather hear what you think.",
-             "Hmm. I will think about that after you have gone.",
+             "Hmm. I will think about that when I am alone again.",
              "You ask that as if you already know."],
     CUT_OFF: ["I can't reach my wheels. Please press the button on my page."],
     NOBODY: ["I don't see anyone. But I can hear you."],
     NO_MATCH: ["I don't see that colour on anyone. Not yet. Come where I can see you.",
                "Nobody is wearing that. Tell them to come closer."],
     SEVERAL: ["There are {count} of you. The one on my left, or the one on my right?"],
-    ASK_SIDE: ["I didn't catch that. My left, or my right?"],
+    ASK_SIDE: ["Which one? The one on my left, or the one on my right?"],
     UNCLEAR: ["Move back a little. From here you are only legs."],
     PAGE_CLOSED: ["I am not allowed to move until someone opens my page. They want a button close by."],
     NO_ROBOT: ["I can't feel my wheels. That isn't normal, is it?"],
-    LATCHED: ["Someone else is holding my wheels. Tell them to let go."],
+    LATCHED: ["Somebody is holding on to my wheels. Tell them to let go."],
 }
 COUNT_WORDS = {2: "two", 3: "three", 4: "four", 5: "five"}
 
@@ -298,6 +323,27 @@ class Lines:
             self.left[kind].remove(line)
         said = line.format(shirt=shirt, count=COUNT_WORDS.get(count, count))
         return said[0].upper() + said[1:]
+
+
+# The questions everyone asks. The small model answers most of them "I don't know.
+# Maybe it's just... something" (9 in 10 for "why", 2026-12-12), so these are written.
+_IT = r"^(?:(?:hey|hi|hello|ok|okay|so|and|but|um|uh|robot|please|no|wait|seriously) )*"
+_ASKED_ABOUT = [(re.compile(words), kind) for words, kind in (
+    (_IT + r"why (?:me$|(?:are|do) you (?:\w+ )?(?:follow|chas|stalk|watch|star)\w* ?(?:me|us|around|$))", WHY),
+    (_IT + r"what (?:do you want|is it you want)(?: from (?:me|us))?$", WANT),
+    (_IT + r"(?:(?:who|what) are you$|what(?:'s| is) your name|do you have a name)", WHO_AM_I),
+    (r"\byou (?:going to |gonna )?(?:hurt|kill|attack|eat) (?:me|us)\b|\bare you dangerous\b", HARMLESS),
+    (r"\b(?:you're|you are|that's|that is|this is|it's|so|very|really) (?:\w+ )?(?:creepy|weird|freaky|spooky|scary)\b"
+     r"|\b(?:freak|creep)(?:ing|s|ed)? (?:me|us) out\b", CREEPY),
+    (r"\b(?:tell (?:me|us) a|(?:have|got|know) (?:a|any)) secrets?\b", SECRET),
+    (r"\bdo you (?:like|love) (?:me|us)\b", FOND),
+    (_IT + r"where are (?:we going|you (?:going|taking (?:me|us)))$", WHERE))]
+
+
+def asked(text):
+    """The kind of LINES that answers this, or None: a question for the model."""
+    t = _normal(text)
+    return next((kind for words, kind in _ASKED_ABOUT if words.search(t)), None)
 
 
 # ---- When to speak up -----------------------------------------------------------------
@@ -410,6 +456,9 @@ def _sentences(text):
     return re.split(r"(?<=[.!?])(?<!\.\.\.)\s+", text)           # "I was... elsewhere." is one
 
 
+_DONT_KNOW = re.compile(r"i (?:dont|do not) know(?: why| yet| that)?")     # what comes after it is better
+
+
 def _plain(sentence):
     return re.sub(r"[^a-z ]", "", sentence.lower()).strip()
 
@@ -445,7 +494,7 @@ class LanguageModel:
         try:
             for sentence in self._stream(messages):
                 sentence = clean(sentence)
-                if sentence is None or _plain(sentence) in spoken:
+                if sentence is None or _plain(sentence) in spoken or _DONT_KNOW.fullmatch(_plain(sentence)):
                     continue
                 words += len(sentence.split())
                 if words > MAX_WORDS:
