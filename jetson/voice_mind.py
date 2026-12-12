@@ -60,6 +60,7 @@ _STOP = re.compile(
     r"\b(stop|halt|freeze|whoa)\b|\b(do not|don't|quit|no more|never) (follow|following|chasing|chase)"
     r"(?! (what|you|why|how|this conversation))|\bleave (me|us|him|her|them) alone\b|\bgo away\b|\bback off\b"
     r"|\b(stay|stand) (there|here|still|put|back|where you are)\b|^stay$")
+_MISHEARD_STOP = re.compile(r"\bstart (?:following|chasing)\b|^(?:please |robot )*start$")
 _QUESTION = re.compile(r"^(?:(?:hey|so|and|but|ok|okay|robot|wait) )*"
                        r"(why|what|how|who|when|where|which|do you|did you|are you|is|does|have you)\b")
 _STATEMENT = re.compile(r"\b(?:i|you|we|they|he|she|people) (?:\w+ |don't |do not )?" + VERB + r"\b")
@@ -89,14 +90,16 @@ def _side(t):
     return next((side for side, words in _SIDES.items() if words.search(t)), None)
 
 
-def parse_command(text, answering=False):
+def parse_command(text, answering=False, following=False):
     """A Command, MAYBE, or None (chat). answering: the robot just asked who it
-    should follow, so a bare "the left one" or "blue" is an answer."""
+    should follow, so a bare "the left one" or "blue" is an answer. following: it
+    is already following someone, so "start following me" was "stop" misheard."""
     t = _normal(text)
     if not t:
         return None
-    if _STOP.search(t):
+    if _STOP.search(t) or (following and _MISHEARD_STOP.search(t)):
         return STOP
+    t = re.sub(r"\bstart (follow|track)ing\b", r"\1", t)
     question = bool(_QUESTION.match(t))
     if answering and not question:
         bare = re.sub(r"^(?:the|your|my|on|to|um|uh|yes|yeah|please| )+", "", t)

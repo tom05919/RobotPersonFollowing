@@ -72,6 +72,15 @@ class TestCommands(unittest.TestCase):
             "Go get that dude with the crazy Hawaiian shirt", "Follow the tall guy",
             "See the person by the door? Follow her.")])
 
+    def test_stop_misheard_as_start(self):
+        """Both speech recognisers made "Start following me" of "Stop following me" (2026-12-12)."""
+        for text in ("Start following me.", "Please start."):
+            with self.subTest(text):
+                self.assertEqual(parse_command(text, following=True), STOP)
+                self.assertNotEqual(parse_command(text), STOP)
+        self.assertEqual(parse_command("Start following the red shirt"), Command("follow", "red"))
+        self.assertIsNone(parse_command("Where should we start?", following=True))
+
     def test_fetching_things_is_not_following(self):
         """ "go get me a coffee" once meant "follow me"."""
         for text in ("Go get me a coffee", "Find me a chair", "Can you find me something to eat?"):
