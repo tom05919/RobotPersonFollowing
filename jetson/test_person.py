@@ -93,6 +93,27 @@ class TestTracker(unittest.TestCase):
                 self.assertEqual(tr.detection.range_source, "legs")
             self.assertLess(math.hypot(est.xy[0] - xy[0], est.xy[1] - xy[1]), 0.10, d)
 
+    def test_a_biased_box_range_is_learned_from_their_legs(self):
+        """On the robot the camera's box range read about 0.45 m short (its
+        tilt and field of view are placeholders), so frames without their legs
+        threw the estimate 0.5-1 m (2026-12-11). Their legs teach the bias."""
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        xy = (1.75, 0.0)
+        short = Sighting(0.0, 1.30, 1, 0.9)                 # the camera's biased box range
+        for k in range(30):
+            tr.update(k * DT, pose, short, legs=legs_seen(pose, [xy], seed=k))
+        self.assertAlmostEqual(tr.box_scale, 1.75 / 1.30, delta=0.05)
+        self.assertAlmostEqual(tr.scaled(short).box_range, 1.75, delta=0.08)
+
+    def test_a_frame_without_their_legs_keeps_the_legs_range(self):
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        xy = (1.75, 0.0)
+        for k in range(10):
+            tr.update(k * DT, pose, sighting_of(pose, xy), legs=legs_seen(pose, [xy], seed=k))
+        for k in range(10, 13):                             # legs missed; the box says 1.30
+            est = tr.update(k * DT, pose, Sighting(0.0, 1.30, 1, 0.9), legs=[])
+        self.assertAlmostEqual(est.xy[0], 1.75, delta=0.1)
+
     def test_box_height_alone_without_a_scan(self):
         rng = np.random.default_rng(2)
         tr, pose = PersonTracker(), Pose2D(0.0)

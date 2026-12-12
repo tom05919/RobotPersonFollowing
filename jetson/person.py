@@ -23,7 +23,7 @@ are both taken to sit on the axle until W12's camera-to-LiDAR calibration
 """
 import math
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 import numpy as np
@@ -40,6 +40,10 @@ ONE_LEG_SIGMA = 0.12     # m: one leg, the other hidden behind it
 BOX_RANGE_SIGMA = 0.10   # m, plus ...
 BOX_RANGE_PER_M = 0.15   # ... this share of the range: box height is rough
 CAMERA_BEARING_SIGMA = math.radians(3.0)
+LEGS_HOLD_S = 1.0        # s: after their legs gave a range, a frame without them holds that range
+                         # (bearing only) rather than taking the camera's box range
+BOX_SCALE_RATE = 0.1     # how fast the box range's scale follows their legs (per frame with both)
+BOX_SCALE_LIMITS = (0.5, 2.0)
 HOLD_RANGE_SIGMA = 2.0   # m: a direction alone holds them at the last range read, this loosely,
                          # so a real range read later still wins (chosen on test_person.py's seated case)
 # Gates
@@ -124,6 +128,11 @@ class PersonTracker:
         self._recent_others = deque()    # (t, x, y)
         self.detection = None            # the last Detection of them (camera), for logs and W12
         self.fix = None                  # odom (x, y) after the last reading with a range
+        # The camera's box range is off by its geometry's errors (its tilt and
+        # field of view are placeholders: 0.45 m short at 1.75 m on the robot,
+        # 2026-12-11). Their legs teach the scale: legs range / box range.
+        self.box_scale = 1.0
+        self.legs_at = None              # when their legs last gave the range
 
     @property
     def started(self):
@@ -224,6 +233,12 @@ class PersonTracker:
 
     # ------------------------------------------------------------- per cycle
 
+    def scaled(self, sighting):
+        """sighting with its box range corrected by what their legs taught."""
+        if sighting is None or sighting.box_range is None:
+            return sighting
+        return replace(sighting, box_range=sighting.box_range * self.box_scale)
+
     def update(self, t, pose, target=None, others=(), legs=None, wall_legs=()):
         """One cycle. Returns a PersonEstimate, or None until they've first been seen.
 
@@ -239,18 +254,27 @@ class PersonTracker:
         self.predict(t)
         free = list(legs or ())
         used = False
+        raw_box = target.box_range if target is not None else None
+        target = self.scaled(target)
+        others = [self.scaled(s) for s in others]
 
         if target is not None:
             pieces = free + list(wall_legs or ())
             det, i = fuse(t, target, pieces)
             self.detection = det
+            legs_recent = self.legs_at is not None and t - self.legs_at <= LEGS_HOLD_S
             if i is not None:
                 c = pieces[i]
                 if i < len(free):
                     free.pop(i)
                 sigma = LEGS_SIGMA if c.legs == 2 else ONE_LEG_SIGMA
                 used = self._measure(t, pose, det.bearing, det.range, sigma, sigma, True)
-            elif det.range is not None:
+                self.legs_at = t
+                if raw_box:
+                    lo, hi = BOX_SCALE_LIMITS
+                    self.box_scale = min(hi, max(lo, (1 - BOX_SCALE_RATE) * self.box_scale
+                                                 + BOX_SCALE_RATE * det.range / raw_box))
+            elif det.range is not None and not legs_recent:
                 sigma_r = BOX_RANGE_SIGMA + BOX_RANGE_PER_M * det.range
                 sigma_t = det.range * CAMERA_BEARING_SIGMA
                 used = self._measure(t, pose, det.bearing, det.range, sigma_r, sigma_t, True)

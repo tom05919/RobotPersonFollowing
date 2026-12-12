@@ -27,6 +27,41 @@ def est(t, x, y, vx=0.0, vy=0.0, seen=True, std=0.05, hidden_by="none", trail=()
     return PersonEstimate(t, (x, y, vx, vy), cov(std), seen, hidden_by, list(trail))
 
 
+class TestSteadyFollowPoint(unittest.TestCase):
+    """On the robot (2026-12-11) a person standing still had velocity noise of
+    0.2-0.4 m/s, and their estimate jumped 0.5-1 m when a range came from the
+    camera instead of their legs. The set point flipped between 'on the line to
+    the robot' and 'behind them along their velocity', 1.2 m each way, and the
+    robot chased it. A standing person's set point must hold still."""
+
+    def test_velocity_noise_does_not_flip_the_set_point(self):
+        s = GoalSelector()
+        points = []
+        for k in range(30):
+            a = 2.0 * k                                   # noise in every direction, 0.3 m/s
+            points.append(s.update(est(k * DT, 2.0, 0.0, 0.3 * math.cos(a), 0.3 * math.sin(a)),
+                                   Pose(k * DT), k * DT))
+        for g in points:
+            self.assertAlmostEqual(g.x, 2.0 - GoalSelector.FOLLOW_DISTANCE, places=6)
+            self.assertAlmostEqual(g.y, 0.0, places=6)
+
+    def test_once_walking_slowing_a_little_keeps_the_point_behind(self):
+        s = GoalSelector()
+        s.update(est(0.0, 2.0, 0.0, vy=0.5), Pose(), 0.0)
+        g = s.update(est(DT, 2.0, 0.05, vy=0.3), Pose(DT), DT)
+        self.assertAlmostEqual(g.x, 2.0, places=6)          # still behind them along +y
+        for k in range(2, 15):                              # stopped: back towards the robot,
+            g = s.update(est(k * DT, 2.0, 0.08, vy=0.1), Pose(k * DT), k * DT)   # at walking pace
+        self.assertLess(g.x, 2.0 - 0.5)
+
+    def test_the_set_point_moves_no_faster_than_a_person_walks(self):
+        s = GoalSelector()
+        g0 = s.update(est(0.0, 2.0, 0.0), Pose(), 0.0)
+        g1 = s.update(est(DT, 2.0, 1.0), Pose(DT), DT)      # the estimate jumped 1 m in 0.1 s
+        moved = math.hypot(g1.x - g0.x, g1.y - g0.y)
+        self.assertLessEqual(moved, GoalSelector.GOAL_SPEED * DT + 1e-9)
+
+
 class TestFollow(unittest.TestCase):
     def test_none_means_no_goal(self):
         self.assertIsNone(GoalSelector().update(None, Pose(), 0.0))

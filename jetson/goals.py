@@ -39,7 +39,13 @@ class GoalSelector:
     FOLLOW_DISTANCE = 1.2      # m, the gap kept. Was 0.5 (as FollowController): closer than about
                                # 0.8 m only their legs are in the picture, where looks tell people
                                # apart worst (robot, 2026-12-11). follow_person.py --follow-distance
-    MOVING_SPEED = 0.2         # m/s: above this the set point goes behind them along their velocity
+    MOVING_ON = 0.4            # m/s: faster than this, they're walking: the set point goes behind
+                               # them along their velocity ...
+    MOVING_OFF = 0.2           # ... until they're slower than this. A standing person's velocity
+                               # is noisy (0.2-0.4 m/s seen on the robot, 2026-12-11); one threshold
+                               # flipped the set point 1.2 m each way between the two rules
+    GOAL_SPEED = 1.5           # m/s: the follow set point moves no faster than this (a brisk walk),
+                               # so an estimate that jumps (a wrong range) doesn't throw the robot
     LOST_GRACE_S = 0.3         # unseen this long before leaving follow (a missed frame isn't a loss)
     REACQUIRE_S = 0.4          # seen this long before following again (identity settles)
     MIN_HOLD_S = 0.5           # each search mode is held at least this long
@@ -72,6 +78,8 @@ class GoalSelector:
         self.look_since = None     # when the robot came to face the current look
         self.look_start = None     # when the current look was asked for
         self.looks_done = False
+        self.walking = False       # they're walking (MOVING_ON / MOVING_OFF)
+        self.last_point = None     # (t, x, y) of the last follow set point
 
     # ---- helpers -------------------------------------------------------
     def _set(self, mode, t):
@@ -81,10 +89,11 @@ class GoalSelector:
     def _held(self, t):
         return self.mode_since is None or t - self.mode_since >= self.MIN_HOLD_S
 
-    def _follow_point(self, est, robot):
+    def _follow_point(self, est, robot, t):
         px, py, vx, vy = (float(v) for v in est.mean[:4])
         speed = math.hypot(vx, vy)
-        if speed > self.MOVING_SPEED:          # ETH: a set point placed with their velocity
+        self.walking = speed > (self.MOVING_OFF if self.walking else self.MOVING_ON)
+        if self.walking:                       # ETH: a set point placed with their velocity
             ux, uy = -vx / speed, -vy / speed
         else:                                  # standing: on the line back to the robot
             dx, dy = robot.x - px, robot.y - py
@@ -93,6 +102,12 @@ class GoalSelector:
                 return Goal(FOLLOW, robot.x, robot.y, robot.heading)
             ux, uy = dx / d, dy / d
         gx, gy = px + self.FOLLOW_DISTANCE * ux, py + self.FOLLOW_DISTANCE * uy
+        if self.last_point is not None and t > self.last_point[0]:
+            lt, lx, ly = self.last_point
+            step, most = math.hypot(gx - lx, gy - ly), self.GOAL_SPEED * (t - lt)
+            if step > most:
+                gx, gy = lx + (gx - lx) * most / step, ly + (gy - ly) * most / step
+        self.last_point = (t, gx, gy)
         return Goal(FOLLOW, gx, gy, math.atan2(py - gy, px - gx))
 
     @staticmethod
@@ -185,11 +200,11 @@ class GoalSelector:
                 self.lost_at, self.looks, self.looks_done = None, None, False
             self._set(FOLLOW, t)
             self._remember_lost(est, t)        # kept fresh while seen
-            return self._follow_point(est, robot)
+            return self._follow_point(est, robot, t)
 
         if self.mode in (None, FOLLOW):
             if self.mode == FOLLOW and t - self.unseen_since < self.LOST_GRACE_S:
-                return self._follow_point(est, robot)
+                return self._follow_point(est, robot, t)
             if self.lost_at is None:
                 self._remember_lost(est, t)
             self._set(PREDICTED, t)
