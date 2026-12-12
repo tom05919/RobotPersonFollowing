@@ -196,6 +196,7 @@ def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None,
         estimates.append((t, *(est.xy if est is not None else (math.nan, math.nan))))
         if world.fallen():
             break
+    world.camera.close()
     if video:
         video.close()
     if log:

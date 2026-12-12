@@ -166,6 +166,10 @@ class SimCamera:
         ok, jpeg = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
         return cv2.imdecode(jpeg, cv2.IMREAD_COLOR)
 
+    def close(self):
+        """Give the renderer back here: it holds an OpenGL lock that only this thread can let go."""
+        self.renderer.close()
+
     def project(self, points):
         """World points (N x 3) -> pixels (u, v) through the lens; NaN behind it."""
         centre, r = self.lens()
