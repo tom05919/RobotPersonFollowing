@@ -54,7 +54,7 @@ from ultralytics import YOLO
 import geometry
 import target_lock
 import topdown
-from camera import Camera, tailscale_ip
+from camera import Camera, frame_stats, set_exposure, tailscale_ip
 from camera_lidar_calib import CameraLidarCalib
 from follow import FollowController, Target
 from link import COLUMNS as LINK_COLUMNS, RobotLink
@@ -825,6 +825,13 @@ def main():
                         help="MEASURE: the firmware's angle (deg) at which the scan plane is level")
     parser.add_argument("--calib", default=str(HERE.parent / "calib" / "camera_lidar.json"),
                         help="camera-to-LiDAR calibration (camera_lidar_calib.py); used if it exists")
+    parser.add_argument("--exposure-ms", type=float, default=6.0,
+                        help="fixed camera exposure, ms, against motion blur (0: the camera's auto "
+                             "exposure, which blurs when the robot moves). GUESS: tune by the logged brightness")
+    parser.add_argument("--gain", type=int, default=50,
+                        help="camera gain (0-100) with a fixed exposure. GUESS: tune by the logged brightness")
+    parser.add_argument("--mains-hz", type=int, choices=(50, 60), default=60,
+                        help="mains frequency, so lights don't flicker in the picture (US: 60)")
     parser.add_argument("--record", action="store_true",
                         help="save each follow session (pictures, every box, the chosen box, "
                              "telemetry) under --runs; run_video.py draws one")
@@ -871,6 +878,9 @@ def main():
     app = Follower(args)
     app.maybe_connect()
     camera = Camera(CAMERA, WIDTH, HEIGHT)
+    set_exposure(CAMERA, args.exposure_ms or None, args.gain, args.mains_hz)
+    print(f"Camera: exposure {f'{args.exposure_ms:g} ms, gain {args.gain}' if args.exposure_ms else 'auto'}, "
+          f"mains {args.mains_hz} Hz", flush=True)
     rec = None
     if args.record:
         rec = SessionRecorder(args.runs, {
@@ -928,9 +938,11 @@ def main():
                 app.publish(frame_id, jpeg.tobytes())
             app.publish_world(now)
             if now - last_print > 5:
+                brightness, sharpness = frame_stats(frame)
                 print(f"{fps:.1f} fps, {len(shown)} people, inference "
                       f"{result.speed['inference']:.0f} ms, selected {selected}, "
-                      f"follow {'on' if follow else 'off'}", flush=True)
+                      f"follow {'on' if follow else 'off'}, brightness {brightness:.0f}, "
+                      f"sharpness {sharpness:.0f}", flush=True)
                 last_print = now
     except KeyboardInterrupt:
         pass

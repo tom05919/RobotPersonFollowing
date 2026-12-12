@@ -26,27 +26,30 @@ Each frame:
    boxes can't both be them: in a frame where they're seen, every other box
    counts as scoring 0, so a bystander can't build evidence beside them and
    take over the moment they're hidden.
-3. The box with the most evidence is them if it clears ACCEPT, or if it's the
-   number already carrying them and it clears KEEP, or if their number is gone
-   from the frame and a number new this frame scores CONFIDENT (the tracker
-   renumbered them: no need to wait for evidence; a bystander's number isn't
-   new, so it can't step in this way). A box scoring under
-   NOT_THEM this frame is never them, whatever its number: that is what stops
-   the tracker moving their number onto someone passing. Nothing qualifies:
-   they're not seen this frame. Ties go to the highest score.
-4. Their parts are YOLO's extra boxes on their legs: mostly inside their box,
+3. Trusted number: while nobody's box touches theirs, the tracker can't have
+   swapped numbers, so the number carrying them stays them however its looks
+   score (unless under NOT_THEM: clearly someone else). The click makes it
+   trusted; a box touching theirs, or a frame without them, ends that; it's
+   trusted again once its evidence clears ACCEPT with nobody touching.
+4. Otherwise, the box with the most evidence is them if it clears ACCEPT, or
+   if it's the number already carrying them and it clears KEEP, or if their
+   number is gone from the frame and a number new this frame scores CONFIDENT
+   (the tracker renumbered them; a bystander's number isn't new, so it can't
+   step in this way). A box scoring under NOT_THEM this frame is never them,
+   whatever its number: that is what stops the tracker moving their number
+   onto someone passing. Nothing qualifies: they're not seen this frame. Ties
+   go to the highest score, then the highest cosine.
+5. Their parts are YOLO's extra boxes on their legs: mostly inside their box,
    ending at their feet, and clearly smaller (at most PART_HEIGHT of their
    height, PART_AREA of their box). Their box is the union. Someone further
    back sits inside their box but ends higher up; someone at their shoulder is
    nearly their size: neither is a part.
-5. Learning, every SAMPLE_EVERY_S per number, only in frames where they're
-   seen: their look becomes a positive if it scored at least CONFIDENT,
-   nobody else's box overlaps theirs (a crop with two people in it is never
-   learned as them) and it's at least DRIFT_COS alike to the click (a slow
-   slide can't carry the model onto someone else). In that same frame their
-   parts (leg boxes inside their box) become positives too, so their legs are
-   known before close up leaves only legs. Every other whole box that
-   doesn't overlap theirs becomes a negative: two boxes can't both be them.
+6. Learning, every SAMPLE_EVERY_S per number, only while their number is
+   trusted (so never from a crop with someone else in it): their look and
+   their parts' are positives, whatever they score, so their back, side and
+   close-up views are learned within seconds; every other box is a negative
+   (two boxes can't both be them). Blurred crops have no look (appearance.py),
+   so they're neither judged nor learned.
 
 After LOST_S without them it lets go: click them again.
 
@@ -54,18 +57,22 @@ Pure numpy, so the sim and the tests run without a camera or torch.
 """
 import numpy as np
 
-# Fitted 2026-12-11 with reid_compare.py on the realistic sim's crossing and
-# bystander runs, seed 0 (logs/reid_band.md): other people's 90th percentile
-# cosine to the click, and the person's own 10th. Refit on recorded real runs.
-COS_LO = 0.41
-COS_HI = 0.84
+# Fitted 2026-12-11 on the robot's own recorded follow sessions, labelled by
+# hand (runs/robot, three sessions): the best cosine of a box to the person's
+# learned looks was, for other people, 0.54 / 0.62 / 0.75 (10th / 50th / 90th
+# percentile, n=34) and for the person 0.71 / 0.89 / 0.96 (n=36). The tails
+# overlap. A sweep over those sessions (39 labelled frames with the person in
+# view, LOST_S 40 s as the app runs) found 0.62 / 0.85 the only band with no
+# frame on the wrong person: 28 right, 0 wrong, 8 lost (0.41 / 0.80: 31, 8, 1).
+# Losing them is safer than following someone else. Refit as more runs come in.
+COS_LO = 0.62
+COS_HI = 0.85
 ACCEPT = 0.6             # evidence for a number to become them
 KEEP = 0.3               # evidence for the number carrying them to keep them
 NOT_THEM = 0.05          # a box scoring under this in a frame is never them in that frame
 EVIDENCE = 0.6           # share of a number's evidence kept each frame
 FORGET_S = 3.0           # a number unseen this long loses its evidence
-CONFIDENT = 0.75         # a look scoring this much may become a positive ...
-DRIFT_COS = 0.6          # ... if it's this alike to the click
+CONFIDENT = 0.75         # a new number scoring this much takes over at once (renumbered)
 SAMPLE_EVERY_S = 0.5     # at most one sample per number this often; the classifier is refit as often
 POS_MAX = 200            # positives kept (the click stays for good)
 NEG_MAX = 400            # negatives kept
@@ -138,6 +145,7 @@ class TargetLock:
         self.negatives = []           # other people's looks seen with them
         self.evidence = {}            # track number -> (evidence, last seen)
         self.sampled = {}             # track number -> when it last gave a sample
+        self.trusted = False          # their number can be trusted: see update()
         self.w, self.b = None, 0.0    # the classifier, once trained
         self.fit_at = float("-inf")
         self.new_samples = False
@@ -160,6 +168,7 @@ class TargetLock:
         if look is not None:
             self.click = np.asarray(look, dtype=np.float64)
         self.evidence[self.track_id] = (1.0, now)
+        self.trusted = True               # the click says whose box it is
         for p in others:
             if p[0] != self.track_id and p[2] is not None and not boxes_overlap(p[1], self.box):
                 self.negatives.append(np.asarray(p[2], dtype=np.float64))
@@ -212,6 +221,12 @@ class TargetLock:
             return self.evidence[p[0]][0]
 
         possible = [p for p in whole if scores[id(p)] is None or scores[id(p)] >= NOT_THEM]
+        current = next((p for p in possible if p[0] == self.track_id), None)
+        if self.trusted and current is not None and not self._crowded(current, people):
+            # Nobody's box touches theirs, so the tracker can't have swapped
+            # numbers: their number is still them, however their looks score.
+            return self._take(current, scores, whole, people, before, now)
+        self.trusted = False
         if not possible:
             return None
         # Ties (two boxes nothing tells apart) go to the higher score, then the
@@ -229,21 +244,39 @@ class TargetLock:
                 chosen = current
         if chosen is None:
             return None
+        # Trusted again once their looks confirm it, on the same number with
+        # nobody touching their box.
+        self.trusted = (chosen[0] == self.track_id and ev(chosen) >= ACCEPT
+                        and not self._crowded(chosen, people))
+        return self._take(chosen, scores, whole, people, before, now)
 
+    def _parts(self, chosen, people):
+        """chosen and the boxes that are its parts (YOLO's extra boxes on their legs)."""
         where = grow(chosen[1], MEMBER_GROW)
         feet, height = chosen[1][3], chosen[1][3] - chosen[1][1]
-        parts = [chosen] + [p for p in people if p is not chosen and area(p[1]) < area(chosen[1])
-                            and inside(p[1], where) >= MEMBER_INSIDE
-                            and abs(p[1][3] - feet) <= PART_FEET * height
-                            and p[1][3] - p[1][1] <= PART_HEIGHT * height
-                            and area(p[1]) <= PART_AREA * area(chosen[1])]
+        return [chosen] + [p for p in people if p is not chosen and area(p[1]) < area(chosen[1])
+                           and inside(p[1], where) >= MEMBER_INSIDE
+                           and abs(p[1][3] - feet) <= PART_FEET * height
+                           and p[1][3] - p[1][1] <= PART_HEIGHT * height
+                           and area(p[1]) <= PART_AREA * area(chosen[1])]
+
+    def _crowded(self, chosen, people):
+        """Some box that isn't one of their parts touches theirs: when the
+        tracker can swap numbers, and when a crop can hold two people."""
+        parts = self._parts(chosen, people)
+        return any(p not in parts and boxes_overlap(p[1], chosen[1]) for p in people)
+
+    def _take(self, chosen, scores, whole, people, before, now):
+        """chosen is them this frame: their box, parts, the others' evidence, learning."""
+        parts = self._parts(chosen, people)
         self.track_id, self.seen_at, self.carrier = chosen[0], now, chosen[1]
         self.box = union([p[1] for p in parts])
         self.members = {p[0] for p in parts}
         for p in whole:                    # two boxes can't both be them: the rest scored 0
             if p is not chosen and p[0] not in self.members:
                 self.evidence[p[0]] = (EVIDENCE * before.get(p[0], 0.0), now)
-        self._learn(chosen, scores[id(chosen)], [p for p in whole if p is not chosen], parts, now)
+        if self.trusted:
+            self._learn(chosen, [p for p in whole if p not in parts], parts, now)
         return self.box
 
     # --- learning -------------------------------------------------------
@@ -251,24 +284,19 @@ class TargetLock:
     def _due(self, track_id, now):
         return now - self.sampled.get(track_id, float("-inf")) >= SAMPLE_EVERY_S
 
-    def _learn(self, chosen, score, others, parts, now):
-        others = [p for p in others if p not in parts]
-        crowded = any(boxes_overlap(p[1], chosen[1]) for p in others)
+    def _learn(self, chosen, others, parts, now):
+        """A frame where their number is trusted (nobody touches their box): their
+        looks and their parts' are positives, everyone else's negatives."""
         look = chosen[2]
-        sure = look is not None and score is not None and score >= CONFIDENT and not crowded
-        if (sure and self._due(chosen[0], now)
-                and (self.click is None or float(np.dot(look, self.click)) >= DRIFT_COS)):
-            self.positives = (self.positives + [np.asarray(look, dtype=np.float64)])[-POS_MAX:]
-            self.sampled[chosen[0]] = now
-            self.new_samples = True
-        if sure:                           # their leg boxes, in a frame where they're surely them
-            for p in parts[1:]:
-                if p[2] is not None and self._due(p[0], now):
-                    self.positives = (self.positives + [np.asarray(p[2], dtype=np.float64)])[-POS_MAX:]
-                    self.sampled[p[0]] = now
-                    self.new_samples = True
+        if look is not None and self.click is None:
+            self.click = np.asarray(look, dtype=np.float64)      # the clicked box was too blurred
+        for p in parts:
+            if p[2] is not None and self._due(p[0], now):
+                self.positives = (self.positives + [np.asarray(p[2], dtype=np.float64)])[-POS_MAX:]
+                self.sampled[p[0]] = now
+                self.new_samples = True
         for p in others:
-            if p[2] is not None and not boxes_overlap(p[1], chosen[1]) and self._due(p[0], now):
+            if p[2] is not None and self._due(p[0], now):
                 self.negatives = (self.negatives + [np.asarray(p[2], dtype=np.float64)])[-NEG_MAX:]
                 self.sampled[p[0]] = now
                 self.new_samples = True

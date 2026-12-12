@@ -19,6 +19,38 @@ def tailscale_ip():
         return "127.0.0.1"
 
 
+def exposure_command(index, exposure_ms, gain, mains_hz):
+    """The v4l2-ctl command that sets the camera's exposure.
+
+    exposure_ms None: the camera's own auto exposure. It picks long exposures
+    indoors, which smears everything whenever the robot turns or rocks (seen in
+    the recorded follow sessions, 2026-12-11). A number: fixed exposure that
+    long (the camera counts in steps of 100 us) with gain to make up the light.
+    mains_hz: 60 in the US, so fluorescent flicker doesn't band the picture.
+    """
+    controls = {"auto_exposure": 3} if exposure_ms is None else {
+        "auto_exposure": 1, "exposure_time_absolute": max(1, round(exposure_ms * 10)), "gain": gain}
+    controls["power_line_frequency"] = 2 if mains_hz == 60 else 1
+    return ["v4l2-ctl", "-d", f"/dev/video{index}",
+            "-c", ",".join(f"{k}={v}" for k, v in controls.items() if v is not None)]
+
+
+def set_exposure(index, exposure_ms, gain, mains_hz):
+    """Apply exposure_command(); says so and carries on if v4l2-ctl isn't there."""
+    cmd = exposure_command(index, exposure_ms, gain, mains_hz)
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f"Couldn't set the camera's exposure ({' '.join(cmd)}): {e}", flush=True)
+
+
+def frame_stats(frame):
+    """(brightness 0-255, sharpness) of a BGR frame, from every 4th pixel: what
+    the follow app logs, to check the exposure and gain."""
+    g = cv2.cvtColor(frame[::4, ::4], cv2.COLOR_BGR2GRAY)
+    return float(g.mean()), float(cv2.Laplacian(g, cv2.CV_64F).var())
+
+
 class Camera:
     """Reads the USB camera in a thread and keeps the newest frame."""
 
