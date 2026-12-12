@@ -68,6 +68,7 @@ from person import Sighting
 from platform_info import platform_info
 from record_run import tracked_boxes
 from rmp import limit_speed
+from robot_client import LATCHED, NO_MATCH, NO_ROBOT, NOBODY, PAGE_CLOSED, SEVERAL, UNCLEAR
 from run_files import FrameSaver, RunWriter
 from shirts import COLOURS, ShirtVotes
 from stack import Stack, StackConfig
@@ -108,9 +109,6 @@ STACK_LOST_S = 40.0                        # with the stack, TargetLock keeps th
 
 VOICE_FOLLOW_DISTANCE = 1.0                # m, the gap with --voice: at 0.5 m the camera sees only legs
 SIDES = ("left", "middle", "right")        # of the picture: as the robot sees it
-# Why a spoken "follow" did nothing (voice.py picks the words).
-NOBODY, NO_MATCH, SEVERAL, UNCLEAR = "nobody", "no_match", "several", "unclear"
-PAGE_CLOSED, NO_ROBOT, LATCHED = "page_closed", "no_robot", "latched"
 
 GREEN, ORANGE, WHITE, BLACK = (0, 200, 0), (0, 140, 255), (255, 255, 255), (0, 0, 0)
 
