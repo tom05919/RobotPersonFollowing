@@ -5,7 +5,8 @@ keeps predicting while they're hidden. Their filter is fed by a 3D LiDAR,
 cameras and an RF beacon. Ours is fed by:
 - the camera: TargetLock says which box is them, so its bearing is theirs;
 - the LiDAR's leg clusters (legs.py): the cluster at the camera's bearing gives
-  the range. Box height (geometry.py) is the fallback when no cluster matches;
+  the range, and only the range (the direction stays the camera's). Box height
+  (geometry.py) is the fallback when no cluster matches;
 - legs alone, while the camera doesn't have them (beside or behind the robot,
   or a lost box): the cluster nearest the prediction, if it's clearly theirs.
   That's the stand-in for the beacon.
@@ -77,6 +78,11 @@ def fuse(t, sighting, candidates):
     The candidate nearest the camera's bearing, within FUSE_BEARING plus their
     half-width, gives the range. With a box range, candidates far from it are
     skipped and the rest are ranked by bearing and range together.
+
+    The direction stays the camera's. On the robot (2026-12-11) the LiDAR saw
+    one person standing still as two clusters 0.43 m apart (their legs, not
+    paired), and taking a cluster's direction made them hop sideways between
+    the two while the camera's bearing held to 0.2 deg.
     """
     best, best_cost = None, math.inf
     for i, c in enumerate(candidates or ()):
@@ -97,7 +103,7 @@ def fuse(t, sighting, candidates):
     like = 0.0 if sighting.likeness is None else float(sighting.likeness)
     if best is not None:
         c = candidates[best]
-        return Detection(t, c.bearing, c.range, "legs", sighting.track_id, like), best
+        return Detection(t, sighting.bearing, c.range, "legs", sighting.track_id, like), best
     if sighting.box_range is not None:
         return Detection(t, sighting.bearing, sighting.box_range, "box", sighting.track_id, like), None
     return Detection(t, sighting.bearing, None, None, sighting.track_id, like), None
@@ -267,8 +273,9 @@ class PersonTracker:
                 c = pieces[i]
                 if i < len(free):
                     free.pop(i)
-                sigma = LEGS_SIGMA if c.legs == 2 else ONE_LEG_SIGMA
-                used = self._measure(t, pose, det.bearing, det.range, sigma, sigma, True)
+                sigma_r = LEGS_SIGMA if c.legs == 2 else ONE_LEG_SIGMA
+                sigma_t = det.range * CAMERA_BEARING_SIGMA
+                used = self._measure(t, pose, det.bearing, det.range, sigma_r, sigma_t, True)
                 self.legs_at = t
                 if raw_box:
                     lo, hi = BOX_SCALE_LIMITS

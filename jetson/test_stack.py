@@ -143,7 +143,7 @@ class TestStack(unittest.TestCase):
                 if with_beacon and k % 2 == 0:
                     s.beacon(t, pose, 0.0, math.radians(3))
                 s.update(t, pose, 0.05, frame=True, target=None)
-            return s.estimate.position_sigma
+            return math.sqrt(s.estimate.cov[1][1])     # across the line of sight: what a bearing tightens
         self.assertLess(hidden_sigma(True), hidden_sigma(False))
 
     def test_bad_condition(self):
