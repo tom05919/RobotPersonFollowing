@@ -37,7 +37,7 @@ SAMPLE = (32, 32)                    # the shirt is shrunk to this first: fast, 
 READINGS, MIN_READINGS = 8, 3        # pictures averaged per track, and needed before it counts
 FORGET_S = 2.0                       # a track unseen this long is forgotten (numbers get reused)
 MIN_SHARE = 0.35                     # share of the shirt a colour must cover to be "their" colour
-CLEAR_LEAD = 0.20                    # ... and someone this far behind the best match isn't one
+MOSTLY = 0.50                        # if anyone's shirt is more than this much of it, only those count
 
 # OpenCV's 8-bit HSV: hue 0-179 (2 degrees a step), saturation and value 0-255.
 # Limits set 2026-12-11 on the preview pictures of the 40 Rocketbox adults
@@ -153,8 +153,9 @@ class ShirtVotes:
         return best if shares[best] >= MIN_SHARE else None
 
     def wearing(self, colour, track_ids):
-        """Which of track_ids wear colour, best first: those it covers MIN_SHARE
-        of, less anyone clearly (CLEAR_LEAD) behind the best."""
+        """Which of track_ids wear colour, best first: everyone whose shirt is MOSTLY
+        that, or failing them, those it covers MIN_SHARE of."""
         got = [(shares[colour], i) for i in track_ids if (shares := self.shares(i)) is not None]
         got = sorted((g for g in got if g[0] >= MIN_SHARE), reverse=True)
-        return [i for share, i in got if got[0][0] - share < CLEAR_LEAD]
+        mostly = [g for g in got if g[0] >= MOSTLY]
+        return [i for _, i in mostly or got]

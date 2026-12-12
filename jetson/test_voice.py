@@ -77,7 +77,10 @@ class FakeModel:
 
 class FakeMouth:
     def __init__(self):
-        self.said, self.hushed, self.talking = [], 0, False
+        self.said, self.hushed, self.talking, self.own_stop = [], 0, False, False
+
+    def sounds_like_stop(self):
+        return self.own_stop
 
     def say(self, text):
         self.said.append(text)
@@ -361,7 +364,14 @@ class TestRemarks(ConversationCase):
         self.assertEqual(len(self.mouth.said), 1)
 
 
+class FakeSelfCheck:
+    def times(self, samples, rate):
+        return [0.2] if "stairs" in samples else []
+
+
 class FakeVoice:
+    rate = 22050
+
     def speak(self, text):
         if text == "bad":
             raise RuntimeError("no such sound")
@@ -389,7 +399,7 @@ class TestMouth(unittest.TestCase):
         quiet = redirect_stdout(io.StringIO())
         quiet.__enter__()
         self.addCleanup(quiet.__exit__, None, None, None)
-        self.mouth = voice.Mouth(FakeVoice(), self.speaker)
+        self.mouth = voice.Mouth(FakeVoice(), self.speaker, FakeSelfCheck())
 
     def until(self, condition):
         end = time.monotonic() + 2
@@ -405,6 +415,15 @@ class TestMouth(unittest.TestCase):
         self.until(lambda: self.speaker.played == ["one", "two"])
         self.assertTrue(self.mouth.talking)
         self.until(lambda: not self.mouth.talking)
+
+    def test_knows_when_it_sounds_like_stop_itself(self):
+        self.speaker.gate.clear()
+        self.mouth.say("stairs")
+        self.until(self.mouth.sounds_like_stop)
+        self.mouth.hush()
+        self.mouth.say("hello")
+        self.until(lambda: not self.mouth.like_stop)
+        self.assertFalse(self.mouth.sounds_like_stop())
 
     def test_hush_cuts_it_off_and_drops_the_rest(self):
         self.speaker.gate.clear()
@@ -428,7 +447,7 @@ class TestMouth(unittest.TestCase):
 class TestListen(unittest.TestCase):
     """Blocks are numbers here: 9 is "stop", 5 ends a sentence, 1 is someone talking."""
 
-    def listen(self, blocks, talking=()):
+    def listen(self, blocks, talking=(), own_stop=False):
         events, mouth, heard = [], FakeMouth(), queue.Queue()
 
         class Ears:
@@ -457,7 +476,7 @@ class TestListen(unittest.TestCase):
 
         def source():
             for i, block in enumerate(blocks):
-                mouth.talking = i in talking
+                mouth.talking, mouth.own_stop = i in talking, own_stop
                 yield block
 
         with redirect_stdout(io.StringIO()):
@@ -475,6 +494,9 @@ class TestListen(unittest.TestCase):
         events, heard, _ = self.listen([5, 9, 5], talking={0, 1, 2})
         self.assertIn("stop", events)
         self.assertTrue(heard.empty())
+
+    def test_its_own_stop_is_not_an_order(self):
+        self.assertNotIn("stop", self.listen([9], talking={0}, own_stop=True)[0])
 
     def test_knows_when_someone_is_talking(self):
         self.assertTrue(self.listen([0, 1])[2].someone_talking)

@@ -35,6 +35,12 @@ AXLE_HEIGHT = 0.0335             # the chassis origin (sim/balance_car.xml)
 JPEG_QUALITY = 85                # the camera streams MJPEG
 STEP_HZ = 0.9                    # strides a second, as sim_world.py's legs
 AVATAR_GROUP = 4
+# How MuJoCo reads the clothes' colours. "auto" turns them to linear light and never
+# back, so they come out too dark and too strong: a pink shirt of saturation 118
+# is drawn at 185, like a red one; TRUE_COLOURS draws it at 115 (2026-12-12).
+# target_lock.py's thresholds were fitted on "auto" pictures, so that stays the
+# default; run_voice.py, which goes by shirt colours, uses the true ones.
+TEXTURE_COLOURS, TRUE_COLOURS = "auto", "linear"
 PARK = (0.0, 0.0, -20.0)         # where unused poses wait, under the floor
 
 
@@ -62,7 +68,8 @@ def mjcf(scene):
         for mat in info["materials"]:
             tex = info["textures"].get(mat)
             if tex:
-                assets.append(f'<texture name="{name}_{mat}" type="2d" file="{d / tex}"/>')
+                assets.append(f'<texture name="{name}_{mat}" type="2d" colorspace="{TEXTURE_COLOURS}" '
+                              f'file="{d / tex}"/>')
                 assets.append(f'<material name="{name}_{mat}" texture="{name}_{mat}" specular="0.1" shininess="0.1"/>')
             else:
                 assets.append(f'<material name="{name}_{mat}" rgba=".3 .25 .2 1"/>')

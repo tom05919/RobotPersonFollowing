@@ -89,9 +89,9 @@ class LidarFeed:
         return self.world.scans[-1] if self.world.scans else None
 
 
-def make_app(world, appearance=None):
+def make_app(world, appearance=None, voice=False):
     """A Follower set up as on the robot with --controller stack --condition 5,
-    telling people apart by appearance (an appearance.OSNet)."""
+    telling people apart by appearance (an appearance.OSNet). voice: as with --voice."""
     world.advance(0.2)                             # a few telemetry rows and a scan first
     row = world.rows[-1]
     # The firmware's angle when the chassis (and the LiDAR on it) is level:
@@ -100,7 +100,7 @@ def make_app(world, appearance=None):
     args = types.SimpleNamespace(
         dry_run=False, port=None, hfov=sc.HFOV_DEG, cam_height=sc.HEIGHT, pitch=sc.PITCH_DEG,
         controller="stack", condition=5, lidar=LidarFeed(world), lidar_height=SIM_LIDAR_HEIGHT,
-        lidar_x=0.0, level_pitch=level, calib=None, topdown_log=None, appearance=appearance)
+        lidar_x=0.0, level_pitch=level, calib=None, topdown_log=None, appearance=appearance, voice=voice)
     target_lock.LOST_S = fp.STACK_LOST_S           # as main() does with the stack
     app = fp.Follower(args)
     app.clock = lambda: world.t
@@ -109,13 +109,16 @@ def make_app(world, appearance=None):
     return app
 
 
-def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None):
+def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None, talk=None):
     """One scene with the app. run_dir: also save the run there (frames, boxes,
-    lock.csv, labels.csv). osnet: an appearance.OSNet to reuse (else one on the CPU)."""
+    lock.csv, labels.csv). osnet: an appearance.OSNet to reuse (else one on the CPU).
+    talk: a run_voice.Talk, which tells the app who to follow instead of a click."""
     from ultralytics import YOLO
-    scene = EXTRA.get(scene_name) or sw.SCENES[scene_name]
+    scene = talk.scene if talk else EXTRA.get(scene_name) or sw.SCENES[scene_name]
     world = sw.SimWorld(scene, seed=seed, camera="render")
-    app = make_app(world, osnet or OSNet(device="cpu"))
+    app = make_app(world, osnet or OSNet(device="cpu"), voice=talk is not None)
+    if talk:
+        talk.start(app, world)
     saved = RunWriter(run_dir, {"frame_size": [sc.W, sc.H], "scene": scene_name, "seed": seed,
                                 "look": "osnet", "recorded_by": "sim/run_app.py --record-run"}) \
         if run_dir is not None else None
@@ -131,6 +134,8 @@ def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None)
     while world.t < scene.seconds - 1e-9:
         world.advance(CONTROL_DT)
         t = world.t
+        if talk:
+            talk.advance(t)
         for f in world.frames[len(truth_of):]:
             truth_of[round(f[0], 6)] = f[2]
         while world.images:
@@ -146,10 +151,14 @@ def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None)
             looks = app.appearance.looks(image, [b for _, b in boxes])
             people = [(i, b, lk) for (i, b), lk in zip(boxes, looks)]
             app.status()                            # the page polls
+            if talk:
+                app.see_shirts(image, people, t)
             app.step(frame_id, t, people, sc.W, sc.H, 1 / sw.CAMERA_FPS, sw.CAMERA_FPS, tilt)
             step_s.append(time.perf_counter() - t0)
             in_sight = any(i == 0 and s for i, s, _, _ in truth_of.get(round(taken, 6), ()))
-            if not clicked and in_sight and tries < 50:
+            if talk:
+                talk.saw(t, person_in_box(world, app.view["box"], taken))
+            elif not clicked and in_sight and tries < 50:
                 tries += 1
                 x, y, _, _ = scene.people[0].state(taken)
                 u, v = world.camera.project([[x, y, 1.1]])
@@ -173,8 +182,10 @@ def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None)
                     if np.isfinite(u[0]) and 0 <= u[0] < sc.W and 0 <= v[0] < sc.H:
                         labels[frame_id] = (float(u[0]), float(v[0]))
             if video:
-                video.add(fp.draw(image.copy(), app.shown, app.view, app.follow),
-                          topdown(app.feed.latest(), scene, world, t, app))
+                shown = fp.draw(image.copy(), app.shown, app.view, app.follow)
+                if talk:
+                    talk.caption(shown, t)
+                video.add(shown, topdown(app.feed.latest(), scene, world, t, app))
         est = app.stack.estimate
         estimates.append((t, *(est.xy if est is not None else (math.nan, math.nan))))
         if world.fallen():
@@ -196,6 +207,24 @@ def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None)
 
 # ---- recording ------------------------------------------------------------------
 
+def person_in_box(world, box, taken):
+    """Which person (truth) the app's box covers most of, in a picture taken then. None: no one."""
+    on, best = None, 0.0
+    for i, r in enumerate(world.scene.people if box is not None else ()):
+        x, y, _, _ = r.state(taken)
+        u, v = world.camera.project([[x, y, 0.0], [x, y, 1.75]])
+        if not np.all(np.isfinite(u)):
+            continue
+        half = 0.25 * abs(v[0] - v[1]) / 1.75
+        tb = (min(u) - half, min(v), max(u) + half, max(v))
+        w = min(box[2], tb[2]) - max(box[0], tb[0])
+        h = min(box[3], tb[3]) - max(box[1], tb[1])
+        cover = w * h / max((box[2] - box[0]) * (box[3] - box[1]), 1.0) if w > 0 and h > 0 else 0.0
+        if cover > best:
+            best, on = cover, i
+    return on
+
+
 class FrameLog:
     """The app's own per-frame log (follow_person.LOG_COLUMNS, as on the robot),
     plus the truth: where each person and the robot really are, which person
@@ -213,30 +242,15 @@ class FrameLog:
                           + [f"p{i}_{c}" for i in range(n) for c in ("x", "y")] + ["tracks"])
 
     def add(self, app, world, t, taken, people):
-        st, cam = app.stack, world.camera
+        st = app.stack
         det = st.tracker.detection if st is not None else None
-        box = app.view["box"]
-        on = None
-        if box is not None:                     # which person the app's box covers most of
-            best = 0.0
-            for i, r in enumerate(world.scene.people):
-                x, y, _, _ = r.state(taken)
-                u, v = cam.project([[x, y, 0.0], [x, y, 1.75]])
-                if not np.all(np.isfinite(u)):
-                    continue
-                half = 0.25 * abs(v[0] - v[1]) / 1.75
-                tb = (min(u) - half, min(v), max(u) + half, max(v))
-                w = min(box[2], tb[2]) - max(box[0], tb[0])
-                h = min(box[3], tb[3]) - max(box[1], tb[1])
-                cover = w * h / max((box[2] - box[0]) * (box[3] - box[1]), 1.0) if w > 0 and h > 0 else 0.0
-                if cover > best:
-                    best, on = cover, i
         pose = world.pose()
         truth = [f"{c:.3f}" for r in world.scene.people for c in r.state(t)[:2]]
         tracks = ";".join(f"{i}:{int(b[0])},{int(b[1])},{int(b[2])},{int(b[3])}" for i, b, _ in people)
         self.csv.writerow(app.log_row(t) + [f"{taken:.3f}", det.range_source if det else None,
                           f"{det.range:.2f}" if det is not None and det.range is not None else None,
-                          ",".join(map(str, sorted(app.target.members))), on,
+                          ",".join(map(str, sorted(app.target.members))),
+                          person_in_box(world, app.view["box"], taken),
                           f"{pose.x:.3f}", f"{pose.y:.3f}", f"{math.degrees(pose.heading):.1f}"]
                           + truth + [tracks])
 

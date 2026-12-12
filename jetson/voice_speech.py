@@ -36,9 +36,9 @@ def _model(folder, name):
 
 class Volume:
     """Turns the microphone up until the background noise is at a set level, but never
-    so far that voices clip. The detector and the stop word need it: over 30 times'
-    range of loudness, with noise 25 to 8 dB below the voice, they hear 60 of 60
-    sentences and 6 of 6 stops with it; without, as few as 54 and 4 (2026-12-12)."""
+    so far that voices clip. The detector needs it: over 30 times' range of loudness,
+    with noise 25 to 8 dB below the voice, it finds 60 of 60
+    sentences with it; without, as few as 54 (2026-12-12)."""
     NOISE, MOST, PEAK = 0.05, 20.0, 0.9      # the background's level; the most it turns up; the loudest sample
     REMEMBER = 50                            # blocks (5 s)
     QUIET_SHARE = 20                         # %: the background is what the quietest blocks hold
@@ -100,35 +100,72 @@ class StopWord:
     """A 3 M keyword model that only knows "stop". It runs all the time, also while
     the robot talks, and hears it as it's said: no waiting for the sentence to end.
 
-    Set to miss as few as possible. The price: "step" and "top" set it off now and
-    then, which only makes the robot stay put. It can't do magic: 48 of 54 heard
-    with the robot silent, 44 with its voice half as loud at the microphone as the
-    person's, 17 when as loud, 2 when twice as loud (2026-12-12). So the follow page
-    with its Stop button stays open, and an echo-cancelling speakerphone would help. "halt", "freeze", "go away" and the rest
-    go through the transcriber (voice_mind.parse_command).
+    The model starts over after 1.5 s of silence and is deaf for a moment each time:
+    a "stop" at that moment was heard 38 % of the time. So LISTENERS of them run,
+    starting over in turn: 98 % heard, 94 % at the worst moment (2026-12-12, 11
+    synthetic voices). "step" and "start" set it off now and then, which only makes
+    the robot stay put. "halt", "freeze", "go away" and the rest go through the
+    transcriber (voice_mind.parse_command).
+
+    It can't do magic over the robot's own voice: about 3 in 4 heard with that half as
+    loud at the microphone as the person's, 1 in 3 when as loud. So the follow page
+    with its Stop button stays open, and an echo-cancelling speakerphone would help.
     """
     FOLDER = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
     PART = "{}-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
-    THRESHOLD, BOOST = 0.05, 2.5
+    THRESHOLD, BOOST = 0.2, 1.5
+    LISTENERS, START_OVER_S = 3, 1.5
 
-    def __init__(self, models=MODELS):
+    def __init__(self, models=MODELS, threshold=THRESHOLD, boost=BOOST):
         import sherpa_onnx
         folder = Path(models) / self.FOLDER
         self.spotter = sherpa_onnx.KeywordSpotter(
             tokens=_model(folder, "tokens.txt"), keywords_file=str(STOP_WORD_FILE), num_threads=1,
-            keywords_threshold=self.THRESHOLD, keywords_score=self.BOOST,
+            keywords_threshold=threshold, keywords_score=boost,
             **{part: _model(folder, self.PART.format(part)) for part in ("encoder", "decoder", "joiner")})
-        self.stream = self.spotter.create_stream()
+        self.reset()
+
+    def reset(self):
+        self.streams = [self.spotter.create_stream() for _ in range(self.LISTENERS)]
+        self.ages = [i * self.START_OVER_S / self.LISTENERS for i in range(self.LISTENERS)]     # s
 
     def feed(self, samples):
-        self.stream.accept_waveform(RATE, samples)
         heard = False
-        while self.spotter.is_ready(self.stream):
-            self.spotter.decode_stream(self.stream)
-            if self.spotter.get_result(self.stream):
-                heard = True
-                self.spotter.reset_stream(self.stream)
+        for i in range(self.LISTENERS):
+            if self.ages[i] >= self.START_OVER_S - 1e-6:
+                self.streams[i], self.ages[i] = self.spotter.create_stream(), 0.0
+            self.ages[i] += len(samples) / RATE
+            heard |= self._heard(self.streams[i], samples)
+        if heard:
+            self.reset()             # once for each time it's said
         return heard
+
+    def _heard(self, stream, samples):
+        stream.accept_waveform(RATE, samples)
+        while self.spotter.is_ready(stream):
+            self.spotter.decode_stream(stream)
+            if self.spotter.get_result(stream):
+                return True
+        return False
+
+
+class SelfCheck:
+    """Where the robot's own words could be taken for "stop", found before it says
+    them by a much more sensitive StopWord. Of 426 lines said, 5 set off its stop
+    word, and this saw all 5 coming; it flags 3 % of the time it talks (2026-12-12)."""
+    THRESHOLD, BOOST = 0.05, 2.5
+    BLOCK = RATE // 10
+    AFTER_S = 0.5                    # the model needs to hear a little past the word
+
+    def __init__(self, models=MODELS):
+        self.stop_word = StopWord(models, self.THRESHOLD, self.BOOST)
+
+    def times(self, samples, rate):
+        """[s into the samples, ...]"""
+        x = np.concatenate([resample(samples, rate), np.zeros(int(self.AFTER_S * RATE), np.float32)])
+        self.stop_word.reset()
+        return [(i + self.BLOCK) / RATE for i in range(0, len(x), self.BLOCK)
+                if self.stop_word.feed(x[i:i + self.BLOCK])]
 
 
 class Transcriber:
@@ -238,6 +275,5 @@ class Voice:
 
 
 def resample(samples, rate, to=RATE):
-    """For the tests and the simulator, where a voice is heard without a room between."""
     n = int(len(samples) * to / rate)
     return np.interp(np.linspace(0, len(samples) - 1, n), np.arange(len(samples)), samples).astype(np.float32)

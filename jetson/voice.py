@@ -25,7 +25,7 @@ from pathlib import Path
 from robot_client import (NO_MATCH, NOBODY, SEVERAL, UNCLEAR, RobotClient, RobotError)
 from voice_mind import (ADRIFT, ASK_WHO, AWAKE, CUT_OFF, FOUND, GAVE_UP, GONE, HELD, LOST, MAYBE, PICKED, SORRY,
                         STOP, STOPPED, WHO, Command, LanguageModel, Lines, ModelError, Watcher, parse_command, upset)
-from voice_speech import RATE, Detector, StopWord, Transcriber, Voice, Volume
+from voice_speech import RATE, Detector, SelfCheck, StopWord, Transcriber, Voice, Volume
 
 ROBOT_URL = "http://127.0.0.1:8000"
 LLM_URL = "http://127.0.0.1:8080"
@@ -36,6 +36,7 @@ ANSWER_S = 12.0                      # "the left one, or the right one?": a bare
 REMARK_GAP_S = 12.0                  # between remarks nobody asked for
 OWN_STOP_S = 3.0                     # follow going off this soon after a stop is our own doing
 ECHO_S = 0.25                        # after it falls silent, the room still holds its voice
+OWN_WORD_S = 0.7                     # a "stop" this close to where its own words sound like one is its own
 REMEMBERED = 8                       # exchanges kept
 STILL_LOOKING = (NOBODY, NO_MATCH, UNCLEAR)      # reasons that may pass in a moment
 STANDING_STILL = {"following": False, "locked": False, "seen": False, "shirt": None,
@@ -49,8 +50,9 @@ def say_log(who, text):
 class Mouth:
     """Says one sentence after another, on its own thread."""
 
-    def __init__(self, voice, speaker, clock=time.monotonic):
-        self.voice, self.speaker, self.clock = voice, speaker, clock
+    def __init__(self, voice, speaker, self_check, clock=time.monotonic):
+        self.voice, self.speaker, self.self_check, self.clock = voice, speaker, self_check, clock
+        self.like_stop = []          # when what it's saying sounds like "stop"
         self.sentences = queue.Queue()
         self.turn = 0                # hush() starts a new one: sentences from older turns aren't said
         self.unsaid = 0
@@ -66,6 +68,10 @@ class Mouth:
     def hush(self):
         self.turn += 1
 
+    def sounds_like_stop(self):
+        """What it's saying just now does: a "stop" heard now is its own voice."""
+        return any(abs(self.clock() - t) <= OWN_WORD_S for t in self.like_stop)
+
     @property
     def talking(self):
         """Or about to, or its voice is still in the room."""
@@ -78,6 +84,8 @@ class Mouth:
                 if turn == self.turn:
                     say_log("robot", text)
                     samples = self.voice.speak(text)
+                    times = self.self_check.times(samples, self.voice.rate)
+                    self.like_stop = [self.clock() + t for t in times]
                     self.speaker.play(samples, still_wanted=lambda: turn == self.turn)
             except Exception as e:           # whatever the voice does, the robot must go on listening
                 say_log("voice failed", repr(e))
@@ -256,7 +264,7 @@ def listen(blocks, volume, detector, stop_word, mouth, conversation, heard, cloc
     for the models, so a stop gets through while one is thinking."""
     for block in blocks:
         block = volume.feed(block)
-        if stop_word.feed(block):
+        if stop_word.feed(block) and not mouth.sounds_like_stop():
             say_log("heard", "stop")
             conversation.stop_now()
         if mouth.talking:
@@ -295,7 +303,7 @@ def main():
             say_log("microphone", e)
 
     with Speaker(voice.rate, args.speaker) as speaker, Microphone(RATE, args.microphone) as microphone:
-        mouth = Mouth(voice, speaker)
+        mouth = Mouth(voice, speaker, SelfCheck())
         conversation = Conversation(robot, LanguageModel(args.llm), mouth)
         ears = threading.Thread(target=run_ears, daemon=True, args=(
             microphone, Volume(), Detector(), StopWord(), mouth, conversation, heard))

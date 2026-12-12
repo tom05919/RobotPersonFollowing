@@ -159,6 +159,13 @@ class TestShirtVotes(unittest.TestCase):
         self.look([(1, self.RED, PAINT["red"]), (2, self.BLUE, (40, 30, 150))], times=3)
         self.assertEqual(sorted(self.votes.wearing("red", [1, 2])), [1, 2])
 
+    def test_a_red_jacket_with_a_zip_is_red_too(self):
+        """The sim's two red shirts read 99 % and 75 % red. Both are: it has to ask which."""
+        none = {c: 0.0 for c in shirts.COLOURS}
+        self.votes.readings = {1: [(self.t, {**none, "red": 0.99})] * 3,
+                               2: [(self.t, {**none, "red": 0.75, "black": 0.2})] * 3}
+        self.assertEqual(self.votes.wearing("red", [1, 2]), [1, 2])
+
     def test_a_red_stripe_loses_to_a_red_shirt(self):
         """Someone partly in red must not make "the red shirt" ambiguous."""
         self.look([(1, self.RED, PAINT["red"]), (2, self.BLUE, PAINT["blue"])], times=3)

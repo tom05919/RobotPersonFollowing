@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import numpy as np
     import voice_speech as vs
+    from voice import OWN_WORD_S
 except ImportError:
     np = None
 try:
@@ -229,12 +230,10 @@ class TestStopWord(unittest.TestCase):
         cls.person, cls.voice = Person(), vs.Voice()
 
     def spotted(self, samples):
-        """When "stop" was heard, s into the samples, or None."""
+        """Every time "stop" was heard, s into the samples."""
         volume, spotter = vs.Volume(), vs.StopWord()
-        for i, block in enumerate(blocks(samples)):
-            if spotter.feed(volume.feed(block)):
-                return (i + 1) * BLOCK / vs.RATE
-        return None
+        return [(i + 1) * BLOCK / vs.RATE for i, block in enumerate(blocks(samples))
+                if spotter.feed(volume.feed(block))]
 
     def robot(self, text):
         return vs.resample(self.voice.speak(text), self.voice.rate)
@@ -244,9 +243,19 @@ class TestStopWord(unittest.TestCase):
             for text in ("Stop following me right now please robot.", "Please stop."):
                 with self.subTest(text, who=who):
                     said = self.person.say(text, who)
-                    at = self.spotted(np.concatenate([quiet(0.5), said, quiet(1.0)]))
-                    self.assertIsNotNone(at)
-                    self.assertLess(at, 0.5 + len(said) / vs.RATE + 0.6)
+                    heard = self.spotted(np.concatenate([quiet(0.5), said, quiet(1.0)]))
+                    self.assertTrue(heard)
+                    self.assertLess(heard[0], 0.5 + len(said) / vs.RATE + 0.6)
+
+    def test_heard_whenever_it_is_said(self):
+        """One keyword model is deaf for a moment after every 1.5 s of silence."""
+        heard = {}
+        for who in PEOPLE:
+            said = self.person.say("Stop!", who)
+            for tenths in range(8, 26):
+                heard[who, tenths / 10] = bool(self.spotted(np.concatenate([quiet(tenths / 10), said, quiet(1.0)])))
+        missed = [when for when, ok in heard.items() if not ok]
+        self.assertLessEqual(len(missed) / len(heard), 0.1, f"missed after (who, s of quiet): {missed}")
 
     def test_heard_over_the_robot(self):
         """With its voice a quarter as loud at its microphone as the person's."""
@@ -257,20 +266,26 @@ class TestStopWord(unittest.TestCase):
                 n = min(len(both), len(robot))
                 loudness = [x[np.abs(x) > 0.01].std() for x in (both, robot)]
                 both[:n] += 0.25 * robot[:n] * loudness[0] / loudness[1]
-                self.assertIsNotNone(self.spotted(both))
+                self.assertTrue(self.spotted(both))
 
-    def test_the_robot_never_sets_itself_off(self):
+    def test_the_robot_never_stops_itself(self):
+        """Whatever in its own lines sets off the stop word, the self-check saw coming."""
+        check, before = vs.SelfCheck(), 1.0
         for line in [ln for kind in LINES.values() for ln in kind]:
             with self.subTest(line):
-                said = self.robot(line.format(shirt="red", count="two"))
-                self.assertIsNone(self.spotted(np.concatenate([quiet(0.3), said, quiet(0.5)])))
+                said = self.voice.speak(line.format(shirt="red", count="two"))
+                expected = [before + t for t in check.times(said, self.voice.rate)]
+                said = vs.resample(said, self.voice.rate)
+                room = np.concatenate([quiet(before), said, quiet(0.5)])
+                for heard in self.spotted(room + noise(len(room), said, 15)):
+                    self.assertTrue(any(abs(heard - t) <= OWN_WORD_S for t in expected), (heard, expected))
 
     def test_ordinary_talk(self):
         for text in ("Follow the person in the red shirt.", "Why are you following me?",
                      "Hello, who are you and where did you come from?"):
             for who in PEOPLE:
                 with self.subTest(text, who=who):
-                    self.assertIsNone(self.spotted(np.concatenate([quiet(0.5), self.person.say(text, who), quiet(1)])))
+                    self.assertFalse(self.spotted(np.concatenate([quiet(0.5), self.person.say(text, who), quiet(1)])))
 
 
 if __name__ == "__main__":
