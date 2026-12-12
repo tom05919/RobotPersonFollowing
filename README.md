@@ -346,7 +346,7 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
 | `jetson/odometry.py` | `Odometry`: pose (x, y, heading, pitch) from the telemetry's encoders and turn gyro; `pose_at(t)` for deskewing scans |
 | `jetson/square_test.py` | Drives a 2 m square by odometry; how far from the start it really ends is the odometry's error (`--sim` for the sim) |
-| `jetson/follow_person.py` | Click a person in the browser, the robot follows them. `--controller stack --condition 2-5` runs the following-and-search stack; the default is today's direct following. `--record` saves each follow session to `runs/` |
+| `jetson/follow_person.py` | Click a person in the browser, the robot follows them. `--controller stack --condition 2-5` runs the following-and-search stack; the default is today's direct following. `--record` saves each follow session to `runs/`, `--record-world` the top-down view every frame. The frame log in `logs/` times each step (`ms_*` columns) |
 | `jetson/target_lock.py` | Who the clicked person is, by looks only: OSNet looks, an online classifier of them against the people around them (refit every 0.5 s), evidence per track number. No position |
 | `jetson/appearance.py` | OSNet-AIN x1.0 looks (512 numbers per box). On the Jetson's GPU: BatchNorm folded, fp16, CUDA graphs: about 6 ms for 1 person, 17 ms for 4. Needs `models/osnet_ain_x1_0_msmt17.pth` (where from: `docs/superpowers/specs/2026-12-11-osnet-look-design.md`; `jetson/osnet_ain.py` is the model, copied from the authors) |
 | `jetson/stack.py` | The whole following-and-search stack in one object: scan cleanup, legs, person filter, map, goal, A*, RMPs, safety gate. `make_controller(condition)` for the sim and the evaluation |
@@ -355,6 +355,7 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/camera_lidar_calib.py` | Fits the camera's position, yaw and field of view against the LD19 from a person standing at a few spots; saves `calib/camera_lidar.json` |
 | `jetson/topdown.py` | Top-down view data (scan, map, person estimate, route, goal) and its `/world` endpoint; drawn by `topdown.js` on the follow page or `/topdown` |
 | `jetson/topdown_replay.py` | Play a recorded top-down log in the browser, a sim scene run (`--sim RUN.npz`), or `--demo` |
+| `jetson/nav_replay.py` | Replay a top-down log (`follow_person.py --record-world`) through a fresh map and the navigator: the command it would send at given times. `--drop-rear` leaves out the robot's own body |
 | `jetson/setup/ch341.sh` | Builds/installs the USB driver the Jetson lacks for the robot's CH340 chip |
 | `jetson/record_run.py` | Record a real run (frames, tracked boxes, telemetry) into `~/carlab/runs/<name>/` (`run_files.py`: the format) |
 | `jetson/label_run.py` | On the Mac: click who the target is every few frames of a run |

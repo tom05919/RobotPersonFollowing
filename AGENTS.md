@@ -12,17 +12,17 @@ when they're lost, and drive around obstacles, all without a beacon. The plan,
 with stages, pass checks and the evaluation, is
 `docs/superpowers/specs/2026-12-02-beacon-free-following-and-search-plan.md`.
 
-## Where it stands (2026-12-02)
+## Where it stands (2026-12-11)
 
 | Part | State |
 |---|---|
 | Balance with the Jetson and camera on | Works on the robot. Gains in `firmware/APP/mode/app_mode.c` (Normal), dead zone in `APP/app_motor.c`. The story is in `docs/2026-12-01-balance-sim-to-real.md` |
 | Jetson drives the robot (`$V` commands), click-to-follow at 0.5 m | Works on the robot: `jetson/follow_person.py`, default `--controller direct` |
-| Following-and-search stack, W0-W13 | Merged. Unit-tested and run in the sim only, never on the robot. Covers: LD19 driver, scan cleanup, legs, person filter, grid, A*, RMPs, goals, frontier search, safety gate, top-down view, sim scenes, evaluation (`jetson/stack.py` ties them together) |
+| Following-and-search stack, W0-W13 | Merged. On the robot since 2026-12-11 (`--controller stack --condition 5`), and not working well yet: it spins at Follow start, turns its back on a person closer than 1.2 m, and chases a runaway estimate when it loses them up close. Causes, data and fixes to make: `docs/2026-12-11-following-on-the-robot.md`. Covers: LD19 driver, scan cleanup, legs, person filter, grid, A*, RMPs, goals, frontier search, safety gate, top-down view, sim scenes, evaluation (`jetson/stack.py` ties them together) |
 | Firmware ultrasonic stop (`firmware/APP/ultra_guard.c`) | Merged, not flashed, bench test not done |
 | W9 perception tools (run recorder, TensorRT timing, camera field of view) | Merged, not run on the Jetson yet |
-| Who the person is (`target_lock.py`) | Branch `osnet-look`, 2026-12-11: by OSNet looks only (colour removed), with an online classifier and evidence per track number. Sim 15/15. OSNet 17 ms for 4 people on the Jetson. Not run on the robot yet. Thresholds fitted on the sim: refit on recorded runs (`--record`, `label_run.py`, `reid_compare.py`) |
-| LD19 LiDAR | On its way, not here yet |
+| Who the person is (`target_lock.py`) | On main, 2026-12-11: by OSNet looks only (colour removed), with an online classifier and evidence per track number. Sim 15/15. On the robot since 2026-12-11; cosine band refit on three labelled real sessions (0.62 / 0.85). OSNet costs about 23 ms a frame, which slowed the loop from 8.3 to 6 Hz |
+| LD19 LiDAR | Mounted and in use. Its height, offset and blind wedge are not measured; it sees the robot's own body behind it (finding 1 of the following doc) |
 
 Unmerged work on GitHub:
 - **`w7-person-search`** has one commit made after it was merged (`d0ffbc6`).
@@ -38,7 +38,10 @@ Unmerged work on GitHub:
 
 ## What to do next
 
-Follow the plan's build order:
+First: the findings in `docs/2026-12-11-following-on-the-robot.md`, in its
+order. `jetson/nav_replay.py` checks a fix against the robot's recording.
+
+Then follow the plan's build order:
 
 1. **When the LD19 arrives (stage 0):**
    - Mount it (w10's bracket) and check it with `python3 jetson/ld19.py`.
