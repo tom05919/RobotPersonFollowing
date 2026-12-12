@@ -60,8 +60,10 @@ def say_log(who, text):
 class Mouth:
     """Says one sentence after another, on its own thread."""
 
-    def __init__(self, voice, speaker, self_check, clock=time.monotonic):
+    def __init__(self, voice, speaker, self_check, clock=time.monotonic, delay=0.0):
+        """delay: s from when the sound card takes a sound to when it's heard."""
         self.voice, self.speaker, self.self_check, self.clock = voice, speaker, self_check, clock
+        self.delay = delay
         self.like_stop = []          # when what it's saying sounds like "stop"
         self.sentences = queue.Queue()
         self.turn = 0                # hush() starts a new one: sentences from older turns aren't said
@@ -95,14 +97,16 @@ class Mouth:
                     say_log("robot", text)
                     samples = self.voice.speak(text)
                     times = self.self_check.times(samples, self.voice.rate)
-                    self.like_stop = [self.clock() + t for t in times]
+                    now = self.clock()
+                    still_to_come = [t for t in self.like_stop if now < t < now + self.delay]
+                    self.like_stop = still_to_come + [now + self.delay + t for t in times]
                     self.speaker.play(samples, still_wanted=lambda: turn == self.turn)
             except Exception as e:           # whatever the voice does, the robot must go on listening
                 say_log("voice failed", repr(e))
             finally:
                 with self.lock:
                     self.unsaid -= 1
-                    self.quiet_at = self.clock()
+                    self.quiet_at = self.clock() + self.delay
 
 
 class Conversation:
@@ -343,6 +347,17 @@ def understand(heard, transcriber, conversation):
         conversation.hear(transcriber.text(sentence), began)
 
 
+def wake(model):
+    """The model's first answer since it was started is slow (5 s the first time ever
+    on the Jetson, 2026-12-12): get it over with, and say now if it isn't there."""
+    try:
+        for _ in model.reply([], "Hello?", STANDING_STILL):
+            pass
+        say_log("language model", "ready")
+    except ModelError as e:
+        say_log("language model", f"{e}: written lines only, until it's there")
+
+
 def main():
     # Here, so the simulator needs no sound card.
     from camera import tailscale_ip
@@ -355,6 +370,9 @@ def main():
     ap.add_argument("--llm", default=LLM_URL, help="llama-server (default: %(default)s)")
     ap.add_argument("--microphone", metavar="NAME", help="part of its name; see --devices")
     ap.add_argument("--speaker", metavar="NAME", help="part of its name; see --devices")
+    ap.add_argument("--speaker-delay", type=float, default=0.0, metavar="S",
+                    help="how late the speaker plays, s: 0.2-0.3 is usual for Bluetooth (GUESS). Raise it "
+                         "if the robot answers itself (default: %(default)s)")
     ap.add_argument("--devices", action="store_true", help="list microphones and speakers, and leave")
     args = ap.parse_args()
     if args.devices:
@@ -379,8 +397,9 @@ def main():
             conversation.stop_now()
 
     with Speaker(voice.rate, args.speaker) as speaker, Microphone(RATE, args.microphone) as microphone:
-        mouth = Mouth(voice, speaker, SelfCheck())
-        conversation = Conversation(robot, LanguageModel(args.llm), mouth)
+        mouth, model = Mouth(voice, speaker, SelfCheck(), delay=args.speaker_delay), LanguageModel(args.llm)
+        conversation = Conversation(robot, model, mouth)
+        threading.Thread(target=wake, args=(model,), daemon=True).start()
         threads = [threading.Thread(target=until_it_fails, daemon=True, args=parts) for parts in (
             (listen, microphone, Volume(), Detector(), StopWord(), mouth, conversation, heard),
             (understand, heard, transcriber, conversation))]

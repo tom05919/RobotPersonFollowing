@@ -576,6 +576,20 @@ class TestMouth(unittest.TestCase):
         self.speaker.gate.set()
         self.until(lambda: self.speaker.played == ["after"])
 
+    def test_a_late_speaker(self):
+        """Bluetooth: the sound comes out `delay` after the sound card took it."""
+        now = [100.0]
+        self.mouth = voice.Mouth(FakeVoice(), self.speaker, FakeSelfCheck(), lambda: now[0], delay=0.5)
+        self.mouth.say("stairs")                                    # like "stop" 0.2 s into it
+        self.until(lambda: self.speaker.played == ["stairs"] and not self.mouth.unsaid)
+        now[0] = 100.3                                              # the card has it all; the room hears it to 100.8
+        self.mouth.say("hello")
+        self.until(lambda: len(self.speaker.played) == 2 and not self.mouth.unsaid)
+        for at, own_stop, talking in ((100.3, False, True), (100.7, True, True), (101.1, False, False)):
+            with self.subTest(at):
+                now[0] = at
+                self.assertEqual((self.mouth.sounds_like_stop(), self.mouth.talking), (own_stop, talking))
+
     def test_a_sentence_it_cannot_say_does_not_silence_it(self):
         self.mouth.say("bad")
         self.mouth.say("good")
@@ -674,6 +688,24 @@ def _have_models():
     return (voice_speech.MODELS / voice_speech.Voice.FOLDER).exists()
 
 
+class TestWake(unittest.TestCase):
+    def wake(self, model):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            voice.wake(model)
+        return out.getvalue()
+
+    def test_gets_the_slow_first_answer_over_with(self):
+        model = FakeModel()
+        self.assertIn("ready", self.wake(model))
+        self.assertEqual(len(model.asked), 1)
+
+    def test_says_so_if_the_model_is_not_there(self):
+        model = FakeModel()
+        model.down = True
+        self.assertIn("written lines only", self.wake(model))
+
+
 @unittest.skipUnless(_have_models(), "needs sherpa-onnx, miniaudio and models/voice (jetson/setup/voice_models.sh)")
 class TestMain(unittest.TestCase):
     """The whole program, real models and threads, with a stand-in sound card and robot."""
@@ -724,6 +756,7 @@ class TestMain(unittest.TestCase):
         self.assertEqual(robot.calls[-1], ("stop",), log)
         self.assertEqual(code, 1)
         self.assertGreaterEqual(len(played), 2, log)     # awake, and picked
+        self.assertIn("written lines only", log)         # no model in this test
         self.assertEqual(self.urls, ["http://100.64.0.9:8000"], "not where follow_person.py serves")
 
     def test_killed_or_its_terminal_closed_it_stops_the_robot(self):

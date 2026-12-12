@@ -132,15 +132,16 @@ def _scene(name, about, seconds, people, looks):
 
 # name: (scene, cues, {what should happen: check})
 TALKS = {s[0].name: s for s in [
-    # The first question has written answers; the second is for the language model.
-    (_scene("red-shirt", "pick the red shirt out of two, follow, talk, stop", 35.0,
+    # The first question has written answers, up to 7 s long; the second, asked once it's
+    # done talking, is for the language model.
+    (_scene("red-shirt", "pick the red shirt out of two, follow, talk, stop", 38.0,
             [sw.Route([(2.5, 0.8), (7.0, 0.8), (7.0, -2.0)], speed=0.35, start=8.0, face=TOWARD),
              sw.stand(2.6, -0.9)], (RED, BLUE)),
      [Cue(2.0, "Follow the person in the red shirt."), Cue(15.0, "Why are you following me?"),
-      Cue(22.5, "What do you think about at night?"), Cue(29.5, "Stop. Please stop.")],
-     {"picks red out of red and blue": says(vm.PICKED, 3.0, 8.0), "follows them": follows(0, 6.0, 29.5),
-      "keeps up": near(0, 28.5), "says why": says(vm.WHY, 16.0, 22.0), "answers a question": answers(23.5, 29.5),
-      "stops when told": stays(32.0, 35.0)}),
+      Cue(25.5, "What do you think about at night?"), Cue(32.5, "Stop. Please stop.")],
+     {"picks red out of red and blue": says(vm.PICKED, 3.0, 8.0), "follows them": follows(0, 6.0, 32.5),
+      "keeps up": near(0, 31.5), "says why": says(vm.WHY, 16.0, 22.0), "answers a question": answers(26.5, 32.5),
+      "stops when told": stays(35.0, 38.0)}),
     # Blue stands further off: it can only pick someone its camera sees.
     (_scene("switch", "told to follow red, then blue", 30.0,
             [sw.Route([(2.5, 0.9), (3.5, 0.9)], speed=0.35, start=8.0, face=TOWARD),
