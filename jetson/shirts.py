@@ -25,8 +25,10 @@ import geometry
 COLOURS = ("red", "orange", "yellow", "green", "blue", "purple", "pink", "brown",
            "black", "grey", "white")
 
-# Where the shirt is in a box round a whole standing person (shares of the box).
-SHIRT_ROWS = (0.20, 0.48)
+# Where the shirt is in a box round a whole standing person (shares of the box). From
+# 0.4 m up and aimed 13 deg up, this is 1.35 to 1.0 m off the floor. Further down is
+# jeans under a T-shirt (the robot's recordings, 2026-12-11).
+SHIRT_ROWS = (0.17, 0.36)
 SHIRT_COLUMNS = (0.30, 0.70)         # between the arms
 # ... and on a body, for a box whose head is above the picture: heights above the floor.
 SHIRT_HEIGHTS_M = (0.95, 1.35)
@@ -40,16 +42,19 @@ MIN_SHARE = 0.35                     # share of the shirt a colour must cover to
 MOSTLY = 0.50                        # if anyone's shirt is more than this much of it, only those count
 
 # OpenCV's 8-bit HSV: hue 0-179 (2 degrees a step), saturation and value 0-255.
-# Limits set 2026-12-11 on the preview pictures of the 40 Rocketbox adults
-# (red shirts: saturation 175-200; pink 99-130; brown leather 64-150), at full,
-# 3/4 and half brightness. Recheck under the demo room's lights.
+# Limits set on the preview pictures of the 40 Rocketbox adults (red shirts:
+# saturation 175-200; pink 99-130; brown leather 64-150), then 2026-12-12 on 541 real
+# pictures from the robot (lab, 6 ms exposure): red cloth 129-200, skin 80-115, a pink
+# jumper 40. Nobody wore a red shirt in those. Recheck under the demo room's lights.
 BLACK_V = 50                         # darker than this is black, whatever the hue
 GREY_S = 45                          # less colourful than this is black, grey or white
-DARK_GREY_V, WHITE_V = 70, 185
+DARK_GREY_V, WHITE_V = 70, 160
 WARM_PALE_S = 60                     # yellowish, pale and bright: a white shirt under warm light
 WARM_WHITE_V = 200
-RED_S = 135                          # red hues paler than this are pink, or brown if dark
+RED_S = 124                          # red hues paler than this are pink, or brown if dark
 PINK_V = 90
+PALE_PINK_HUE, PALE_PINK_S, PALE_PINK_V = (13, 145), 30, 150   # below or above, at least, at least
+BLACKISH_HUE, BLACKISH_V = (105, 145), 72    # the robot's camera turns black cloth this blue (value 43-68; navy 76-96)
 LEATHER_HUE, LEATHER_S, LEATHER_V = (4, 8), 155, 130    # dull and dark, red leaning to orange: brown
 ORANGE_S, ORANGE_V = 120, 150        # orange paler or darker than this is brown (tan, beige, skin)
 OLIVE_V = 175                        # yellow darker than this is green
@@ -101,6 +106,8 @@ def colour_shares(pixels):
     names[pale] = "grey"
     names[pale & (v >= WHITE_V)] = "white"
     names[(pale | (yellow & (s < WARM_PALE_S))) & (v < DARK_GREY_V)] = "black"
+    names[pale & ((h < PALE_PINK_HUE[0]) | (h >= PALE_PINK_HUE[1])) & (s >= PALE_PINK_S) & (v >= PALE_PINK_V)] = "pink"
+    names[(h >= BLACKISH_HUE[0]) & (h < BLACKISH_HUE[1]) & (v < BLACKISH_V)] = "black"
     names[v < BLACK_V] = "black"
     return {c: float(np.mean(names == c)) for c in COLOURS}
 

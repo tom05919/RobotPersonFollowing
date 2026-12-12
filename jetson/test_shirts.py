@@ -22,6 +22,7 @@ def installed(module):
 
 HAVE_CV2 = installed("cv2")
 if HAVE_CV2:
+    import cv2
     import shirts                                        # noqa: E402
 from test_geometry import person_box                     # noqa: E402
 
@@ -33,10 +34,19 @@ PAINT = {"red": (45, 35, 190), "orange": (40, 120, 235), "yellow": (50, 205, 235
          "green": (80, 150, 50), "blue": (180, 90, 40), "purple": (150, 45, 120),
          "pink": (165, 110, 235), "brown": (35, 60, 95), "black": (28, 26, 26),
          "grey": (125, 125, 125), "white": (235, 235, 235)}
+# Middle colour of real clothes on the robot's camera (hue, saturation, value as OpenCV
+# has them): its recordings of 2026-12-11, in the lab. Dark cloth comes out blue, pale
+# pink nearly grey.
+REAL = {"black": ((124, 160, 44), (123, 151, 53), (125, 116, 62), (132, 132, 57), (123, 126, 68)),
+        "blue": ((120, 114, 76), (117, 125, 87), (117, 97, 96)),
+        "white": ((38, 25, 201), (36, 30, 175), (35, 25, 216), (103, 14, 165)),
+        "pink": ((8, 39, 224), (11, 41, 170), (147, 39, 186)),
+        "red": ((173, 154, 126), (172, 194, 134), (174, 129, 122), (176, 171, 140))}
+REAL_SKIN = ((174, 103, 91), (177, 93, 88), (3, 88, 129), (175, 111, 105))
 
 
-def draw_person(image, box, shirt, trousers=JEANS):
-    """Head 0-15% of the box, shirt 15-52%, trousers below, arms of skin at the sides."""
+def draw_person(image, box, shirt, trousers=JEANS, hem=0.52):
+    """Head 0-15% of the box, shirt 15% to hem, trousers below, arms of skin at the sides."""
     x1, y1, x2, y2 = (int(round(v)) for v in box)
     h, w = y2 - y1, x2 - x1
 
@@ -45,10 +55,10 @@ def draw_person(image, box, shirt, trousers=JEANS):
         image[ya:yb, xa:xb] = colour
 
     fill(x1 + 0.35 * w, y1, x2 - 0.35 * w, y1 + 0.15 * h, SKIN)
-    fill(x1 + 0.2 * w, y1 + 0.15 * h, x2 - 0.2 * w, y1 + 0.52 * h, shirt)
+    fill(x1 + 0.2 * w, y1 + 0.15 * h, x2 - 0.2 * w, y1 + hem * h, shirt)
     fill(x1, y1 + 0.2 * h, x1 + 0.2 * w, y1 + 0.5 * h, SKIN)
     fill(x2 - 0.2 * w, y1 + 0.2 * h, x2, y1 + 0.5 * h, SKIN)
-    fill(x1 + 0.2 * w, y1 + 0.52 * h, x2 - 0.2 * w, y2, trousers)
+    fill(x1 + 0.2 * w, y1 + hem * h, x2 - 0.2 * w, y2, trousers)
 
 
 def scene(*people):
@@ -78,6 +88,24 @@ class TestShirtColour(unittest.TestCase):
                 best = max(got, key=got.get)
                 self.assertEqual(best, name, {k: round(v, 2) for k, v in got.items() if v > 0.02})
                 self.assertGreater(got[name], 0.8)
+
+    def test_clothes_as_the_robots_camera_saw_them(self):
+        for name, colours in REAL.items():
+            for hsv in colours:
+                with self.subTest(f"{name} {hsv}"):
+                    got = shirts.colour_shares(cv2.cvtColor(np.uint8([[hsv]]), cv2.COLOR_HSV2BGR))
+                    self.assertEqual(max(got, key=got.get), name)
+        for hsv in REAL_SKIN:
+            with self.subTest(f"skin {hsv}"):
+                self.assertEqual(shirts.colour_shares(cv2.cvtColor(np.uint8([[hsv]]), cv2.COLOR_HSV2BGR))["red"], 0)
+
+    def test_a_t_shirt_is_shorter_than_a_jumper(self):
+        """Seen from 0.4 m up, a T-shirt ends about 38 % of the way down."""
+        box = person_box(2.5, pitch_deg=10.0)
+        image = scene()
+        draw_person(image, box, PAINT["red"], hem=0.38)
+        got = shirts.shirt_shares(image, seen(box), VIEW)
+        self.assertGreater(got["red"], 0.9, got)
 
     def test_bare_skin_is_not_red(self):
         got = self.share(person_box(2.5, pitch_deg=10.0), SKIN)

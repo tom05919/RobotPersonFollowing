@@ -51,12 +51,20 @@ microphone -> voice.py (its own process) -> speaker
 
 ## Picking by shirt (`shirts.py`)
 
-- **Where the shirt is:** the middle of the box, 20-48% of the way down, when
+- **Where the shirt is:** the middle of the box, 17-36% of the way down, when
   the whole person is in the picture. When their head is cut off but their
   feet aren't, the rows where a body 0.95-1.35 m up would be at their
   distance. Feet cut off too: no reading.
 - **What colour it is:** each pixel gets one of 11 names from its hue,
   saturation and brightness. A reading is the share of pixels per name.
+- **Checked on real pictures:** 541 from the robot's recordings of 2026-12-11. The
+  limits first set on the sim's people named 17 of 42 real tops right: this camera
+  turns black cloth blue, pale pink nearly grey and shaded white grey, and T-shirts
+  end higher than the sim's jumpers. Now 40 of 42 (the same pictures the limits were
+  set on). Red cloth there (shorts, a bag) reads 70-100% red, and nobody's top reads
+  red who isn't wearing it. Nobody wore a red shirt.
+- **It needs the camera's aim** (`--pitch`) when a head or feet are out of the
+  picture. With 0 instead of the real 13 degrees or so it reads jeans.
 - **Votes:** the average of a track's last 8 readings, once it has 3.
 - **Match:** everyone whose shirt is more than half that colour or, failing
   them, at least 35%. If two people match, the robot asks "left or right?".
@@ -185,8 +193,7 @@ runs near people.
 
 ## Not shown by the sim
 
-Motor noise at the microphone, echo in a room, real light on real shirts (the camera's
-exposure is fixed now, and a dark picture turns colours black), and what hearing and
+Motor noise at the microphone, echo in a room, a red shirt in real light, and what hearing and
 the voice cost the Jetson's CPU. Measure those on the robot before relying on them.
 
 ## On the Jetson (2026-12-12)
