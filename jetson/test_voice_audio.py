@@ -125,6 +125,14 @@ class TestSpeaker(AudioCase):
         self.card_plays()
         self.assertEqual(np.abs(self.heard[-1]).max(), 0)
 
+    def test_unplugged(self):
+        """The card takes nothing more: give up, or the robot thinks it's still talking
+        and doesn't listen to anyone."""
+        began = time.monotonic()
+        with mock.patch.object(va, "LATE_S", 0.2), self.assertRaises(va.AudioError):
+            self.speaker.play(np.ones(100, np.float32))
+        self.assertLess(time.monotonic() - began, 1.5)
+
     def test_too_loud_is_clipped_not_wrapped(self):
         self.start(np.array([2.0, -2.0] * 80, np.float32))
         self.card_plays()

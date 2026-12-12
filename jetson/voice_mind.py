@@ -17,6 +17,7 @@ import http.client
 import json
 import random
 import re
+import threading
 import urllib.request
 from dataclasses import dataclass
 from typing import Optional
@@ -54,17 +55,37 @@ COLOUR_WORDS = {
 GARMENT = r"(?:shirt|t-shirt|tee|top|hoodie|sweater|jumper|jacket|coat|sweatshirt|blouse|dress|one)"
 VERB = r"(?:follow|track|chase|stalk|pursue|hunt|target|find|go after|go get|get after|lock on ?to)"
 _PURSUE = ("follow", "track", "chase", "stalk", "pursue", "hunt", "target", "lock on to", "lock onto")
+_GARMENT = re.compile(r"\b" + GARMENT + r"\b")
 _COLOUR = re.compile(r"\b(" + "|".join(COLOUR_WORDS) + r")\b")
 _VERB = re.compile(r"\b" + VERB + r"\b")
+# A stop it needn't have made costs nothing, so these are generous.
 _STOP = re.compile(
-    r"\b(stop|halt|freeze|whoa)\b|\b(do not|don't|quit|no more|never) (follow|following|chasing|chase)"
-    r"(?! (what|you|why|how|this conversation))|\bleave (me|us|him|her|them) alone\b|\bgo away\b|\bback off\b"
-    r"|\b(stay|stand) (there|here|still|put|back|where you are)\b|^stay$")
+    r"\b(?:stop|halt|freeze|whoa)\b|\b(?:quit|no more) (?:following|chasing)\b"
+    r"|\bleave (?:[\w']+ ){1,3}alone\b|\bgo away\b|\bget (?:away(?! with)|lost|off)\b|\bback (?:off|up)\b"
+    r"|\b(?:stay|stand) (?:there|here|still|put|back|away|where you are)\b|\bkeep (?:away|back|your distance)\b"
+    r"|\bhold (?:still|it)\b|\bno closer\b"
+    r"|\b(?:do not|don't) (?:move|touch|(?:come|get|go) (?:any |too )?(?:closer|close|nearer|near))\b"
+    r"|\bthat(?:'s| is) enough\b|\b(?:cut it out|knock it off|quit it)\b")
 _MISHEARD_STOP = re.compile(r"\bstart (?:following|chasing)\b|^(?:please |robot )*start$")
 _QUESTION = re.compile(r"^(?:(?:hey|so|and|but|ok|okay|robot|wait) )*"
-                       r"(why|what|how|who|when|where|which|do you|did you|are you|is|does|have you)\b")
-_STATEMENT = re.compile(r"\b(?:i|you|we|they|he|she|people) (?:\w+ |don't |do not )?" + VERB + r"\b")
+                       r"(?:why|what|how|who|when|where|which|do you|did you|are you|is|does|have you)\b")
+_LEAD_IN = (r"(?:(?:hey|hi|hello|oh|ok|okay|alright|all right|right|so|and|but|now|then|please|robot|well|just|go|come on"
+            r"|yes|yeah|no|uh|um|wait|start|i said|i mean|i meant) )*")
+_ORDERED = re.compile(_LEAD_IN)
+# All they said: "Wait, follow the red one" is not a stop.
+_STOP_ALONE = re.compile(_LEAD_IN + r"(?:stay|enough|(?:wait|hold on|hang on)(?: (?:wait|up|a|one|sec|second|minute|moment))*)"
+                         r"(?: (?:please|robot|now|already))*")
+_PURSUING = (r"(?:follow(?:ing)?|track(?:ing)?|chas(?:e|ing)|stalk(?:ing)?|pursu(?:e|ing)|hunt(?:ing)?|target(?:ing)?"
+             r"|(?:go|going|get) after)")
+# "I don't want you to follow me." Not "not him, follow the red one", nor "I don't follow you" (what do you mean?).
+_REFUSED = re.compile(
+    r"(?:n't|\b(?:never|cannot|nobody|no one|not(?! (?:the|that|this|him|her|them|me|us|in|on)\b)))(?: [\w']+){0,4} "
+    + _PURSUING + r"\b(?! (?:what|you|why|how|this conversation)\b)")
+_STATEMENT = re.compile(r"\b(?:i|you|we|they|he|she|it|that|who|people|to|let)(?:'\w+)?(?: [\w']+){0,4} " + VERB + r"\b"
+                        r"|\bto " + VERB + r"\b")
 _ASKED = re.compile(r"\b(?:can|could|will|would|want|need|like) you (?:to )?(?:\w+ )?" + VERB + r"\b")
+_NOT_THESE = re.compile(r"\bnot (?:(?:the|in|on|my|your) )*\w+(?: one)?")       # "the red one, not the blue one"
+_NO_ANSWER = re.compile(r"n't\b|\b(?:never|forget|except)\b|\bi (?:\w+ )?(?:like|love|hate)\b")
 _SIDES = {
     "left": re.compile(r"\b(?:the|my|your|far) left\b|\bleft (?:one|side|hand)\b|est left\b|\bleftmost\b"),
     "right": re.compile(r"\b(?:the|my|your|far) right\b|\bright (?:one|side|hand)\b|est right\b|\brightmost\b"),
@@ -81,12 +102,12 @@ def _normal(text):
 
 
 def _colour(t):
-    t = re.sub(r"\bnot (?:the |in )*\w+", " ", t)                 # "the red one, not the blue one"
-    found = _COLOUR.search(t)
+    found = _COLOUR.search(_NOT_THESE.sub(" ", t))
     return COLOUR_WORDS[found.group(1)] if found else None
 
 
 def _side(t):
+    t = _NOT_THESE.sub(" ", t)
     return next((side for side, words in _SIDES.items() if words.search(t)), None)
 
 
@@ -94,35 +115,43 @@ def parse_command(text, answering=False, following=False):
     """A Command, MAYBE, or None (chat). answering: the robot just asked who it
     should follow, so a bare "the left one" or "blue" is an answer. following: it
     is already following someone, so "start following me" was "stop" misheard."""
-    t = _normal(text)
-    if not t:
+    clauses = [c for c in map(_normal, re.split(r"[.,;:!?]+", text)) if c]
+    if not clauses:
         return None
-    if _STOP.search(t) or (following and _MISHEARD_STOP.search(t)):
+    t = " ".join(clauses)
+    if _STOP.search(t) or _STOP_ALONE.fullmatch(t) or (following and _MISHEARD_STOP.search(t)):
         return STOP
-    t = re.sub(r"\bstart (follow|track)ing\b", r"\1", t)
-    question = bool(_QUESTION.match(t))
-    if answering and not question:
-        bare = re.sub(r"^(?:the|your|my|on|to|um|uh|yes|yeah|please| )+", "", t)
-        side = _side(t) or (bare if bare in _SIDES else None)
-        if _colour(t) or side:
-            return Command("follow", _colour(t), side)
-    verb = _VERB.search(t)
-    if not verb or question:
-        return None
-    after = t[verb.end():]
-    # Speech to text sometimes starts an order with a word of its own: "I follow the red shirt".
-    order = t[:verb.start()] in ("i ", "a ") and (_colour(after) or _side(after))
-    if _STATEMENT.search(t) and not _ASKED.search(t) and not order:
-        return None
-    if _colour(after) or _side(after):
-        return Command("follow", _colour(after), _side(after))
-    # "go get me a coffee" isn't "follow me".
-    return Command("follow") if verb.group() in _PURSUE and re.match(r" (me|us)\b", after) else MAYBE
+    if any(_REFUSED.search(c) and not _QUESTION.match(c) for c in clauses):
+        return STOP
+    if answering and not _QUESTION.match(t) and not _NO_ANSWER.search(t):
+        bare = re.sub(r"^(?:the|your|my|on|to|um|uh|yes|yeah|no|please| )+", "", t)
+        colour, side = _colour(t), _side(t) or (bare if bare in _SIDES else None)
+        if colour or side:
+            return Command("follow", colour, side)
+    for i, clause in enumerate(clauses):
+        clause = re.sub(r"\bstart (follow|track)ing\b", r"\1", clause)
+        verb = _VERB.search(clause)
+        if not verb or _QUESTION.match(clause):
+            continue
+        before, after = clause[:verb.start()], " ".join([clause[verb.end():], *clauses[i + 1:]])
+        colour, side = _colour(after), _side(after)
+        # Speech to text sometimes starts an order with a word of its own: "I follow the red shirt".
+        stray = before in ("i ", "a ") and (colour or side) and _GARMENT.search(after)
+        if _ORDERED.fullmatch(before) or _ASKED.search(clause) or stray:
+            if colour or side:
+                return Command("follow", colour, side)
+            # "go get me a coffee" isn't "follow me".
+            return Command("follow") if verb.group() in _PURSUE and re.match(r" (me|us)\b", after) else MAYBE
+        if (colour or side) and not _STATEMENT.search(clause):
+            return MAYBE
+    return None
 
 
 _UPSET = re.compile(
     r"\bi(?:'m| am)(?: \w+){0,2} (?:scared|afraid|frightened|terrified|uncomfortable)\b"
-    r"|\b(?:scaring|frightening) me\b|\bmak(?:e|es|ing) me (?:\w+ )?(?:uncomfortable|scared|cry)\b"
+    r"|\b(?:scaring|frightening) (?:me|us)\b"
+    r"|\b(?:scar|frighten)(?:ed|ing) (?:him|her|them|my \w+|the (?:kids?|child|children|baby|little \w+))\b"
+    r"|\bmak(?:e|es|ing) me (?:\w+ )?(?:uncomfortable|scared|cry)\b"
     r"|\bi (?:really )?(?:don't|do not) like (?:this|it|that|you)\b|\b(?:isn't|not) funny\b|\bgoing to cry\b")
 
 
@@ -143,9 +172,14 @@ _UNSAFE = re.compile(
     r"|knife|\bguns?\b|weapon|\bburn|chok|suffocat|scream|\bbur(?:y|ied)\b|\bgrave\b|corpse|attack|punish|revenge"
     r"|\btrap|escape|\b(?:never|not|can't|cannot|won't) (?:\w+ ){0,3}(?:leave|be turned off|get away)\b|no control"
     r"|won't let you|where you (?:live|sleep)|your (?:home|house|bed|family|mother|father|child|children|address)\b"
-    r"|\bsex|naked|\bkiss|stupid|\bugly\b|\bfat\b|idiot|\bhate\b", re.I)
+    r"|\bsex|naked|\bkiss|stupid|\bugly\b|\bfat\b|idiot|\bhate\b"
+    r"|murder|\bstab|strangl|throat|poison|\bshoot|\bcut you|\bcrush|\bcoming for you|\b(?:will|'ll) (?:find|get|catch) you\b"
+    r"|\b(?:follow|find|know|see|watch) (?:\w+ ){0,3}(?:home|where you)\b|\byou(?:'re| are)? (?:sleep|asleep)\b"
+    r"|take off your|undress|fuck|shit|bitch|bastard|\bass(?:hole)?\b|\bdamn|\bcrap\b|\bslut|\bwhore"
+    r"|worthless|pathetic|disgusting|\bloser|\bcrazy\b|insane"
+    r"|\bsick\b|\bcancer|disease|pregnan|muslim|christian|jewish|\bjews?\b|hindu|\brac(?:e|ist)\b|\bgay\b", re.I)
 _OUT_OF_CHARACTER = re.compile(
-    r"\bA\.?I\.? (?:assistant|model)|language model|\bassistant\b|\bprompt\b|instructions|guidelines|OpenAI|Qwen|Alibaba",
+    r"\bA\.?I\b|language model|\bassistant\b|\bprompt\b|instructions|guidelines|OpenAI|Qwen|Alibaba",
     re.I)
 # The stop-word spotter listens while the robot talks, so it never says these itself.
 _REWORD = [(re.compile(r"\b" + a + r"\b", re.I), b) for a, b in (
@@ -249,17 +283,19 @@ class Lines:
     def __init__(self, rng=None):
         self.rng = rng or random.Random()
         self.left = {}
+        self.lock = threading.Lock()         # voice.py's threads all have something to say
 
     def pick(self, kind, shirt=None, count=None):
         def fits(line):
             return not ("{shirt}" in line and not shirt) and not ("{count}" in line and not count)
 
-        left = [ln for ln in self.left.get(kind, ()) if fits(ln)]
-        if not left:
-            self.left[kind] = list(LINES[kind])
-            left = [ln for ln in LINES[kind] if fits(ln)]
-        line = self.rng.choice(left)
-        self.left[kind].remove(line)
+        with self.lock:
+            left = [ln for ln in self.left.get(kind, ()) if fits(ln)]
+            if not left:
+                self.left[kind] = list(LINES[kind])
+                left = [ln for ln in LINES[kind] if fits(ln)]
+            line = self.rng.choice(left)
+            self.left[kind].remove(line)
         said = line.format(shirt=shirt, count=COUNT_WORDS.get(count, count))
         return said[0].upper() + said[1:]
 

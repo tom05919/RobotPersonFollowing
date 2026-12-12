@@ -9,6 +9,7 @@ Samples are float32, -1 to 1, mono. Nothing is ever saved.
 """
 import queue
 import threading
+import time
 
 import miniaudio
 import numpy as np
@@ -16,6 +17,7 @@ import numpy as np
 BLOCK_S = 0.1
 SPEAKER_BUFFER_MS = 60
 SILENT_FOR_S = 2.0                   # a microphone that sends nothing for this long is gone
+LATE_S = 1.0                         # a speaker this much later than the sound is long is gone
 FULL_SCALE = 32767
 
 
@@ -79,7 +81,7 @@ class Microphone:
 
 class Speaker:
     def __init__(self, rate, name=None):
-        self.waiting = np.zeros(0, np.int16)
+        self.rate, self.waiting = rate, np.zeros(0, np.int16)
         self.changed = threading.Condition()
         try:
             self.device = miniaudio.PlaybackDevice(
@@ -105,10 +107,14 @@ class Speaker:
         """Returns once it's been heard, or within a moment of still_wanted() turning False."""
         with self.changed:
             self.waiting = (np.clip(samples, -1, 1) * FULL_SCALE).astype(np.int16)
+            give_up = time.monotonic() + len(samples) / self.rate + LATE_S
             while len(self.waiting):
                 self.changed.wait(BLOCK_S / 2)
-                if not still_wanted():
+                late = time.monotonic() > give_up
+                if late or not still_wanted():
                     self.waiting = self.waiting[:0]
+                if late:
+                    raise AudioError("the speaker isn't playing: unplugged?")
 
     def __enter__(self):
         return self

@@ -389,8 +389,8 @@ What to run on the robot for these: `docs/2026-12-02-w9-perception-checks.md`.
 ### The talking robot
 
 Say "follow the person in the red shirt". The robot picks them out, follows them
-1 m behind, and talks to them as if it were alive. They can answer. "Stop", "go
-away" or "leave me alone" from anyone stops it. Everything runs on the Jetson and
+1 m behind, and talks to them as if it were alive. They can answer. "Stop" from
+anyone stops it; so do "go away", "leave me alone" and the like while it's silent. Everything runs on the Jetson and
 no audio is saved. **Run in the sim only, not on the Jetson or the robot yet.**
 
 Once, on the Jetson: `~/carlab/.venv/bin/pip install sherpa-onnx==2.0.4 miniaudio==1.73`,

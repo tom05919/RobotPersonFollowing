@@ -4,7 +4,9 @@ robot, the language model and the speaker are stand-ins; the rules are the real 
     python3 -m unittest jetson/test_voice.py
 """
 import io
+import os
 import queue
+import signal
 import sys
 import threading
 import time
@@ -22,23 +24,27 @@ try:
 except ImportError:
     np = None
 import voice_mind as vm                                  # noqa: E402
-from robot_client import NO_MATCH, NOBODY, PAGE_CLOSED, SEVERAL, RobotError   # noqa: E402
+from robot_client import NO_MATCH, NOBODY, PAGE_CLOSED, SEVERAL, STOPPED_SINCE, RobotError   # noqa: E402
 from voice_mind import Command, ModelError               # noqa: E402
 
 FACTS = {"following": False, "locked": False, "seen": False, "people": 0, "shirt": None, "distance_m": None,
-         "bearing_deg": None, "speed_m_s": 0.0, "following_s": 0.0, "unseen_s": None, "page_open": True}
+         "bearing_deg": None, "speed_m_s": 0.0, "following_s": 0.0, "unseen_s": None, "page_open": True, "stops": 0}
 
 
 class FakeRobot:
+    """As the follow app: an order from before a stop is refused."""
+
     def __init__(self):
         self.calls, self.answers, self.now = [], [], dict(FACTS)
         self.down = False
         self.during_follow = lambda: None
 
-    def follow(self, colour=None, side=None):
+    def follow(self, colour=None, side=None, stops=None):
         self._up()
         self.calls.append(("follow", colour, side))
         self.during_follow()
+        if stops is not None and stops != self.now["stops"]:
+            return {"follow": False, "code": STOPPED_SINCE}
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0] if self.answers else {"follow": True}
         if answer["follow"]:
             self.now.update(following=True, locked=True, seen=True, shirt=colour, distance_m=1.2, unseen_s=0.0)
@@ -47,7 +53,12 @@ class FakeRobot:
     def stop(self):
         self._up()
         self.calls.append(("stop",))
-        self.now.update(following=False, following_s=0.0)
+        return {"follow": False, "stops": self.press_stop()}
+
+    def press_stop(self):
+        """The button on the page."""
+        self.now.update(following=False, following_s=0.0, stops=self.now["stops"] + 1)
+        return self.now["stops"]
 
     def facts(self):
         self._up()
@@ -105,6 +116,7 @@ class ConversationCase(unittest.TestCase):
         """Said over the last second, unless told when it began."""
         self.t += 2.0
         self.talk.hear(text, self.t - 1.0 if began is None else began)
+        self.talk.answer()
 
     def wait(self, seconds):
         for _ in range(round(seconds / 0.1)):
@@ -210,7 +222,7 @@ class TestFollow(ConversationCase):
 class TestStop(ConversationCase):
     def test_wheels_before_words(self):
         order = []
-        self.robot.stop = lambda: order.append("stop")
+        self.robot.stop = lambda: order.append("stop") or {"follow": False, "stops": 1}
         self.mouth.say = lambda text: order.append("say")
         self.talk.stop_now()
         self.assertEqual(order, ["stop", "say"])
@@ -256,6 +268,100 @@ class TestStop(ConversationCase):
         self.robot.answers = [{"follow": True}]
         self.wait(5)
         self.assertEqual(len(self.follows()), tried)
+
+    def test_does_not_wait_for_the_model(self):
+        """ "Leave me alone" while it thinks about what to say: once this took 6 s or more."""
+        self.hear("Follow the red shirt.")
+        thinking, let_go = threading.Event(), threading.Event()
+
+        def slowly():
+            thinking.set()
+            let_go.wait(5)
+        self.model.between = slowly
+        main = threading.Thread(target=self.hear, args=("Tell me something.",))
+        main.start()
+        self.assertTrue(thinking.wait(5))
+        self.talk.hear("Leave me alone!", self.t)        # from the transcriber's thread
+        self.assertEqual(self.robot.calls[-1], ("stop",))
+        let_go.set()
+        main.join(5)
+        self.assertNotIn("Were you?", self.mouth.said)
+
+    def test_while_the_model_works_out_an_order(self):
+        """The order is off, and it doesn't go looking."""
+        self.model.means = Command("follow", "yellow")
+        command = self.model.command
+
+        def meanwhile(text):
+            self.t += 1
+            self.talk.stop_now()
+            return command(text)
+        self.model.command = meanwhile
+        self.hear("Go get that dude with the crazy Hawaiian shirt")
+        self.wait(10)
+        self.assertEqual(self.follows(), [])
+        self.assertEqual(len(self.mouth.said), 1)
+        self.assertSaid(vm.STOPPED)
+
+    def test_the_pages_stop_ends_the_search(self):
+        self.robot.answers = [{"follow": False, "code": NO_MATCH}]
+        self.wait(1)
+        self.hear("Follow the red shirt.")
+        self.wait(1)
+        self.robot.press_stop()
+        self.robot.answers = [{"follow": True}]          # and now red walks in
+        self.wait(10)
+        self.assertFalse(self.robot.now["following"], "drove off after someone pressed Stop")
+        self.assertSaid(vm.HELD)
+
+    def test_the_pages_stop_beats_an_order_already_spoken(self):
+        self.wait(1)
+        began = self.t
+        self.robot.press_stop()
+        for when in ("before it has noticed", "after"):
+            with self.subTest(when):
+                self.hear("Follow the red shirt.", began)
+                self.assertFalse(self.robot.now["following"])
+            self.wait(1)
+        self.hear("Follow the red shirt.")
+        self.assertTrue(self.robot.now["following"], "a new order should count")
+
+    def test_a_follow_that_got_no_answer_is_called_off(self):
+        """It may have got through, or be about to."""
+        def lost():
+            self.robot.during_follow = lambda: None
+            self.robot.now["following"] = True
+            raise RobotError("timed out")
+        self.robot.during_follow = lost
+        self.hear("Follow the red shirt.")
+        self.assertFalse(self.robot.now["following"])
+        self.assertSaid(vm.CUT_OFF)
+
+    def test_follow_app_gone_in_the_middle_of_it_all(self):
+        def gone():
+            self.robot.down = True
+            self.talk.stop_now()
+        self.robot.during_follow = gone
+        self.hear("Follow the red shirt.")               # must not raise
+        self.assertSaid(vm.CUT_OFF)
+
+    def test_a_stop_that_did_not_get_through_is_tried_again(self):
+        self.hear("Follow the red shirt.")
+        self.robot.down = True
+        self.talk.stop_now()
+        self.wait(2)
+        self.assertTrue(self.robot.now["following"])
+        self.robot.down = False
+        self.wait(1)
+        self.assertFalse(self.robot.now["following"], "back, and still driving")
+
+    def test_a_new_order_outranks_an_old_stop_still_owed(self):
+        self.robot.down = True
+        self.talk.stop_now()
+        self.robot.down = False
+        self.hear("Follow the red shirt.")
+        self.wait(2)
+        self.assertTrue(self.robot.now["following"])
 
     def test_while_the_follow_is_on_its_way(self):
         """Stop and follow cross: whichever arrives first, it ends stopped."""
@@ -527,6 +633,16 @@ class TestListen(unittest.TestCase):
         self.assertFalse(self.listen([0, 1, 0])[2].someone_talking)
 
 
+@unittest.skipUnless(np, "needs numpy")
+class TestUnderstand(unittest.TestCase):
+    def test_sentences_become_words_in_order(self):
+        said, heard = [], queue.Queue()
+        for item in ((1.0, "one"), (2.0, ""), (3.0, "three"), None):
+            heard.put(item)
+        voice.understand(heard, mock.Mock(text=str.upper), mock.Mock(hear=lambda *a: said.append(a)))
+        self.assertEqual(said, [("ONE", 1.0), ("", 2.0), ("THREE", 3.0)])
+
+
 class FakeCard:
     """Stands in for voice_audio's Microphone and Speaker."""
 
@@ -548,17 +664,20 @@ def _have_models():
     return (voice_speech.MODELS / voice_speech.Voice.FOLDER).exists()
 
 
-@unittest.skipUnless(_have_models(), "needs sherpa-onnx, miniaudio and models/voice (tools/get_voice_models.sh)")
+@unittest.skipUnless(_have_models(), "needs sherpa-onnx, miniaudio and models/voice (jetson/setup/voice_models.sh)")
 class TestMain(unittest.TestCase):
     """The whole program, real models and threads, with a stand-in sound card and robot."""
 
-    def run_main(self, said, robot):
-        """Hears `said` (by the robot's own plain voice), then the microphone is unplugged."""
+    def run_main(self, said, robot, after=5, during=lambda: None):
+        """Hears `said` (by the robot's own plain voice), then `after` seconds later the
+        microphone is unplugged. during(): runs each 0.1 s, on the microphone's thread."""
+        import camera
         import voice_audio
+        urls = self.urls = []
         speaker_voice = voice_speech.Voice()
         sound = speaker_voice.tts.generate(said, sid=0, speed=1.0)
         speech = voice_speech.resample(np.array(sound.samples, np.float32), sound.sample_rate)
-        hum = np.random.default_rng(0).normal(scale=1e-3, size=len(speech) + 5 * voice.RATE).astype(np.float32)
+        hum = np.random.default_rng(0).normal(scale=1e-3, size=len(speech) + (3 + after) * voice.RATE).astype(np.float32)
         hum[3 * voice.RATE:3 * voice.RATE + len(speech)] += speech
         played = []
 
@@ -569,6 +688,7 @@ class TestMain(unittest.TestCase):
             def __iter__(self):
                 for i in range(0, len(hum), rate := voice.RATE // 10):
                     time.sleep(0.1)
+                    during()
                     yield hum[i:i + rate]
                 raise voice_audio.AudioError("unplugged")
 
@@ -581,7 +701,8 @@ class TestMain(unittest.TestCase):
 
         out = io.StringIO()
         with mock.patch.multiple(voice_audio, Microphone=Microphone, Speaker=Speaker), \
-                mock.patch.object(voice, "RobotClient", lambda url, password: robot), \
+                mock.patch.object(voice, "RobotClient", lambda url, password: urls.append(url) or robot), \
+                mock.patch.object(camera, "tailscale_ip", lambda: "100.64.0.9"), \
                 mock.patch.object(sys, "argv", ["voice.py", "--llm", "http://127.0.0.1:9"]), redirect_stdout(out):
             code = voice.main()
         return code, played, out.getvalue()
@@ -593,6 +714,21 @@ class TestMain(unittest.TestCase):
         self.assertEqual(robot.calls[-1], ("stop",), log)
         self.assertEqual(code, 1)
         self.assertGreaterEqual(len(played), 2, log)     # awake, and picked
+        self.assertEqual(self.urls, ["http://100.64.0.9:8000"], "not where follow_person.py serves")
+
+    def test_killed_or_its_terminal_closed_it_stops_the_robot(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig.name):
+                robot, sent = FakeRobot(), []
+
+                def kill_once_following():
+                    if robot.now["following"] and not sent:
+                        sent.append(sig)
+                        os.kill(os.getpid(), sig)
+                self.addCleanup(signal.signal, sig, signal.signal(sig, signal.SIG_IGN))
+                code, _, log = self.run_main("Follow the person in the red shirt.", robot, 8, kill_once_following)
+                self.assertEqual((code, sent), (0, [sig]), log)
+                self.assertEqual(robot.calls[-1], ("stop",), log)
 
 
 if __name__ == "__main__":

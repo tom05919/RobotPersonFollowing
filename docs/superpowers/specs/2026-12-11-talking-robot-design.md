@@ -42,8 +42,9 @@ microphone -> voice.py (its own process) -> speaker
 | How words sound | A pronunciation list (`lexicon-en-us.txt`) | sherpa-onnx 2 dropped the engine that worked it out. Words not in the list are skipped in silence, so common missing ones are respelled (`RESPELL`) |
 | Sound card | `miniaudio` 1.73 (MIT) | Ready-built for both, so no `sudo apt` on the Jetson |
 | Language model | Qwen3-1.7B (Q4_K_M, 1.1 GB, Apache-2.0) in `llama-server`, over HTTP | Short, eerie answers that stay in character. Qwen3.5-2B rambled and made up facts; LFM2.5-1.2B was bland and dropped the act. Its own process, and `--llm` can point at a laptop instead |
-| Who decides to move | Word rules first. The model is asked only when the words sound like a command and the rules can't read it, and its answer must fit a fixed JSON schema | A chatty model can't invent a movement |
+| Who decides to move | Word rules first. An order has to open its clause ("follow the...") or be asked for ("can you follow..."). The model is asked only when the words sound like a command and the rules can't read it, and its answer must fit a fixed JSON schema | A chatty model can't invent a movement, and "my cat likes to follow me" isn't an order |
 | "Stop" | A keyword spotter that listens all the time, also while the robot talks. The transcript is checked too | It doesn't wait for the sentence to end, or for the language model |
+| Other ways to say it | "Go away", "leave me alone", "don't follow me", "wait", "get away from me" and the like, from the transcript. Any refusal to be followed counts. Generous on purpose | A stop it needn't have made costs nothing. But it only hears these while it's silent |
 | Quiet speakers | `Volume` raises the sound by how quiet the background is | The voice detector misses quiet speech: 54 of 60 sentences found without it, 60 of 60 with |
 | Hearing itself | Speech heard while it talks, and for 0.25 s after, is dropped. The stop word isn't, so the robot never says it, and its written lines avoid words that sound like it ("step", "someone should"). Before each sentence `SelfCheck` listens to it and marks where it might be mistaken | No echo cancellation on the $8 sound board |
 | Follow gap | 1.0 m with `--voice` (`--follow-distance` changes it) | At 0.5 m the camera sees only legs (computed from the placeholder camera height and tilt) |
@@ -71,14 +72,24 @@ Answers are codes, so the voice program chooses the words: `nobody`,
   last `/status` poll, because the page has the Stop button. A spoken "follow"
   is refused when no page is open. `/voice/facts` doesn't count as a poll.
 - **`/stop` is the page's own stop.** Same code, same robot commands.
+- **A stop calls off every order given before it.** The app counts stops, and
+  refuses a spoken order that carries an older count. So Stop on the page also
+  ends a search ("follow the red shirt", nobody in red yet), and it doesn't
+  matter whether a stop or a slow "follow" arrives first.
+- **Nothing slow stands between a stop and the wheels.** The stop word, the
+  transcript and the language model each have their own thread. A stop that
+  doesn't get through is tried again as soon as the app answers.
 - **If the language model is down,** commands and "stop" still work, and the
   robot says lines written in advance.
 - **What it says to strangers:** eerie and curious. No threats, nothing
   sexual, no insults, nothing about anyone's body, race, religion or health.
   If someone sounds really upset it stops and says something kind, without the
   model. Replies are cut at 35 words.
-- **If the voice program ends,** its microphone is unplugged, or it's
-  interrupted, it stops the robot on the way out.
+- **If the voice program ends,** is killed, its terminal closes, or its
+  microphone is unplugged, it stops the robot on the way out. Only if it hangs
+  or gets `kill -9` does the robot carry on, with the page's Stop still there.
+- **The list of things it won't say is a list.** It catches what we thought of
+  and what the models really said, not everything a model could.
 
 ### How far to trust a spoken "stop"
 
@@ -144,7 +155,10 @@ Each step: tests first, then code, then commit.
 for the last: all 114 checks pass. With `--controller direct`: SEEDS. Four seeds run before that found and fixed: "I follow the person in the red
 shirt" (speech to text added the "I") taken for talk; "the last one" for "the left
 one" not asked about again; one "stop" ignored because the robot's own words
-just before had sounded like it.
+just before had sounded like it. An independent review of the code then found ten
+more problems, all fixed and tested: ordinary sentences taken for orders ("I don't
+want you to follow me" made it follow them), the page's Stop not ending a search,
+"leave me alone" waiting for the language model.
 
 **The sim's colours.** MuJoCo 4 draws the people's clothes darker and stronger than
 their textures: a pink shirt comes out red. `run_voice.py` draws them true

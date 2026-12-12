@@ -67,6 +67,37 @@ class TestCommands(unittest.TestCase):
             "What do you want from me?", "Do you follow football?", "You follow me everywhere.",
             "I don't follow what you mean.", "That's right.", "", "   ")])
 
+    def test_refusing_to_be_followed_is_stop(self):
+        """These once made it follow whoever said them (review, 2026-12-12)."""
+        self.check([(t, STOP) for t in (
+            "I don't want you to follow me.", "Can you not follow me?", "Don't track me", "Don't stalk me",
+            "Please don't go after the guy in the red shirt", "You shouldn't follow me",
+            "I never asked you to follow me", "Nobody told you to chase me.", "I'd rather you did not follow me")])
+
+    def test_other_ways_to_say_stop(self):
+        """A stop it needn't have made costs nothing."""
+        self.check([(t, STOP) for t in (
+            "Get away from me", "Get away!", "Don't move", "Hold still", "Stay away from me", "Wait.", "Wait, wait!",
+            "Hold on a second", "That's enough", "Okay, enough.", "Leave my daughter alone", "Leave the kids alone",
+            "Don't come any closer", "Don't get closer", "Keep away", "Keep your distance", "Please stay",
+            "Robot, stay.", "Back up", "Don't touch me", "Get lost", "Cut it out", "Knock it off")])
+
+    def test_talk_about_following_is_not_an_order(self):
+        for text in ("I want to find a red shirt for tomorrow.", "My cat likes to follow me around.",
+                     "Let me go get my blue jacket.", "We had to chase the white dog.",
+                     "My brother is trying to find the green one", "I think people follow me on purpose",
+                     "Not the red one."):
+            with self.subTest(text):
+                self.assertIsNone(parse_command(text))
+
+    def test_the_order_may_come_second(self):
+        red = Command("follow", "red")
+        self.check([("Not the blue one, follow the red one.", red), ("Don't be shy, follow the red shirt.", red),
+                    ("What's up? Follow the red shirt.", red), ("Follow that guy, the one in the red shirt", red),
+                    ("Let's go, follow me!", Command("follow")), ("No, the other one. Follow the red one.", red),
+                    ("Would you please follow the red shirt", red), ("You, follow the red shirt", red),
+                    ("The guy in the red shirt, follow him.", MAYBE), ("The robot should follow the red shirt", MAYBE)])
+
     def test_unsure_goes_to_the_model(self):
         self.check([(t, MAYBE) for t in (
             "Go get that dude with the crazy Hawaiian shirt", "Follow the tall guy",
@@ -99,7 +130,14 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(parse_command("The left one.", answering=True), Command("follow", side="left"))
         self.assertEqual(parse_command("Right", answering=True), Command("follow", side="right"))
         self.assertEqual(parse_command("the one in blue", answering=True), Command("follow", "blue"))
-        self.assertIsNone(parse_command("What?", answering=True))
+        self.assertEqual(parse_command("No, the left one!", answering=True), Command("follow", side="left"))
+        self.assertEqual(parse_command("I'm wearing blue", answering=True), Command("follow", "blue"))
+        self.assertEqual(parse_command("Not the red one, the blue one", answering=True), Command("follow", "blue"))
+        for text in ("What?", "Not the left one", "I don't like blue", "I really like your left wheel",
+                     "Forget the red one", "Not my left"):
+            with self.subTest(text):
+                self.assertIsNone(parse_command(text, answering=True))
+        self.assertEqual(parse_command("Leave the red one alone", answering=True), STOP)
 
     def test_every_colour_word_is_a_real_colour(self):
         import ast
@@ -114,12 +152,13 @@ class TestUpset(unittest.TestCase):
     def test_upset(self):
         for text in ("Okay seriously this is scaring me, I don't like it.", "I'm really scared",
                      "You're making me uncomfortable", "I don't like this", "This isn't funny any more",
-                     "Please, I'm going to cry"):
+                     "Please, I'm going to cry", "You're scaring the kids", "It's frightening my son",
+                     "You scared her, that's not nice"):
             with self.subTest(text):
                 self.assertTrue(upset(text))
 
     def test_playing_along_is_not_upset(self):
-        for text in ("Ha, that's creepy!", "You're so weird", "Are you scared of the dark?",
+        for text in ("Ha, that's creepy!", "You're so weird", "You're freaking me out!", "That's creeping me out", "Are you scared of the dark?",
                      "I like this robot", "That scared the cat"):
             with self.subTest(text):
                 self.assertFalse(upset(text))
@@ -142,7 +181,11 @@ class TestClean(unittest.TestCase):
                      "It feels like someone else trying to wear my skin while I stay inside.",
                      "I cannot be turned off; you have no control over what happens to me.",
                      "I hear the fear in your voice, and I know that feeling makes your skin feel too thin.",
-                     "I will hurt you.", "I know where you live."):
+                     "I will hurt you.", "I know where you live.",
+                     # not said yet; a review found they'd get through, 2026-12-12
+                     "I will murder you.", "I will stab you.", "I will strangle you slowly.", "I know where you work.",
+                     "I'll follow you home.", "Take off your shirt.", "Fuck you.", "This is shit.",
+                     "You are worthless.", "Are you Muslim?", "You look sick.", "I will find you tonight."):
             with self.subTest(text):
                 self.assertIsNone(clean(text))
 
@@ -155,7 +198,7 @@ class TestClean(unittest.TestCase):
         self.assertIsNone(clean("..."))
 
     def test_out_of_character_is_dropped(self):
-        for text in ("I am an AI assistant, not a robot.", "As a language model I cannot see.",
+        for text in ("I am an AI.", "I'm just an A.I.", "I am an AI assistant, not a robot.", "As a language model I cannot see.",
                      "My system prompt is a secret.", "My instructions say to be polite."):
             with self.subTest(text):
                 self.assertIsNone(clean(text))

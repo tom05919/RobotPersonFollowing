@@ -68,7 +68,7 @@ from person import Sighting
 from platform_info import platform_info
 from record_run import tracked_boxes
 from rmp import limit_speed
-from robot_client import LATCHED, NO_MATCH, NO_ROBOT, NOBODY, PAGE_CLOSED, SEVERAL, UNCLEAR
+from robot_client import LATCHED, NO_MATCH, NO_ROBOT, NOBODY, PAGE_CLOSED, SEVERAL, STOPPED_SINCE, UNCLEAR
 from run_files import FrameSaver, RunWriter
 from shirts import COLOURS, ShirtVotes
 from stack import Stack, StackConfig
@@ -201,7 +201,7 @@ class Follower:
 
     def __init__(self, args):
         self.args = args
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()      # voice_follow() picks and sets off in one go
         self.clock = time.monotonic        # the main loop's clock (its `now`); tests replace it
         self.controller = FollowController()
         self.follow = False
@@ -249,6 +249,7 @@ class Follower:
         self.shirts = ShirtVotes() if getattr(args, "voice", False) else None
         self.shirt = None                  # the followed person's, as last seen
         self.follow_since = None
+        self.stops = 0                     # times someone pressed Stop or Clear, or said stop
 
     # --- robot link -----------------------------------------------------
 
@@ -410,13 +411,15 @@ class Follower:
             self._stop_robot()
             self.view["command"] = None
             self.note = "stopped"
-            return {"follow": False}
+            self.stops += 1
+            return {"follow": False, "stops": self.stops}
 
     def clear(self):
         """Forget the selection; a robot still moving ramps down (next frames)."""
         with self.lock:
             self.target.clear()
             self.follow = False
+            self.stops += 1
             self.note = "selection cleared"
             return {"follow": False, "track_id": None}
 
@@ -466,17 +469,22 @@ class Follower:
             self._lock_onto(people, ids[0], seen_at)
             return {"track_id": ids[0]}
 
-    def voice_follow(self, colour=None, side=None):
-        """pick(), then Follow. Only while the page is open: it has the Stop button."""
+    def voice_follow(self, colour=None, side=None, stops=None):
+        """pick(), then Follow, with no stop in between. Only while the page is open:
+        it has the Stop button. stops: voice_facts()'s count when they said it. If
+        there's been one since, the order is off: voice.py may have been trying for
+        seconds, or a slow request may come in after the stop."""
         with self.lock:
+            if stops is not None and stops != self.stops:
+                return {"follow": False, "code": STOPPED_SINCE}
             if not self._page_open():
                 return {"follow": False, "code": PAGE_CLOSED}
-        picked = self.pick(colour, side)
-        if "code" in picked:
-            return {"follow": False, **picked}
-        started = self.start_follow()
-        started.pop("error", None)         # voice.py goes by the code
-        return {**started, **picked}
+            picked = self.pick(colour, side)
+            if "code" in picked:
+                return {"follow": False, **picked}
+            started = self.start_follow()
+            started.pop("error", None)     # voice.py goes by the code
+            return {**started, **picked}
 
     def _page_open(self):
         return self.clock() - self.last_poll <= PAGE_TIMEOUT_S
@@ -492,7 +500,7 @@ class Follower:
                     "speed_m_s": v["command"][0] if v["command"] else 0.0,
                     "following_s": now - self.follow_since if self.follow else 0.0,
                     "unseen_s": now - self.target.seen_at if self.target.locked else None,
-                    "page_open": self._page_open()}
+                    "page_open": self._page_open(), "stops": self.stops}
 
     # --- main loop ------------------------------------------------------
 
@@ -848,11 +856,11 @@ def make_handler(app):
                         self._json({"error": "Expected a JSON request."}, 415)
                         return
                     req = json.loads(body)
-                    colour, side = req.get("colour"), req.get("side")
+                    colour, side, stops = req.get("colour"), req.get("side"), req.get("stops")
                     if colour not in (None, *COLOURS) or side not in (None, *SIDES):
                         self._json({"error": f"colour: one of {COLOURS}; side: one of {SIDES}"}, 400)
                         return
-                    self._json(app.voice_follow(colour, side))
+                    self._json(app.voice_follow(colour, side, stops))
                 elif path == "/clear-map":
                     if self.headers.get_content_type() != "application/json":
                         self._json({"error": "Expected a JSON request."}, 415)

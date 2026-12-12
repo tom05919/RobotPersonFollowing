@@ -2,7 +2,7 @@
 """Talk to the robot in the sim: spoken commands through the real voice.py and the
 real follow app, scored, with a video you can listen to.
 
-    tools/get_voice_models.sh --sim        # once; and tools/run_llm.sh for the conversation
+    bash jetson/setup/voice_models.sh --sim      # once; and bash jetson/run_llm.sh for the conversation
     ~/.venvs/carlab-sim/bin/python sim/run_voice.py                  every scene
     ~/.venvs/carlab-sim/bin/python sim/run_voice.py two-reds --seed 2
 
@@ -276,6 +276,7 @@ class Talk:
             text = self.transcriber.text(sentence)
             self.mouth.thinking_since = time.perf_counter()
             self.conversation.hear(text, began)
+            self.conversation.answer()
             self.mouth.thinking_since = None
         if t >= self.tick_at:
             self.tick_at = t + voice.TICK_S

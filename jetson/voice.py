@@ -1,33 +1,40 @@
 """The talking robot: hears people, does what they say, and talks to them while it
 follows. Runs beside the follow app, on the Jetson:
 
-    python3 jetson/follow_person.py --voice ...      # camera and wheels
-    tools/run_llm.sh                                 # the language model
+    python3 jetson/follow_person.py --voice          # camera and wheels
+    bash jetson/run_llm.sh                           # the language model
     python3 jetson/voice.py                          # this: microphone and speaker
 
     "Follow the person in the red shirt."      picks them and follows
     "Stop."  "Go away."  "Leave me alone."     stays where it is, no model involved
     anything else                              a conversation
 
-Microphone -> Detector -> Transcriber -> Conversation -> Mouth -> speaker. The stop
-word is listened for all the time; everything else only while the robot is silent,
+Microphone -> Detector -> Transcriber -> Conversation -> Mouth -> speaker. The word
+"stop" is listened for all the time; everything else only while the robot is silent,
 or it would talk to itself. Nothing heard is saved or leaves this computer.
+
+Four threads, so nothing slow stands between a "stop" and the wheels: listen() has
+the microphone and the stop word, understand() turns sentences into words and acts on
+"leave me alone", main() waits for the language model, Mouth speaks. The follow app
+counts stops and refuses an order from before the last one, so it doesn't matter
+which gets there first.
 
 Design: docs/superpowers/specs/2026-12-11-talking-robot-design.md
 """
 import argparse
 import queue
+import signal
 import sys
 import threading
 import time
 from pathlib import Path
 
-from robot_client import (NO_MATCH, NOBODY, SEVERAL, UNCLEAR, RobotClient, RobotError)
+from robot_client import (NO_MATCH, NOBODY, SEVERAL, STOPPED_SINCE, UNCLEAR, RobotClient, RobotError)
 from voice_mind import (ADRIFT, ASK_SIDE, ASK_WHO, AWAKE, CUT_OFF, FOUND, GAVE_UP, GONE, HELD, LOST, MAYBE, PICKED,
                         SORRY, STOP, STOPPED, WHO, Command, LanguageModel, Lines, ModelError, Watcher, parse_command, upset)
 from voice_speech import RATE, Detector, SelfCheck, StopWord, Transcriber, Voice, Volume
 
-ROBOT_URL = "http://127.0.0.1:8000"
+ROBOT_PORT = 8000                    # follow_person.py's --http-port
 LLM_URL = "http://127.0.0.1:8080"
 TICK_S = 0.1                         # how often it looks up from listening
 FACTS_S = 0.5                        # how often it asks the follow app what it sees
@@ -98,8 +105,8 @@ class Mouth:
 
 
 class Conversation:
-    """What to do about what was said and seen. stop_now() may be called from any
-    thread; the rest from one."""
+    """What to do about what was said and seen. stop_now() and hear() may be called
+    from any thread; the rest from one."""
 
     def __init__(self, robot, model, mouth, lines=None, clock=time.monotonic):
         self.robot, self.model, self.mouth, self.clock = robot, model, mouth, clock
@@ -107,8 +114,13 @@ class Conversation:
         self.watcher = Watcher()
         self.facts = STANDING_STILL
         self.history = []            # [(they said, it said), ...]
-        self.stopped_at = float("-inf")
+        self.said = queue.Queue()    # (what, when they began): not a stop, waiting for answer()
+        self.stopped_at = float("-inf")        # told to stop by voice
+        self.held_at = float("-inf")           # ... by the page
+        self.stops = None            # the follow app's count of both, as far as we know
+        self.stop_owed = False       # one didn't get through
         self.wanted = None           # the Command it's still looking for someone for
+        self.wanted_stops = None     # self.stops when they said it
         self.wanted_said = self.wanted_until = self.look_at = 0.0
         self.asked_until = float("-inf")       # it asked who: until then a bare "blue" is an answer
         self.asked_colour = None               # "the red one" when there were two: kept for "the left one"
@@ -133,31 +145,58 @@ class Conversation:
         self.wanted = None
         if not again:
             self.mouth.hush()
-        try:
-            self.robot.stop()
-        except RobotError as e:
-            say_log("STOP DID NOT GET THROUGH", e)
+        if not self.stop_wheels():
             line = CUT_OFF
         if not again:
             self.say(line)
 
+    def stop_wheels(self):
+        """False if the follow app didn't answer: _watch() tries again once it does."""
+        try:
+            self.stops = self.robot.stop().get("stops", self.stops)
+            self.stop_owed = False
+        except RobotError as e:
+            say_log("STOP DID NOT GET THROUGH", e)
+            self.stop_owed = True
+        return not self.stop_owed
+
+    def _off(self, began):
+        """Something said then has been overtaken by a stop."""
+        return began <= max(self.stopped_at, self.held_at)
+
     # --- hearing --------------------------------------------------------
 
     def hear(self, text, began):
-        """Someone said text, starting at `began`."""
+        """Someone said text, starting at `began`. Stops at once if that's what they
+        want; anything else waits for answer()."""
         if not text:
             return
         say_log("heard", text)
         if began <= self.stopped_at:             # the sentence with the "stop" in it, or an older one
             if upset(text):
                 self.say(SORRY)
+        elif upset(text):
+            self.stop_now(SORRY)
+        elif parse_command(text, following=self.facts["following"]) == STOP:
+            self.stop_now()
+        else:
+            self.said.put((text, began))
+
+    def answer(self, wait=0.0):
+        """Do something about the next thing said, if it comes within `wait` seconds."""
+        try:
+            text, began = self.said.get(timeout=wait) if wait else self.said.get_nowait()
+        except queue.Empty:
             return
-        if upset(text):
-            return self.stop_now(SORRY)
+        stops = self.stops                       # read first: a stop after this line and the app refuses the order
+        if self._off(began):
+            return
         now = self.clock()
         command = parse_command(text, answering=now < self.asked_until, following=self.facts["following"])
         if command == MAYBE:
             command = self._ask_model(text)
+            if self._off(began):
+                return
         if command is None and now < self.asked_until and self.asked_colour and len(text.split()) <= SHORT_ANSWER:
             self.asked_until = now + ANSWER_S
             return self.say(ASK_SIDE)
@@ -171,7 +210,8 @@ class Conversation:
         if now < self.asked_until and command.side and not command.colour:
             command = Command("follow", self.asked_colour, command.side)
         self.asked_until = float("-inf")
-        self.wanted, self.wanted_said, self.wanted_until = command, began, now + LOOK_FOR_S
+        self.wanted_said, self.wanted_until, self.wanted_stops = began, now + LOOK_FOR_S, stops
+        self.wanted = command
         self._look(first=True)
 
     def _ask_model(self, text):
@@ -202,21 +242,24 @@ class Conversation:
 
     def _look(self, first=False):
         """Try to pick the person it was told to follow."""
-        wanted, began = self.wanted, self.clock()
-        if wanted is None or self.wanted_said <= self.stopped_at:
+        wanted = self.wanted
+        if wanted is None or self._off(self.wanted_said):
+            self.wanted = None
             return
-        self.look_at = began + LOOK_EVERY_S
+        self.look_at = self.clock() + LOOK_EVERY_S
         try:
-            answer = self.robot.follow(wanted.colour, wanted.side)
+            answer = self.robot.follow(wanted.colour, wanted.side, self.wanted_stops)
         except RobotError as e:
             say_log("follow app", e)
             self.wanted = None
+            self.stop_wheels()                   # the order may have got through, or be about to
             return self.say(CUT_OFF)
-        if self.stopped_at >= began:             # "stop" while that was on its way: it may have come second
-            self.robot.stop()
+        if self._off(self.wanted_said):          # "stop" while that was on its way
+            self.wanted = None
+            self.stop_wheels()
             return
         if answer["follow"]:
-            self.wanted = None
+            self.wanted, self.stop_owed = None, False
             self.watcher.reset()
             self.history = []                    # someone new
             self.facts = {**self.facts, "following": True}
@@ -229,7 +272,7 @@ class Conversation:
         self.wanted = None
         if code == SEVERAL:
             self.asked_until, self.asked_colour = self.clock() + ANSWER_S, wanted.colour
-        self.say(code, count=answer.get("matches"))
+        self.say(HELD if code == STOPPED_SINCE else code, count=answer.get("matches"))
 
     # --- the rest of the time -------------------------------------------
 
@@ -246,7 +289,11 @@ class Conversation:
             self._watch(now)
 
     def _watch(self, now):
+        stops = self.stops
         try:
+            if self.stop_owed:
+                self.stop_wheels()
+                stops = self.stops
             self.facts = self.robot.facts()
         except RobotError as e:
             if not self.cut_off:
@@ -256,7 +303,12 @@ class Conversation:
             self.watcher.reset()
             return
         self.cut_off = False
-        moment = self.watcher.update(self.facts, now)
+        called_off = False
+        if self.stops == stops:                  # none of ours while we asked
+            if stops is not None and self.facts["stops"] > stops:          # the page's Stop, or Clear
+                self.held_at, called_off, self.wanted = now, self.wanted is not None, None
+            self.stops = self.facts["stops"]
+        moment = self.watcher.update(self.facts, now) or (HELD if called_off else None)
         if moment is None or (moment in (HELD, GONE) and now - self.stopped_at < OWN_STOP_S):
             return
         # Losing and finding them is news; the rest can wait for a lull.
@@ -268,8 +320,7 @@ class Conversation:
 
 def listen(blocks, volume, detector, stop_word, mouth, conversation, heard, clock=time.monotonic):
     """The microphone's thread: the stop word always, whole sentences (onto the
-    queue `heard`, with when they began) while the robot is silent. It never waits
-    for the models, so a stop gets through while one is thinking."""
+    queue `heard`, with when they began) while the robot is silent."""
     for block in blocks:
         block = volume.feed(block)
         if stop_word.feed(block) and not mouth.sounds_like_stop():
@@ -284,11 +335,20 @@ def listen(blocks, volume, detector, stop_word, mouth, conversation, heard, cloc
         conversation.someone_talking = detector.hearing
 
 
+def understand(heard, transcriber, conversation):
+    """The transcriber's thread: sentences (until a None) to words."""
+    for began, sentence in iter(heard.get, None):
+        conversation.hear(transcriber.text(sentence), began)
+
+
 def main():
-    from voice_audio import AudioError, Microphone, Speaker, device_names    # here, so the simulator needs no sound card
+    # Here, so the simulator needs no sound card.
+    from camera import tailscale_ip
+    from voice_audio import AudioError, Microphone, Speaker, device_names
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--robot", default=ROBOT_URL, help="the follow app (default: %(default)s)")
+    ap.add_argument("--robot", metavar="URL",
+                    help=f"the follow app (default: port {ROBOT_PORT} on this computer's Tailscale address, as it uses)")
     ap.add_argument("--password-file", type=Path, help="file with the follow page's password, if it has one")
     ap.add_argument("--llm", default=LLM_URL, help="llama-server (default: %(default)s)")
     ap.add_argument("--microphone", metavar="NAME", help="part of its name; see --devices")
@@ -300,39 +360,40 @@ def main():
             print(f"{kind}: {', '.join(names) or 'none'}")
         return 0
 
+    # Told to end, or its terminal closed: leave as Ctrl-C does, stopping the robot.
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.default_int_handler)
     password = args.password_file.read_text().strip() if args.password_file else None
-    robot, heard = RobotClient(args.robot, password), queue.Queue()
+    robot, heard = RobotClient(args.robot or f"http://{tailscale_ip()}:{ROBOT_PORT}", password), queue.Queue()
     voice, transcriber = Voice(), Transcriber()
 
-    def run_ears(*parts):
+    def until_it_fails(part, *parts):
+        """Deaf from here on, so nobody could stop it by voice: it stops itself."""
         try:
-            listen(*parts)
+            part(*parts)
         except AudioError as e:
             say_log("microphone", e)
+        finally:
+            conversation.stop_now()
 
     with Speaker(voice.rate, args.speaker) as speaker, Microphone(RATE, args.microphone) as microphone:
         mouth = Mouth(voice, speaker, SelfCheck())
         conversation = Conversation(robot, LanguageModel(args.llm), mouth)
-        ears = threading.Thread(target=run_ears, daemon=True, args=(
-            microphone, Volume(), Detector(), StopWord(), mouth, conversation, heard))
-        ears.start()
-        conversation.say(AWAKE)
+        threads = [threading.Thread(target=until_it_fails, daemon=True, args=parts) for parts in (
+            (listen, microphone, Volume(), Detector(), StopWord(), mouth, conversation, heard),
+            (understand, heard, transcriber, conversation))]
         try:
-            while ears.is_alive():
-                try:
-                    began, sentence = heard.get(timeout=TICK_S)
-                    conversation.hear(transcriber.text(sentence), began)
-                except queue.Empty:
-                    pass
+            for thread in threads:
+                thread.start()
+            conversation.say(AWAKE)
+            while all(thread.is_alive() for thread in threads):
+                conversation.answer(wait=TICK_S)
                 conversation.tick()
             return 1
         except KeyboardInterrupt:
             return 0
         finally:                                 # it can't hear "stop" any more
-            try:
-                robot.stop()
-            except RobotError as e:
-                say_log("STOP DID NOT GET THROUGH", e)
+            conversation.stop_wheels()
 
 
 if __name__ == "__main__":

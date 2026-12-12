@@ -7,7 +7,7 @@
     voice.speak("Hello.")      samples to play, in an eerie voice
 
 Samples are float32, -1 to 1, mono; 16 kHz coming in (RATE), voice.rate going out.
-The models are in models/voice: tools/get_voice_models.sh fetches them.
+The models are in models/voice: jetson/setup/voice_models.sh fetches them.
 """
 import re
 from collections import deque
@@ -28,7 +28,7 @@ class MissingModels(Exception):
 def _model(folder, name):
     path = Path(folder) / name
     if not path.exists():
-        raise MissingModels(f"{path} isn't there: run tools/get_voice_models.sh")
+        raise MissingModels(f"{path} isn't there: run jetson/setup/voice_models.sh")
     return str(path)
 
 

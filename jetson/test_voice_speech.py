@@ -130,11 +130,11 @@ class TestEerie(unittest.TestCase):
 class TestMissing(unittest.TestCase):
     def test_says_how_to_get_the_models(self):
         for part in (vs.Detector, vs.StopWord, vs.Transcriber, vs.Voice):
-            with self.subTest(part.__name__), self.assertRaisesRegex(vs.MissingModels, "get_voice_models"):
+            with self.subTest(part.__name__), self.assertRaisesRegex(vs.MissingModels, "voice_models.sh"):
                 part(models="/nowhere")
 
 
-@unittest.skipUnless(HAVE_MODELS, "needs sherpa-onnx and models/voice (tools/get_voice_models.sh --sim)")
+@unittest.skipUnless(HAVE_MODELS, "needs sherpa-onnx and models/voice (jetson/setup/voice_models.sh --sim)")
 class TestHearing(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -223,7 +223,7 @@ def _words(text):
     return "".join(c for c in text.lower() if c.isalpha() or c == " ").split()
 
 
-@unittest.skipUnless(HAVE_MODELS, "needs sherpa-onnx and models/voice (tools/get_voice_models.sh --sim)")
+@unittest.skipUnless(HAVE_MODELS, "needs sherpa-onnx and models/voice (jetson/setup/voice_models.sh --sim)")
 class TestStopWord(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -4,7 +4,7 @@ its real HTTP server and robot_client.RobotClient, with a stand-in robot.
     python3 -m unittest jetson/test_voice_app.py      (needs OpenCV and ultralytics)
 """
 import argparse
-import importlib.util
+import socket
 import sys
 import threading
 import unittest
@@ -18,12 +18,13 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "jetson"))
 sys.path.insert(0, str(ROOT / "sim"))
-HAVE = all(importlib.util.find_spec(m) for m in ("cv2", "ultralytics"))
+from test_shirts import PAINT, installed, scene, seen            # noqa: E402
+
+HAVE = installed("cv2") and installed("ultralytics")
 if HAVE:
     import follow_person as fp                                    # noqa: E402
     from robot_client import RobotClient, RobotError              # noqa: E402
     from test_follow_person import FakeRobot                      # noqa: E402
-    from test_shirts import PAINT, scene, seen                    # noqa: E402
     from follow import FollowController                           # noqa: E402
     from goals import GoalSelector                                # noqa: E402
 from test_geometry import person_box                              # noqa: E402
@@ -173,11 +174,47 @@ class TestSafety(VoiceAppCase):
 
     def test_spoken_stop_stops_the_robot(self):
         people = self.following_red()
-        self.assertEqual(self.client.stop(), {"follow": False})
+        self.assertFalse(self.client.stop()["follow"])
         before = len(self.robot.sent)
         self.assertEqual(self.robot.sent[-1], (0.0, 0.0))
         self.frames(people, 5)
         self.assertEqual(self.robot.sent[before:], [], "drove again after a spoken stop")
+
+    def test_the_pages_stop_calls_off_an_order_still_being_tried(self):
+        """voice.py keeps trying for 8 s while nobody is in red. Stop ends that too."""
+        self.frames([person(1, "blue", 640.0)], 5)
+        order = self.client.facts()["stops"]
+        self.assertEqual(self.client.follow("red", stops=order)["code"], "no_match")
+        for button in (self.app.stop, self.app.clear):
+            with self.subTest(button.__name__):
+                order = self.client.facts()["stops"]
+                button()                                # on the page
+                self.frames([person(2, "red", 640.0)], 5)
+                self.assertEqual(self.client.follow("red", stops=order), {"follow": False, "code": "stopped_since"})
+                self.assertFalse(self.app.follow)
+        self.assertTrue(self.client.follow("red", stops=self.client.facts()["stops"])["follow"])
+
+    def test_stop_says_how_many_there_were(self):
+        """So voice.py can tell its own stops from the page's."""
+        self.frames([person(1, "red", 640.0)], 5)
+        before = self.client.facts()["stops"]
+        self.assertEqual(self.client.stop()["stops"], before + 1)
+        self.assertEqual(self.client.facts()["stops"], before + 1)
+
+    def test_stop_waits_for_a_spoken_follow_to_finish(self):
+        """A stop between picking them and setting off was lost: now it comes after both."""
+        self.frames([person(1, "red", 640.0)], 5)
+        pick, stopping = self.app.pick, threading.Thread(target=self.app.stop)
+
+        def pick_then_someone_presses_stop(colour, side):
+            answer = pick(colour, side)
+            stopping.start()
+            stopping.join(0.2)
+            return answer
+        self.app.pick = pick_then_someone_presses_stop
+        self.client.follow("red")
+        stopping.join(2)
+        self.assertFalse(self.app.follow, "set off after Stop")
 
     def test_no_robot_and_latched_say_so(self):
         self.following_red()
@@ -250,6 +287,20 @@ class TestFollowDistance(unittest.TestCase):
 
 @unittest.skipUnless(HAVE, "needs OpenCV and ultralytics")
 class TestRobotClient(unittest.TestCase):
+    def test_answers_that_make_no_sense_are_one_error(self):
+        """Cut off half-way, not HTTP, nothing, not an answer, or a refusal without a reason."""
+        ok = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s"
+        for reply in (ok % (50, b'{"follow":'), b"what?\r\n\r\n", b"", ok % (2, b"[]"),
+                      ok % (17, b'{"follow": false}')):
+            with self.subTest(reply), socket.create_server(("127.0.0.1", 0)) as server:
+                def answer():
+                    with server.accept()[0] as s:
+                        s.recv(4096)
+                        s.sendall(reply)
+                threading.Thread(target=answer, daemon=True).start()
+                with self.assertRaises(RobotError):
+                    RobotClient(f"http://127.0.0.1:{server.getsockname()[1]}").follow("red")
+
     def test_no_app_running(self):
         with self.assertRaises(RobotError) as e:
             RobotClient("http://127.0.0.1:9", timeout=0.5).facts()

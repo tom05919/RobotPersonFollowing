@@ -10,7 +10,17 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-HAVE_CV2 = importlib.util.find_spec("cv2") is not None
+
+
+def installed(module):
+    """Really there, not a stand-in another test put in its place."""
+    try:
+        return importlib.util.find_spec(module) is not None
+    except ValueError:
+        return False
+
+
+HAVE_CV2 = installed("cv2")
 if HAVE_CV2:
     import shirts                                        # noqa: E402
 from test_geometry import person_box                     # noqa: E402
