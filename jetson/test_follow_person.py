@@ -8,6 +8,8 @@ import argparse
 import math
 import importlib.util
 import sys
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -419,6 +421,237 @@ class TestSessionRecorder(unittest.TestCase):
         self.assertTrue((run / "frames" / "000002.jpg").exists())
 
 
+@unittest.skipUnless(_real_cv2(), "needs OpenCV to draw and encode the picture")
+class TestPagePainter(unittest.TestCase):
+    """The page's picture is drawn and encoded off the frame loop."""
+
+    VIEW = {"fps": 12.0, "command": (0.3, -10.0)}
+
+    def setUp(self):
+        import threading
+        self.published = []                      # (frame_id, jpeg bytes), in order
+        self.arrived = threading.Semaphore(0)
+        self.image = np.full((72, 128, 3), 40, dtype=np.uint8)
+
+    def publish(self, frame_id, jpeg):
+        self.published.append((frame_id, jpeg))
+        self.arrived.release()
+
+    def test_publishes_a_jpeg_of_the_frame_with_its_boxes(self):
+        import cv2
+        painter = follow_person.PagePainter(self.publish)
+        before = self.image.copy()
+        painter.put(5, self.image, [(7, (20.0, 10.0, 60.0, 60.0), True)], self.VIEW, True)
+        self.assertTrue(self.arrived.acquire(timeout=5), "nothing published within 5 s")
+        painter.close()
+        (frame_id, jpeg), = self.published
+        picture = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        print(f"  painter: frame {frame_id}, {len(jpeg)} bytes, picture {picture.shape}")
+        self.assertEqual(frame_id, 5)
+        self.assertEqual(picture.shape, self.image.shape)
+        self.assertGreater(int(np.abs(picture.astype(int) - before).max()), 60)   # the box was drawn
+        np.testing.assert_array_equal(self.image, before)                          # on a copy
+
+    def test_a_newer_frame_replaces_one_not_started(self):
+        import threading
+        gate = threading.Event()
+        started = threading.Semaphore(0)
+
+        def slow_publish(frame_id, jpeg):
+            started.release()
+            gate.wait(5)                         # the page is slow to take this one
+            self.publish(frame_id, jpeg)
+
+        painter = follow_person.PagePainter(slow_publish)
+        painter.put(1, self.image, [], self.VIEW, False)
+        self.assertTrue(started.acquire(timeout=5))
+        for frame_id in (2, 3, 4):               # the loop runs on meanwhile
+            painter.put(frame_id, self.image, [], self.VIEW, False)
+        gate.set()
+        for _ in range(2):
+            self.assertTrue(self.arrived.acquire(timeout=5))
+        painter.close()
+        print(f"  painter: put 1-4, published {[f for f, _ in self.published]}, skipped {painter.skipped}")
+        self.assertEqual([f for f, _ in self.published], [1, 4])
+        self.assertEqual(painter.skipped, 2)
+
+    def test_close_stops_the_thread(self):
+        painter = follow_person.PagePainter(self.publish)
+        painter.close()
+        self.assertFalse(painter.thread.is_alive())
+
+
+def _yolo_here():
+    try:
+        import torch                                                   # noqa: F401
+        from ultralytics import YOLO
+        return YOLO is not None and (ROOT / "models" / "yolo26n.pt").exists()
+    except Exception:
+        return False
+
+class _SlowGMC:
+    """Stands in for Ultralytics' GMC: the answer depends on this frame and
+    the one before, as the real one's does, and it takes a while."""
+    method = "sparseOptFlow"
+
+    def __init__(self, wait_s=0.0):
+        self.wait_s, self.before, self.calls = wait_s, 0.0, 0
+
+    def apply(self, raw_frame, detections=None):
+        import time
+        time.sleep(self.wait_s)
+        if raw_frame is None:
+            raise ValueError("no picture")
+        self.calls += 1
+        warp = np.eye(2, 3)
+        warp[0, 2] = float(raw_frame.mean()) - self.before
+        self.before = float(raw_frame.mean())
+        return warp
+
+    def reset_params(self):
+        self.before = 0.0
+
+
+class TestEarlyGMC(unittest.TestCase):
+    """BoT-SORT's camera-motion step runs beside YOLO and gives the tracker the same numbers."""
+
+    def frames(self, n=4):
+        return [np.full((6, 8, 3), 10 * k, dtype=np.uint8) for k in range(1, n + 1)]
+
+    def test_the_tracker_gets_the_same_numbers_as_without_it(self):
+        plain, early = _SlowGMC(), follow_person.EarlyGMC(_SlowGMC())
+        self.addCleanup(early.close)
+        for frame in self.frames():
+            early.start(frame)
+            want, got = plain.apply(frame), early.apply(frame, None)
+            print(f"  shift without {want[0, 2]:.1f}, started early {got[0, 2]:.1f}")
+            np.testing.assert_array_equal(got, want)
+        self.assertEqual((early.early, early.late, early.gmc.calls), (4, 0, 4))
+
+    def test_it_runs_while_the_caller_does_something_else(self):
+        import time
+        early = follow_person.EarlyGMC(_SlowGMC(wait_s=0.05))
+        self.addCleanup(early.close)
+        frame = self.frames(1)[0]
+        t0 = time.perf_counter()
+        early.start(frame)
+        started = time.perf_counter() - t0
+        time.sleep(0.06)                               # YOLO, say
+        t0 = time.perf_counter()
+        early.apply(frame)
+        waited = time.perf_counter() - t0
+        print(f"  start() took {1000 * started:.1f} ms, apply() waited {1000 * waited:.1f} ms for a 50 ms step")
+        self.assertLess(started, 0.02)
+        self.assertLess(waited, 0.02)
+
+    def test_a_copy_of_the_started_frame_takes_the_early_answer(self):
+        """Run again on the same picture GMC would see no motion: the tracker
+        would lose its camera-motion step without a word."""
+        early = follow_person.EarlyGMC(_SlowGMC())
+        self.addCleanup(early.close)
+        first, second = self.frames(2)
+        early.start(first)
+        early.apply(first)
+        early.start(second)
+        warp = early.apply(second.copy())
+        self.assertEqual(warp[0, 2], 10.0)
+        self.assertEqual((early.early, early.late, early.gmc.calls), (2, 0, 2))
+
+    def test_a_frame_that_was_not_started_is_done_on_the_spot(self):
+        plain, early = _SlowGMC(), follow_person.EarlyGMC(_SlowGMC())
+        self.addCleanup(early.close)
+        first, second, third = self.frames(3)
+        early.start(first)
+        np.testing.assert_array_equal(early.apply(first), plain.apply(first))
+        np.testing.assert_array_equal(early.apply(second), plain.apply(second))        # never started
+        early.start(second)                                                            # started, never asked for
+        plain.apply(second)
+        np.testing.assert_array_equal(early.apply(third), plain.apply(third))          # another frame
+        self.assertEqual((early.early, early.late), (1, 2))
+
+    def test_a_failure_reaches_the_tracker_as_it_did_before(self):
+        """Ultralytics catches it there and carries on without camera motion for that frame."""
+        early = follow_person.EarlyGMC(_SlowGMC())
+        self.addCleanup(early.close)
+        early.start(None)
+        with self.assertRaises(ValueError):
+            early.apply(None)
+
+    def test_the_rest_of_the_gmc_is_still_there(self):
+        early = follow_person.EarlyGMC(_SlowGMC())
+        self.addCleanup(early.close)
+        self.assertEqual(early.method, "sparseOptFlow")
+        frame = self.frames(1)[0]
+        early.start(frame)
+        early.apply(frame)
+        early.reset_params()                           # the tracker's reset() calls it
+        self.assertEqual(early.gmc.before, 0.0)
+
+
+
+@unittest.skipUnless(_yolo_here(), "needs ultralytics, torch and models/yolo26n.pt")
+class TestPrepareYolo(unittest.TestCase):
+    """The tracker as the app sets it up, on the CPU (the graph needs the Jetson: test_cuda_graph.py)."""
+
+    def track(self, tracker):
+        from ultralytics import YOLO
+        model = YOLO(str(ROOT / "models" / "yolo26n.pt"))
+        kwargs = dict(persist=True, classes=[follow_person.PERSON], tracker=tracker, device="cpu", verbose=False)
+        early, graph = follow_person.prepare_yolo(model, kwargs)
+        if early is not None:
+            self.addCleanup(early.close)
+        return model, kwargs, early, graph
+
+    def frames(self, n=5):
+        """A textured picture sliding 6 px a frame, as when the camera pans."""
+        import cv2
+        rng = np.random.default_rng(0)
+        texture = cv2.GaussianBlur(rng.integers(0, 255, (H + 64, W + 64, 3), dtype=np.uint8), (0, 0), 3)
+        return [np.ascontiguousarray(texture[:H, 6 * k:6 * k + W]) for k in range(n)]
+
+    def test_the_gmc_starts_early_and_the_tracker_takes_its_answers(self):
+        model, kwargs, early, graph = self.track(str(ROOT / "jetson" / "botsort_reid.yaml"))
+        self.assertIs(model.predictor.trackers[0].gmc, early)
+        self.assertIsNone(graph)                       # no CUDA on this computer
+        for frame in self.frames():
+            early.start(frame)
+            result = model.track(frame, **kwargs)[0]
+        print(f"  GMC answers ready-made {early.early}, worked out on the spot {early.late}")
+        self.assertEqual((early.early, early.late), (5, 0))
+        self.assertEqual(follow_person.track_boxes(result), [])
+
+    def test_the_tracker_gets_the_warps_ultralytics_alone_would_give_it(self):
+        from ultralytics import YOLO
+        tracker = str(ROOT / "jetson" / "botsort_reid.yaml")
+        stock = YOLO(str(ROOT / "models" / "yolo26n.pt"))
+        model, kwargs, early, _ = self.track(tracker)
+        stock.track(np.zeros((H, W, 3), dtype=np.uint8), **kwargs)     # as prepare_yolo does
+        warps = {"stock": [], "early": []}
+
+        def recording(apply, name):
+            def recorded(raw_frame, detections=None):
+                warps[name].append(apply(raw_frame, detections))
+                return warps[name][-1]
+            return recorded
+
+        stock.predictor.trackers[0].gmc.apply = recording(stock.predictor.trackers[0].gmc.apply, "stock")
+        early.apply = recording(early.apply, "early")
+        for frame in self.frames():
+            stock.track(frame, **kwargs)
+            early.start(frame)
+            model.track(frame, **kwargs)
+        for a, b in zip(warps["stock"], warps["early"]):
+            print(f"  shift: Ultralytics alone ({a[0, 2]:+.2f}, {a[1, 2]:+.2f}) px, started early "
+                  f"({b[0, 2]:+.2f}, {b[1, 2]:+.2f}) px")
+        self.assertEqual(len(warps["early"]), 5)
+        np.testing.assert_allclose(warps["early"], warps["stock"], atol=1e-9)
+        self.assertLess(warps["stock"][-1][0, 2], -4.0)                # it did see the picture slide
+
+    def test_a_tracker_without_gmc_is_left_alone(self):
+        model, kwargs, early, graph = self.track("bytetrack.yaml")
+        self.assertIsNone(early)
+
+
 class TestStackFollower(unittest.TestCase):
     """--controller stack: the LD19's legs, the person filter, map, A*, RMPs."""
 
@@ -435,14 +668,18 @@ class TestStackFollower(unittest.TestCase):
         self.now = 1000.0
         self.app.clock = lambda: self.now
 
-    def frame(self, people, legs_at=(2.3, 0.0)):
+    def next_frame(self):
+        """The page polls, time moves on a frame, the robot's rows come in (standing still)."""
         self.app.status()
         self.frame_id += 1
         self.now += FRAME_S
-        for _ in range(round(FRAME_S / 0.005)):           # telemetry: standing still
+        for _ in range(round(FRAME_S / 0.005)):
             self.tick += 1
             self.app._on_row({"tick": self.tick, "angle_x100": 0, "gyro_turn": 7.5,
                               "encoder_left": 0, "encoder_right": 0, "motors_off": 0, "state": 14})
+
+    def frame(self, people, legs_at=(2.3, 0.0)):
+        self.next_frame()
         if legs_at is not None:
             self.lidar.put(self.fake_scan.scan(circles=self.fake_scan.person(*legs_at),
                                                t0=self.now - 0.1))
@@ -456,6 +693,133 @@ class TestStackFollower(unittest.TestCase):
         self.assertEqual(self.app.start_follow(), {"follow": True})
         for _ in range(10):
             self.frame([PERSON])
+
+    def test_a_turn_is_handed_to_the_stack_once(self):
+        taken = []
+        on_scan = self.app.stack.on_scan
+        self.app.stack.on_scan = lambda scan, **kw: (taken.append(scan), on_scan(scan, **kw))[1]
+        self.frame([PERSON])
+        self.frame([PERSON], legs_at=None)               # no new turn: nothing to take
+        self.frame([PERSON])
+        print(f"\n    3 frames, 2 new turns: the stack got {len(taken)}")
+        self.assertEqual(len(taken), 2)
+        self.assertIsNot(taken[0], taken[1])
+
+    def early_frame(self, people, during=lambda: None):
+        """A frame as main() runs it: the turn started in its thread first,
+        then `during` in place of finding the people, then the step."""
+        self.next_frame()
+        self.lidar.put(self.fake_scan.scan(circles=self.fake_scan.person(2.3, 0.0), t0=self.now - 0.1))
+        tilt = self.app.tilt()
+        self.app.start_scan()
+        during()
+        self.app.step(self.frame_id, self.now, people, W, H, FRAME_S, 10.0, tilt_deg=tilt)
+
+    def slow_scans(self, seconds=0.05):
+        """The stack's on_scan, slowed down. -> [(thread name, scan)] as they are taken."""
+        taken = []
+        on_scan = self.app.stack.on_scan
+
+        def slow(scan, **kw):
+            time.sleep(seconds)
+            taken.append((threading.current_thread().name, scan))
+            return on_scan(scan, **kw)
+
+        self.app.stack.on_scan = slow
+        self.addCleanup(self.app.shutdown)
+        return taken
+
+    def test_a_turn_started_early_is_taken_in_its_thread_and_not_again(self):
+        taken = self.slow_scans()
+        for _ in range(3):
+            self.early_frame([PERSON])
+        print(f"\n    3 frames: turns taken in {[name for name, _ in taken]}, "
+              f"waits {self.app.timing['ms_scan']:.1f} ms in the last step")
+        self.assertEqual(len(taken), 3)
+        self.assertTrue(all(name.startswith("scan") for name, _ in taken), taken)
+        self.assertEqual(len({id(scan) for _, scan in taken}), 3)
+
+    def test_the_step_waits_for_a_turn_still_being_taken(self):
+        """Following uses this frame's turn: the step must not run ahead of it."""
+        self.slow_scans(0.08)
+        seen = []
+        update = self.app.stack.update
+        self.app.stack.update = lambda *a, **kw: (seen.append(self.app.stack.scan), update(*a, **kw))[1]
+        self.early_frame([PERSON])
+        print(f"\n    the step waited {self.app.timing['ms_scan']:.0f} ms; "
+              f"the stack had the turn when it was updated: {seen[0] is not None}")
+        self.assertIsNotNone(seen[0])
+        self.assertGreater(self.app.timing["ms_scan"], 50)
+
+    def test_the_turn_runs_while_the_people_are_found(self):
+        self.slow_scans(0.05)
+        self.early_frame([PERSON], during=lambda: time.sleep(0.1))
+        print(f"\n    scan 50 ms beside 100 ms of other work: the step waited "
+              f"{self.app.timing['ms_scan']:.1f} ms for it")
+        self.assertLess(self.app.timing["ms_scan"], 25)
+
+    def test_a_failed_turn_ends_the_step_as_it_did_before(self):
+        self.addCleanup(self.app.shutdown)
+
+        def fail(scan, **kw):
+            raise ValueError("bad turn")
+
+        self.app.stack.on_scan = fail
+        with self.assertRaisesRegex(ValueError, "bad turn"):
+            self.early_frame([PERSON])
+
+    def test_a_cleared_map_waits_for_the_turn_being_taken(self):
+        """Clearing the map half-way through a turn would be undone by the
+        rest of it. Both take the app's lock, so one waits for the other."""
+        order = []
+        self.slow_scans(0.08)
+        on_scan = self.app.stack.on_scan
+        self.app.stack.on_scan = lambda scan, **kw: (on_scan(scan, **kw), order.append("turn taken"))[0]
+        self.early_frame([PERSON])                       # a map to clear
+        order.clear()
+
+        def clear():
+            time.sleep(0.02)                             # the turn is under way
+            self.app.clear_map()
+            order.append("map cleared")
+
+        self.early_frame([PERSON], during=clear)
+        print(f"\n    {order}")
+        self.assertEqual(order, ["turn taken", "map cleared"])
+
+    def test_shutdown_ends_the_scan_thread(self):
+        self.slow_scans(0.01)
+        self.early_frame([PERSON])
+        self.assertTrue(any(t.name.startswith("scan") for t in threading.enumerate()))
+        self.app.shutdown()
+        left = [t.name for t in threading.enumerate() if t.name.startswith("scan")]
+        print(f"\n    scan threads left after shutdown: {left}")
+        self.assertEqual(left, [])
+
+    def test_a_cable_pulled_while_a_turn_is_taken_does_not_end_the_loop(self):
+        """The LD19's reader thread sets `latest` to None when the port dies.
+        That can happen between two looks at it."""
+        scan = self.fake_scan.scan(circles=self.fake_scan.person(2.3, 0.0), t0=self.now)
+
+        class Dying(FakeLidar):
+            looks = 0
+
+            @property
+            def latest(self):
+                self.looks += 1
+                return scan if self.looks == 1 else None
+
+            @latest.setter
+            def latest(self, value):
+                pass
+
+        self.app.lidar = Dying()
+        self.app.lidar.scans = 1
+        self.frame([PERSON], legs_at=None)
+        print(f"\n    the app looked at `latest` {self.app.lidar.looks} time(s); stack has the scan: "
+              f"{self.app.stack.scan is not None}")
+        self.assertIsNotNone(self.app.stack.scan)
+        self.frame([PERSON], legs_at=None)               # and the dead LiDAR is no trouble after
 
     def test_drives_toward_the_person_on_their_legs(self):
         self.follow()

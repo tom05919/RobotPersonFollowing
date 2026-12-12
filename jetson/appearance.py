@@ -20,6 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
+import cuda_graph
+
 DEFAULT_WEIGHTS = Path(__file__).resolve().parent.parent / "models" / "osnet_ain_x1_0_msmt17.pth"
 MAX_BOXES = 8                 # boxes per frame that get a look: the biggest ones
 MIN_SIDE_PX = 8               # smaller crops get no look
@@ -133,17 +135,8 @@ class OSNet:
     def _capture(self, n):
         """A CUDA graph of one pass for a batch of n: (graph, input, output)."""
         torch = self.torch
-        x = torch.zeros(n, HEIGHT, WIDTH, 3, device=self.device, dtype=torch.uint8)
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.no_grad(), torch.cuda.stream(stream):
-            for _ in range(3):                         # warm up cuDNN before capture
-                self._forward(x)
-        torch.cuda.current_stream().wait_stream(stream)
-        graph = torch.cuda.CUDAGraph()
-        with torch.no_grad(), torch.cuda.graph(graph):
-            y = self._forward(x)
-        return graph, x, y
+        return cuda_graph.capture(
+            self._forward, torch.zeros(n, HEIGHT, WIDTH, 3, device=self.device, dtype=torch.uint8))
 
     def _embed(self, crops):
         """(n, H, W, 3) uint8 BGR numpy -> (n, 512) float32 numpy."""

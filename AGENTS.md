@@ -22,6 +22,7 @@ with stages, pass checks and the evaluation, is
 | Firmware ultrasonic stop (`firmware/APP/ultra_guard.c`) | Merged, not flashed, bench test not done |
 | W9 perception tools (run recorder, TensorRT timing, camera field of view) | Merged, not run on the Jetson yet |
 | Who the person is (`target_lock.py`) | On main, 2026-12-11: by OSNet looks only (colour removed), with an online classifier and evidence per track number. Sim 15/15. On the robot since 2026-12-11; cosine band refit on three labelled real sessions (0.62 / 0.85). OSNet costs about 23 ms a frame, which slowed the loop from 8.3 to 6 Hz |
+| Frame rate of the follow loop | 6.5 Hz driving on 2026-12-11 (9.5 standing still). Causes and fixes: `docs/2026-12-12-frame-rate.md`. Branch `w16-frame-rate`: YOLO as one CUDA graph; the tracker's GMC, the LiDAR scan and the page's picture each in a thread beside the loop; the CPU clock held up for the app's threads (`cpu_clock.py`, no sudo); a faster map and planner. Track, looks and scan on recorded frames: 77 ms to 50 ms. About 15 Hz expected while driving; not run on the robot yet. `python3 jetson/loop_timing.py LOG` checks a drive. Still open: the search stops the loop 0.3-0.5 s once a second; the Jetson is in 25 W mode |
 | LD19 LiDAR | Mounted and in use. Its height, offset and blind wedge are not measured; it sees the robot's own body behind it (finding 1 of the following doc) |
 
 Unmerged work on GitHub:

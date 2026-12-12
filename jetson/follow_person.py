@@ -42,6 +42,7 @@ import statistics
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -52,6 +53,8 @@ import cv2
 import numpy as np
 from ultralytics import YOLO
 
+import cpu_clock
+import cuda_graph
 import geometry
 import target_lock
 import topdown
@@ -100,14 +103,17 @@ LOG_COLUMNS = ["t", "frame", "people", "target", "x1", "y1", "x2", "y2", "bearin
                "pose_x", "pose_y", "pose_heading_deg", "goal", "goal_x", "goal_y",
                "est_x", "est_y", "est_seen", "hidden_by", "gate"]
 # How long this frame's steps took (ms), and how old the picture was when its
-# boxes came out (age_ms). ms_after: recording, drawing, the page's JPEG and
-# the top-down view, all in the same loop.
+# boxes came out (age_ms). ms_scan: the wait for the LiDAR turn started in its
+# own thread (Follower.start_scan), near 0 when it was done in time. ms_after:
+# recording, handing the picture to the page's thread (PagePainter) and the
+# top-down view.
 TIMING_COLUMNS = ["ms_track", "ms_looks", "ms_scan", "ms_lock", "ms_stack", "ms_after", "age_ms"]
 LOG_COLUMNS += TIMING_COLUMNS
 STACK_LOST_S = 40.0                        # with the stack, TargetLock keeps their looks this long:
                                            # past the search's 30 s, so a person found again is known
 
 GREEN, ORANGE, WHITE, BLACK = (0, 200, 0), (0, 140, 255), (255, 255, 255), (0, 0, 0)
+PAGE_JPEG_QUALITY = 80                     # the page's picture
 
 
 def _plain(v):
@@ -247,7 +253,9 @@ class Follower:
         self.odo_lock = threading.Lock()                   # rows come in on the link's thread
         self.tick_clock = TickClock()
         self.lidar = getattr(args, "lidar", None)          # ld19.LD19 or None
-        self.lidar_count = 0
+        self.taken_scan = None                             # the LD19 turn the stack got last
+        self.scan_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scan")
+        self.scan_job = None                               # start_scan()'s turn, until step() has it
         self.stack = None
         if getattr(args, "controller", "direct") == "stack":
             self.stack = Stack(StackConfig(
@@ -440,14 +448,17 @@ class Follower:
         or None for now: the stack turns its bearings by how far the robot has
         turned since."""
         a = self.args
+        t0 = time.perf_counter()
+        job, self.scan_job = self.scan_job, None
+        if job is not None:
+            job.result()                   # before the lock, which its thread needs; its error is raised here
         with self.lock:
             self.frame_id, self.frame_w, self.frame_h = frame_id, frame_w, frame_h
             self.history.append((frame_id, now, people))
             while now - self.history[0][1] > HISTORY_S:
                 self.history.popleft()
 
-            t0 = time.perf_counter()
-            if self.stack is not None:
+            if self.stack is not None and job is None:
                 self._take_scan()
             t1 = time.perf_counter()
             was = self.target.track_id
@@ -522,13 +533,29 @@ class Follower:
 
     sent_speed = 0.0                       # m/s last sent by the stack path
 
+    def start_scan(self):
+        """Start on the newest LD19 turn now, in the scan's own thread, while
+        the caller finds the people in the picture: the map, the legs and the
+        stop zone cost the loop nothing then. step() waits for it, and leaves
+        a turn that came in meanwhile to the next frame (0.06 s older at most;
+        the safety gate allows a scan 0.35 s)."""
+        if self.stack is not None and self.lidar is not None:
+            self.scan_job = self.scan_thread.submit(self._scan_under_lock)
+
+    def _scan_under_lock(self):
+        with self.lock:                    # a click or a cleared map must not land half-way through
+            self._take_scan()
+
     def _take_scan(self):
-        """Hand a new LD19 turn to the stack (main loop, lock held)."""
+        """Hand a new LD19 turn to the stack (lock held)."""
         lidar = self.lidar
-        if lidar is None or lidar.scans == self.lidar_count or lidar.latest is None:
+        # One look at `latest`: the LD19's thread swaps it for the next turn,
+        # or for None when the port dies, at any moment.
+        scan = lidar.latest if lidar is not None else None
+        if scan is None or scan is self.taken_scan:
             return
-        self.lidar_count = lidar.scans
-        self.stack.on_scan(lidar.latest, pose_at=self._pose_at)
+        self.taken_scan = scan
+        self.stack.on_scan(scan, pose_at=self._pose_at)
 
     def _robot_bearing(self, box, distance, frame_w):
         """Box -> direction from the axle (rad, robot frame), through the
@@ -700,6 +727,7 @@ class Follower:
             return out
 
     def shutdown(self):
+        self.scan_thread.shutdown()        # before the lock: a turn under way needs it
         with self.lock:
             self.follow = False
             self._stop_robot()
@@ -745,6 +773,49 @@ def draw(image, shown, view, follow):
         cv2.putText(image, text, (10, image.shape[0] - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
                     colour, thickness, cv2.LINE_AA)
     return image
+
+
+class PagePainter:
+    """Draws the boxes on a frame and encodes it for the page in its own
+    thread, so the frame loop doesn't wait for it: about 10 ms of every frame
+    on the Jetson (2026-12-12), and OpenCV releases the interpreter while it
+    works. One frame waits at most: a newer one replaces it, so the page
+    always gets the newest picture and the loop never queues behind the page."""
+
+    def __init__(self, publish, quality=PAGE_JPEG_QUALITY):
+        self.publish, self.params = publish, [cv2.IMWRITE_JPEG_QUALITY, quality]
+        self.waiting = None                    # (frame_id, frame, shown, view, follow)
+        self.skipped = 0                       # frames replaced before they were drawn
+        self.closed = False
+        self.ready = threading.Condition()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def put(self, frame_id, frame, shown, view, follow):
+        """Hand over a frame as step() left it. frame is only read: it is drawn on a copy."""
+        with self.ready:
+            if self.waiting is not None:
+                self.skipped += 1
+            self.waiting = (frame_id, frame, shown, view, follow)
+            self.ready.notify()
+
+    def _run(self):
+        while True:
+            with self.ready:
+                self.ready.wait_for(lambda: self.waiting is not None or self.closed)
+                if self.waiting is None:
+                    return
+                (frame_id, frame, shown, view, follow), self.waiting = self.waiting, None
+            ok, jpeg = cv2.imencode(".jpg", draw(frame.copy(), shown, view, follow), self.params)
+            if ok:
+                self.publish(frame_id, jpeg.tobytes())
+
+    def close(self):
+        """Finish the frame in hand, if any, and stop."""
+        with self.ready:
+            self.closed = True
+            self.ready.notify()
+        self.thread.join()
 
 
 def make_handler(app):
@@ -835,6 +906,92 @@ def make_handler(app):
     return Handler
 
 
+class EarlyGMC:
+    """BoT-SORT's camera-motion step (GMC), started as soon as the frame is
+    in hand instead of after YOLO.
+
+    Ultralytics runs GMC inside the tracker: optical flow on the CPU, 22-30 ms
+    a frame on the Jetson (2026-12-12), after YOLO has finished. With
+    gmc_method sparseOptFlow it needs only the picture, so start(frame) runs
+    it in a thread while YOLO works (OpenCV releases the interpreter), and
+    apply(), which the tracker calls, hands over the answer. The tracker gets
+    the same numbers for the same frames in the same order, only sooner.
+
+    GMC itself is left as Ultralytics has it. Without it the person was lost
+    in most frames of a recorded session, and a cheaper one (a quarter-size
+    picture, 150 corners) lost them for good where the robot swung fast
+    (docs/2026-12-12-frame-rate.md).
+
+    Stands in for the tracker's gmc: anything else asked of it goes to the
+    real one. early / late count the answers that were ready-made and those
+    worked out on the spot (a frame that start() never saw).
+    """
+
+    def __init__(self, gmc):
+        self.gmc = gmc
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gmc")
+        self.frame = self.answer = None
+        self.early = self.late = 0
+
+    def start(self, frame):
+        """Begin this frame's GMC. The next apply() should be for the same frame."""
+        self._settle()
+        self.frame, self.answer = frame, self.pool.submit(self.gmc.apply, frame)
+
+    def apply(self, raw_frame, detections=None):
+        """What the tracker calls: the 2x3 warp for raw_frame. A failure in
+        the thread is raised here, where Ultralytics catches it."""
+        frame, answer = self.frame, self.answer
+        self.frame = self.answer = None
+        # A copy of the started frame counts as that frame: run again on the
+        # same picture, GMC would see no motion at all.
+        if answer is not None and (raw_frame is frame or (
+                getattr(raw_frame, "shape", None) == getattr(frame, "shape", ())
+                and np.array_equal(raw_frame, frame))):
+            self.early += 1
+            return answer.result()
+        if answer is not None:
+            answer.exception()                 # let it finish: it has changed the GMC's memory
+        self.late += 1
+        return self.gmc.apply(raw_frame, detections)
+
+    def _settle(self):
+        """Wait out a started frame nobody asked for."""
+        if self.answer is not None:
+            self.answer.exception()
+            self.frame = self.answer = None
+
+    def close(self):
+        self._settle()
+        self.pool.shutdown()
+
+    def __getattr__(self, name):               # method, reset_params, downscale, ...
+        return getattr(self.gmc, name)
+
+
+def start_gmc_early(model):
+    """Put an EarlyGMC in place of the GMC of the tracker Ultralytics built
+    (8.4.218: predictor.trackers[0]; the app tracks one stream). Returns it,
+    or None for a tracker whose GMC needs the boxes first or that has none."""
+    trackers = getattr(model.predictor, "trackers", None) or []
+    gmc = getattr(trackers[0], "gmc", None) if trackers else None
+    if gmc is None or getattr(gmc, "method", None) != "sparseOptFlow":
+        return None
+    trackers[0].gmc = EarlyGMC(gmc)
+    return trackers[0].gmc
+
+
+def prepare_yolo(model, track, graph=True, size=(WIDTH, HEIGHT)):
+    """Set model.track(frame, **track) up for the Jetson: the tracker's GMC
+    started early (EarlyGMC: call its start(frame) before each track) and,
+    with graph, the network as one fp16 CUDA graph (cuda_graph.py) for frames
+    of this size. Tracks one blank frame first: Ultralytics builds its
+    predictor and tracker on the first call.
+    Returns (the EarlyGMC or None, the GraphForward or None where there's no CUDA)."""
+    model.track(np.zeros((size[1], size[0], 3), dtype=np.uint8), **track)
+    return start_gmc_early(model), (cuda_graph.speed_up(model.predictor.model.model) if graph else None)
+
+
 def track_boxes(result):
     """[(track_id, (x1, y1, x2, y2)), ...] for the tracked people in one result."""
     boxes = result.boxes
@@ -888,6 +1045,9 @@ def main():
                         help="camera gain (0-100) with a fixed exposure. GUESS: tune by the logged brightness")
     parser.add_argument("--mains-hz", type=int, choices=(50, 60), default=60,
                         help="mains frequency, so lights don't flicker in the picture (US: 60)")
+    parser.add_argument("--no-graph", action="store_true",
+                        help="run YOLO as Ultralytics does, not as one fp16 CUDA graph "
+                             "(cuda_graph.py: 33 ms a frame instead of 6)")
     parser.add_argument("--record", action="store_true",
                         help="save each follow session (pictures, every box, the chosen box, "
                              "telemetry) under --runs; run_video.py draws one")
@@ -899,6 +1059,11 @@ def main():
                         help="where the web viewer saves individual maps")
     args = parser.parse_args()
     set_follow_distance(args.follow_distance)
+    try:
+        cpu_clock.hold()                   # first: the threads started below inherit it
+        print("CPU clock: held up for this program's threads", flush=True)
+    except cpu_clock.NotHeld as e:
+        print(f"CPU clock: left to the governor ({e})", flush=True)
     try:
         args.appearance = OSNet()
     except FileNotFoundError as e:
@@ -932,6 +1097,11 @@ def main():
     signal.signal(signal.SIGTERM, signal.default_int_handler)
 
     model = YOLO(args.model)
+    track = dict(persist=True, classes=[PERSON], tracker=args.tracker, device=0, verbose=False)
+    early_gmc, graph = prepare_yolo(model, track, graph=not args.no_graph)
+    print("YOLO: " + ("one CUDA graph, fp16" if graph is not None else "as Ultralytics runs it")
+          + ("; the tracker's camera-motion step runs beside it" if early_gmc is not None else ""),
+          flush=True)
     app = Follower(args)
     app.maybe_connect()
     camera = Camera(CAMERA, WIDTH, HEIGHT)
@@ -959,6 +1129,7 @@ def main():
     log = csv.writer(log_file)
     log.writerow(LOG_COLUMNS)
     print(f"Logging every frame to {log_path}", flush=True)
+    painter = PagePainter(app.publish)
 
     try:
         last_count, frame_id, fps = 0, 0, 0.0
@@ -971,9 +1142,11 @@ def main():
                 continue
             last_count = count
             tilt = app.tilt()                  # the lean as the picture was taken, near enough
+            app.start_scan()
             t0 = time.perf_counter()
-            result = model.track(frame, persist=True, classes=[PERSON], tracker=args.tracker,
-                                 device=0, verbose=False)[0]
+            if early_gmc is not None:
+                early_gmc.start(frame)
+            result = model.track(frame, **track)[0]
             t1 = time.perf_counter()
             now = time.monotonic()
             dt = min(now - last_t, MAX_DT)
@@ -992,10 +1165,7 @@ def main():
             if rec is not None:
                 rec.frame(frame_id, now, frame, tracked_boxes(result), result.speed["inference"],
                           view["box"], follow)
-            image = draw(frame.copy(), shown, view, follow)
-            ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
-            if ok:
-                app.publish(frame_id, jpeg.tobytes())
+            painter.put(frame_id, frame, shown, view, follow)
             app.publish_world(now)
             app.timing.update(ms_track=1000 * (t1 - t0), ms_looks=1000 * (t2 - t1),
                               ms_after=1000 * (time.perf_counter() - t3),
@@ -1011,6 +1181,9 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        painter.close()
+        if early_gmc is not None:
+            early_gmc.close()
         if rec is not None:
             rec.close()
         app.shutdown()

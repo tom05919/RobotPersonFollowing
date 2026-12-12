@@ -10,7 +10,8 @@ export: FP16 engine at 640, the size the app runs. If it fails (TensorRT
 models/export_<time>.json: that is the "ruled out" record. Pass --onnx-only to
 stop at the ONNX step and see whether that much works.
 
-bench: for each model, the same frames through
+bench: for each model (yolo26n.pt+graph is the .pt run as one fp16 CUDA graph,
+cuda_graph.py: what the follow app does), the same frames through
   predict  YOLO alone: Ultralytics' own pre / inference / post times
   track    model.track() with each tracker config, wall time per frame: what
            the follow app's loop pays (it calls track() once per frame)
@@ -162,12 +163,20 @@ def person_boxes(result):
     return [] if b is None else [tuple(v) for v in b.xyxy.tolist()]
 
 
-def bench_model(path, frames, args):
+GRAPH = "+graph"                # a model named yolo26n.pt+graph: the .pt run as one fp16 CUDA graph
+
+
+def bench_model(name, frames, args):
     from ultralytics import YOLO
-    out = {"model": str(path)}
+    import cuda_graph
+    out = {"model": str(name)}
+    graph = str(name).endswith(GRAPH)
+    path = str(name).removesuffix(GRAPH)
     model = YOLO(str(path), task="detect")
-    for frame in frames[:args.warmup]:
+    for k, frame in enumerate(frames[:args.warmup]):
         model.predict(frame, classes=[PERSON], device=args.device, imgsz=IMGSZ, verbose=False)
+        if graph and k == 0 and cuda_graph.speed_up(model.predictor.model.model) is None:
+            raise RuntimeError("no CUDA here: a CUDA graph needs the Jetson's GPU")
     pre, inf, post, wall, boxes = [], [], [], [], []
     for frame in frames:
         t0 = time.perf_counter()
@@ -193,6 +202,8 @@ def bench_model(path, frames, args):
                 t0 = time.perf_counter()
                 model.track(frame, persist=True, classes=[PERSON], tracker=tracker, device=args.device,
                             imgsz=IMGSZ, verbose=False)
+                if graph and k == 0:
+                    cuda_graph.speed_up(model.predictor.model.model)
                 if k >= args.warmup:
                     times.append(1000 * (time.perf_counter() - t0))
             ms = stats_ms(times)
@@ -211,6 +222,8 @@ def fmt(v, digits=1):
 def bench(args):
     frames, source = load_frames(args)
     models = args.models or [str(p) for p in (MODELS / "yolo26n.pt", MODELS / "yolo26n.engine") if p.exists()]
+    if not args.models and (MODELS / "yolo26n.pt").exists():
+        models.insert(1, str(MODELS / "yolo26n.pt") + GRAPH)
     if not models:
         sys.exit("No models: pass --models, or put yolo26n.pt (and yolo26n.engine) in ~/carlab/models")
     results, all_boxes = [], []
@@ -268,7 +281,9 @@ def main():
     src = b.add_mutually_exclusive_group()
     src.add_argument("--run", help="a recorded run folder (record_run.py): its frames")
     src.add_argument("--images", help="a folder of pictures")
-    b.add_argument("--models", nargs="+", help="default: models/yolo26n.pt and models/yolo26n.engine")
+    b.add_argument("--models", nargs="+",
+                   help="default: models/yolo26n.pt, the same as one CUDA graph (yolo26n.pt+graph, "
+                        "cuda_graph.py) and models/yolo26n.engine")
     b.add_argument("--trackers", nargs="+", default=TRACKERS)
     b.add_argument("--frames", type=int, default=300)
     b.add_argument("--warmup", type=int, default=20)

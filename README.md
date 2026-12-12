@@ -346,7 +346,10 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
 | `jetson/odometry.py` | `Odometry`: pose (x, y, heading, pitch) from the telemetry's encoders and turn gyro; `pose_at(t)` for deskewing scans |
 | `jetson/square_test.py` | Drives a 2 m square by odometry; how far from the start it really ends is the odometry's error (`--sim` for the sim) |
-| `jetson/follow_person.py` | Click a person in the browser, the robot follows them. `--controller stack --condition 2-5` runs the following-and-search stack; the default is today's direct following. `--record` saves each follow session to `runs/`, `--record-world` the top-down view every frame. The frame log in `logs/` times each step (`ms_*` columns) |
+| `jetson/follow_person.py` | Click a person in the browser, the robot follows them. `--controller stack --condition 2-5` runs the following-and-search stack; the default is today's direct following. `--record` saves each follow session to `runs/`, `--record-world` the top-down view every frame. The frame log in `logs/` times each step (`ms_*` columns). YOLO runs as one fp16 CUDA graph (`--no-graph` for Ultralytics' own way). The tracker's camera-motion step, the LiDAR scan and the page's picture each run in a thread beside the loop, and the app asks the kernel to keep the CPU clock up (`cpu_clock.py`) |
+| `jetson/cuda_graph.py` | Runs a network as one CUDA graph: one launch from the CPU instead of one per layer. YOLO's forward pass on the Jetson: 33 ms to 6 ms, same boxes. Used by `follow_person.py` and `appearance.py` |
+| `jetson/cpu_clock.py` | Keeps the CPU clock up for a program's threads without root (a utilization clamp). The Jetson's governor otherwise drops the clock from 1.34 to 0.73 GHz when the loop's work is spread over threads. Used by `follow_person.py` (`docs/2026-12-12-frame-rate.md`) |
+| `jetson/loop_timing.py` | Where each frame's time went, from a follow log: loop rate and each step's ms for Follow off and for driving, and the frames later than the firmware's 0.3 s command timeout (`docs/2026-12-12-frame-rate.md`) |
 | `jetson/target_lock.py` | Who the clicked person is, by looks only: OSNet looks, an online classifier of them against the people around them (refit every 0.5 s), evidence per track number. No position |
 | `jetson/appearance.py` | OSNet-AIN x1.0 looks (512 numbers per box). On the Jetson's GPU: BatchNorm folded, fp16, CUDA graphs: about 6 ms for 1 person, 17 ms for 4. Needs `models/osnet_ain_x1_0_msmt17.pth` (where from: `docs/superpowers/specs/2026-12-11-osnet-look-design.md`; `jetson/osnet_ain.py` is the model, copied from the authors) |
 | `jetson/stack.py` | The whole following-and-search stack in one object: scan cleanup, legs, person filter, map, goal, A*, RMPs, safety gate. `make_controller(condition)` for the sim and the evaluation |
@@ -361,7 +364,7 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/label_run.py` | On the Mac: click who the target is every few frames of a run |
 | `jetson/reid_compare.py` | `TargetLock` vs the tracker alone on labelled runs; prints the cosine band (`COS_LO`, `COS_HI`) to refit `target_lock.py` with |
 | `jetson/run_video.py` | Draw a recorded run as a video: every box grey, the app's chosen box green |
-| `jetson/bench_yolo.py` | Export YOLO to TensorRT and time it against the `.pt`, with and without BoT-SORT's ReID |
+| `jetson/bench_yolo.py` | Export YOLO to TensorRT and time it against the `.pt` and the `.pt` as a CUDA graph (`yolo26n.pt+graph`), with and without BoT-SORT's ReID |
 | `jetson/camera_check.py` | Measure the camera's field of view (and where the height goes) |
 
 What to run on the robot for these: `docs/2026-12-02-w9-perception-checks.md`.
