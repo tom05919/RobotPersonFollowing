@@ -169,6 +169,7 @@ def clean(text):
 PICKED, FOUND, LOST, CLOSE, AWAY, MINUTE = "picked", "found", "lost", "close", "away", "minute"
 HELD, GONE = "held", "gone"          # follow went off without a word: by a button, or they left for good
 STOPPED, SORRY, ASK_WHO, GAVE_UP, ADRIFT = "stopped", "sorry", "ask_who", "gave_up", "adrift"
+CUT_OFF = "cut_off"                  # the follow app doesn't answer, so neither do the wheels
 AWAKE = "awake"
 
 # {shirt}: their shirt's colour. {count}: how many people matched.
@@ -222,6 +223,7 @@ LINES = {
              "I would rather hear what you think.",
              "Hmm. I will think about that after you have gone.",
              "You ask that as if you already know."],
+    CUT_OFF: ["I can't reach my wheels. Someone should press the button on my page."],
     NOBODY: ["I don't see anyone. But I can hear you."],
     NO_MATCH: ["I don't see that colour on anyone. Not yet. Come where I can see you.",
                "Nobody is wearing that. Tell them to come closer."],
