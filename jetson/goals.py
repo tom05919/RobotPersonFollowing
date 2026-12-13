@@ -35,9 +35,10 @@ def _hidden_by(est):
 
 
 class GoalSelector:
-    FOLLOW_DISTANCE = 1.2      # m, the gap kept. Was 0.5 (as FollowController): closer than about
+    FOLLOW_DISTANCE = 1.0      # m, the gap kept. Was 0.5 (as FollowController): closer than about
                                # 0.8 m only their legs are in the picture, where looks tell people
-                               # apart worst (robot, 2026-12-11). follow_person.py --follow-distance
+                               # apart worst (robot, 2026-12-11). Then 1.2; 1.0 since the lab run of
+                               # 2026-12-13 (Ty's call). follow_person.py --follow-distance
     GOAL_SPEED = 1.5           # m/s: the follow set point moves no faster than this (a brisk walk),
                                # so an estimate that jumps (a wrong range) doesn't throw the robot
     LOST_GRACE_S = 0.3         # unseen this long before leaving follow (a missed frame isn't a loss)
@@ -91,7 +92,7 @@ class GoalSelector:
 
     def _follow_point(self, est, robot, t):
         # Velocity is useful for search, but even a small heading error
-        # swings a 1.2 m offset sideways. Always approach on the sight line.
+        # swings a 1 m offset sideways. Always approach on the sight line.
         px, py = est.xy
         dx, dy = px - robot.x, py - robot.y
         d = math.hypot(dx, dy)

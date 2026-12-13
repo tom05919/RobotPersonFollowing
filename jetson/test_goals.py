@@ -31,7 +31,7 @@ class TestSteadyFollowPoint(unittest.TestCase):
     """On the robot (2026-12-11) a person standing still had velocity noise of
     0.2-0.4 m/s, and their estimate jumped 0.5-1 m when a range came from the
     camera instead of their legs. The set point flipped between 'on the line to
-    the robot' and 'behind them along their velocity', 1.2 m each way, and the
+    the robot' and 'behind them along their velocity', a gap each way, and the
     robot chased it. A standing person's set point must hold still."""
 
     def test_velocity_noise_does_not_flip_the_set_point(self):

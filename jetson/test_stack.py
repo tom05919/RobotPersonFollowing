@@ -174,7 +174,7 @@ class TestStack(unittest.TestCase):
 
     def test_loss_just_beyond_gap_does_not_accelerate_on_a_prediction(self):
         s = Stack(config(5))
-        s.update(0, Pose2D(0), 0.16, frame=True, target=Sighting(0.0, 1.23))
+        s.update(0, Pose2D(0), 0.16, frame=True, target=Sighting(0.0, s.selector.FOLLOW_DISTANCE + 0.03))
         for k in range(1, 24):
             t = 0.16 * k
             pose = Pose2D(t)
