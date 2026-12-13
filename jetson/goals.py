@@ -49,6 +49,10 @@ class GoalSelector:
     ARRIVE_RADIUS = 0.3        # m: a goal counts as reached inside this
     LOOK_ANGLE = math.radians(90)   # simple search looks this far each side ...
     NEAR_LOOK_ANGLE = math.radians(35)   # keep the last bearing inside the nominal 100 deg camera view
+    ROUND_LOOK_ANGLE = math.radians(120)  # lost up close: then on round, at this and half a turn, so
+                                          # the 100 deg view has passed over the whole circle
+    SIDE_MIN_ANGLE = math.radians(10)     # their last bearing this far off the heading tells which
+                                          # edge of the picture they left by (robot, 2026-12-13)
     LOOK_DWELL_S = 1.0              # ... holding each look this long
     LOOK_TIMEOUT_S = 3.0            # ... and skipping a look it can't turn to in this long
     TRAIL_SPAN = 0.4           # m of trail that gives their heading at loss
@@ -74,6 +78,7 @@ class GoalSelector:
         self.look_start = None     # when the current look was asked for
         self.looks_done = False
         self.look_here = False     # lost within the gap: look round without driving
+        self.look_side = 1         # ... turning this way: +1 left, -1 right
         self.last_point = None     # (t, x, y) of the last follow set point
 
     # ---- helpers -------------------------------------------------------
@@ -150,10 +155,14 @@ class GoalSelector:
         return Goal(TRAIL, lx, ly, travel)
 
     def lose_nearby(self, est, robot, t):
-        """Their box left the picture up close. Look where it went before
-        sweeping either side. Only a steady sighting permits travel again."""
+        """Their box left the picture up close. Look where it went, then on
+        round a full turn, starting with the side it left by: someone who
+        walked past the robot is beside or behind it (robot, 2026-12-13).
+        Only a steady sighting permits travel again."""
         x, y = est.xy
-        self.lost_at = (t, robot.x, robot.y, math.atan2(y - robot.y, x - robot.x))
+        face = math.atan2(y - robot.y, x - robot.x)
+        self.lost_at = (t, robot.x, robot.y, face)
+        self.look_side = -1 if _wrap(face - robot.heading) <= -self.SIDE_MIN_ANGLE else 1
         self.look_here = True
         self.looks, self.seen_since, self.last_point = None, None, None
         self._set(VIEWPOINT, t)
@@ -167,8 +176,12 @@ class GoalSelector:
         if math.hypot(robot.x - lx, robot.y - ly) > self.ARRIVE_RADIUS and self.looks is None:
             return Goal(VIEWPOINT, lx, ly, face)
         if self.looks is None:
-            angle = self.NEAR_LOOK_ANGLE if self.look_here else self.LOOK_ANGLE
-            self.looks = [face, _wrap(face + angle), _wrap(face - angle)]
+            if self.look_here:
+                near, on = self.look_side * self.NEAR_LOOK_ANGLE, self.look_side * self.ROUND_LOOK_ANGLE
+                turns = (near, on, math.pi, -on, -near)      # one way round, never doubling back
+            else:
+                turns = (self.LOOK_ANGLE, -self.LOOK_ANGLE)
+            self.looks = [face] + [_wrap(face + a) for a in turns]
             self.look_since, self.look_start = None, t
         if self.look_since is None and abs(_wrap(robot.heading - self.looks[0])) < math.radians(15):
             self.look_since = t

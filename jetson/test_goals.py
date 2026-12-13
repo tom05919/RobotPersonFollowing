@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import geometry  # noqa: E402
 from goals import GoalSelector  # noqa: E402
 from world import PersonEstimate, Pose2D  # noqa: E402
 
@@ -143,21 +144,62 @@ class TestHidden(unittest.TestCase):
         self.assertEqual(g.kind, "stop")
 
 
+def close_loss(est_xy, seconds, **selector):
+    """Lose them up close with the robot at the origin facing +x, then turn
+    (instantly) to each look the selector asks for. Returns the selector, the
+    goals cycle by cycle, and the looks in order (degrees, repeats dropped)."""
+    s = GoalSelector(**selector)
+    robot = Pose()
+    s.lose_nearby(est(0, *est_xy), robot, 0)
+    goals, looks = [], []
+    for k in range(round(seconds / DT)):
+        t = k * DT
+        g = s.update(est(t, *est_xy, seen=False), robot, t, grid=object())
+        robot.heading = g.face
+        goals.append(g)
+        if not looks or looks[-1] != round(math.degrees(g.face)):
+            looks.append(round(math.degrees(g.face)))
+    return s, goals, looks
+
+
+class TestCloseLoss(unittest.TestCase):
+    """Their box left the picture inside the gap. On the robot (2026-12-13) he
+    walked past its right side 0.4 m away: it looked left, then right, each 35
+    deg, and stood facing that way for 18 s while he was beside it."""
+
+    def test_first_looks_keep_the_last_bearing_in_the_camera(self):
+        s, goals, looks = close_loss((1.23, 0), 2.0)
+        self.assertEqual(len(looks), 2)
+        self.assertLess(max(map(abs, looks)), 50)
+        self.assertGreater(max(map(abs, looks)), 0)
+
+    def test_looks_first_to_the_side_their_box_left(self):
+        for side in (1, -1):
+            bearing = side * math.radians(20)
+            s, goals, looks = close_loss((math.cos(bearing), math.sin(bearing)), 2.0)
+            self.assertEqual(looks, [side * 20, side * 55], f"side {side}")
+
+    def test_looks_all_the_way_round_without_driving(self):
+        s, goals, looks = close_loss((1.0, 0), 12.0)
+        for g in goals:
+            self.assertEqual((g.kind, g.xy), ("viewpoint", (0.0, 0.0)))
+        half_view = geometry.HFOV_DEG / 2
+        for bearing in range(-180, 180, 5):
+            off = min(abs((bearing - look + 180) % 360 - 180) for look in looks)
+            self.assertLessEqual(off, half_view, f"{bearing} deg never in the picture: looks {looks}")
+        self.assertTrue(s.looks_done)
+
+    def test_turns_one_way_round(self):
+        # No doubling back over what it has already seen: each look is less
+        # than half a turn on from the last, the same way every time.
+        for side in (1, -1):
+            bearing = side * math.radians(20)
+            s, goals, looks = close_loss((math.cos(bearing), math.sin(bearing)), 12.0)
+            steps = [(b - a + 180) % 360 - 180 for a, b in zip(looks, looks[1:])]
+            self.assertTrue(all(side * step > 0 for step in steps), f"side {side}: looks {looks}")
+
+
 class TestSimpleSearch(unittest.TestCase):
-    def test_close_search_keeps_last_bearing_in_the_camera(self):
-        s = GoalSelector()
-        robot = Pose()
-        s.lose_nearby(est(0, 1.23, 0), robot, 0)
-        angles = []
-        for k in range(50):
-            t = k * DT
-            g = s.update(est(t, 1.23, 0, seen=False), robot, t)
-            self.assertEqual(g.xy, (robot.x, robot.y))
-            robot.heading = g.face
-            angles.append(math.degrees(g.face))
-        self.assertLess(max(map(abs, angles)), 50)
-        self.assertLess(min(angles), 0)
-        self.assertGreater(max(angles), 0)
 
     def test_looks_ahead_then_left_then_right(self):
         s = GoalSelector()
