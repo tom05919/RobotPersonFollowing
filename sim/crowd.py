@@ -49,27 +49,36 @@ def pass_scene(side=-1):
                  [Route(path, speed=PASS_SPEED, start=2)], room(-4, -3, 4, 3))
 
 
-def drive(scene, seed, ctrl, delay=DELAY):
+def drive(scene, seed, ctrl, delay=DELAY, world=None):
     """Delayed detections with simulated IDs. Use run_app for real vision."""
-    world = sw.SimWorld(scene, seed=seed)
+    if world is None:
+        world = sw.SimWorld(scene, seed=seed)
     dt = 1 / sw.CAMERA_FPS
     detours = 0
 
     def pose_at(t):
         return world.poses[max(0, round(t / 0.005) - 1)]
 
-    world.advance(delay)
+    last_scan = None
+    due = delay
+    world.advance(max(1, math.ceil(delay / 0.005 - 1e-6)) * 0.005)
     while world.t < scene.seconds - 1e-6 and not world.fallen():
         pose = world.poses[-1]
         taken, boxes, _ = next(f for f in reversed(world.frames) if f[0] <= world.t - delay + 1e-6)
         turned = pose.heading - pose_at(taken).heading
         detections = [replace(d, bearing=d.bearing - turned) for d in boxes]
-        ctrl.stack.on_scan(world.scans[-1], pose_at=pose_at)
+        # At 15 Hz the first frame precedes the 10 Hz scanner's first turn.
+        if world.scans and world.scans[-1] is not last_scan:
+            last_scan = world.scans[-1]
+            ctrl.stack.on_scan(last_scan, pose_at=pose_at)
         cmd = ctrl.step(world.t, pose, None, detections, dt)
         world.drive(cmd)
         if ctrl.stack.goal is not None and ctrl.stack.goal.kind == "follow" and "goal" in ctrl.stack.nav.last:
             detours += 1
-        world.advance(min(dt, round(scene.seconds - world.t, 4)))
+        # Deliver each picture on the first 5 ms tick after its full delay.
+        due += dt
+        tick = math.ceil(min(due, scene.seconds) / 0.005 - 1e-6)
+        world.advance((tick - len(world.poses)) * 0.005)
     return world, detours
 
 
