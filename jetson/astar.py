@@ -55,28 +55,27 @@ class Plan:
 
 class _Moves:
     """A cost raster ready for the search loop: padded with one impassable
-    cell all round (so no bounds checks), with each of the 8 moves' cost
-    precomputed per cell, inf where the move enters an impassable cell or
-    cuts the corner of one."""
+    cell all round (so no bounds checks), flat. The search works out each of
+    the 8 moves as it goes: a move costs its length times the cell it enters,
+    and may not enter an impassable cell or cut the corner of one.
+
+    The raster is read through a memoryview, so only the cells the search
+    touches become Python floats. Precomputing the eight moves' costs for
+    every cell as lists took 27 ms of a 35 ms plan on the Jetson, for a
+    search that takes about 60 cells off its queue (PR 28, 2026-12-12)."""
 
     def __init__(self, cost):
         rows, cols = cost.shape
         self.rows, self.cols, self.pcols = rows, cols, cols + 2
         padded = np.full((rows + 2, cols + 2), np.inf)
         padded[1:-1, 1:-1] = cost
-        wall = ~np.isfinite(padded)
         self.n = padded.size
-        self.moves = []
-        for dr, dc in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
-            dst = _shift(padded, dr, dc)
-            ok = np.isfinite(dst)
-            if dr and dc:
-                ok &= ~_shift(wall, dr, 0, fill=True) & ~_shift(wall, 0, dc, fill=True)
-            step = np.full_like(padded, np.inf)
-            step[ok] = (SQRT2 if dr and dc else 1.0) * dst[ok]
-            # Only the expanded cells are read. Avoid boxing all eight costs
-            # for every cell into Python floats on every replan.
-            self.moves.append((dr * self.pcols + dc, memoryview(step.reshape(-1))))
+        self.cost = memoryview(padded.reshape(-1))
+        p = self.pcols
+        # (index step, length in cells, the two cells a diagonal passes between: 0, 0 for a straight move)
+        self.moves = [(1, 1.0, 0, 0), (-1, 1.0, 0, 0), (p, 1.0, 0, 0), (-p, 1.0, 0, 0),
+                      (p + 1, SQRT2, p, 1), (p - 1, SQRT2, p, -1),
+                      (-p + 1, SQRT2, -p, 1), (-p - 1, SQRT2, -p, -1)]
 
     def idx(self, r, c):
         return (r + 1) * self.pcols + (c + 1)
@@ -103,7 +102,7 @@ class _Moves:
         g_score[s_idx] = 0.0
         heap = [(h[s_idx], -0.0, s_idx)]
         push, pop = heapq.heappush, heapq.heappop
-        moves = self.moves
+        moves, cost = self.moves, self.cost
         expanded = 0
         while heap:
             _, gs, cur = pop(heap)
@@ -113,12 +112,12 @@ class _Moves:
             expanded += 1
             if cur == g_idx:
                 break
-            for di, step_cost in moves:
-                c = step_cost[cur]
-                if c == inf:
-                    continue
+            for di, length, side_a, side_b in moves:
                 nb = cur + di
-                ng = gs + c
+                c = cost[nb]
+                if c == inf or (side_a and (cost[cur + side_a] == inf or cost[cur + side_b] == inf)):
+                    continue
+                ng = gs + length * c
                 if ng < g_score[nb] and (allowed is None or allowed[nb]):
                     g_score[nb] = ng
                     came[nb] = cur
@@ -168,15 +167,6 @@ class CostMap:
 
     def fine_cost_raster(self):
         return np.where(self.blocked, np.inf, self.cost)
-
-
-def _shift(a, dr, dc, fill=np.inf):
-    """out[r, c] = a[r + dr, c + dc], `fill` off the edge."""
-    out = np.full_like(a, fill)
-    rows, cols = a.shape
-    out[max(-dr, 0):rows - max(dr, 0), max(-dc, 0):cols - max(dc, 0)] = \
-        a[max(dr, 0):rows - max(-dr, 0), max(dc, 0):cols - max(-dc, 0)]
-    return out
 
 
 def _neighbours(cols):

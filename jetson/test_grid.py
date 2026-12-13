@@ -4,6 +4,7 @@ ray-cast against a few wall segments here.
 
     python3 -m unittest jetson/test_grid.py
 """
+import heapq
 import math
 import sys
 import time
@@ -13,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from astar import CostMap, PlanConfig, plan, travel_distance   # noqa: E402
+from astar import CostMap, PlanConfig, _Moves, plan, travel_distance   # noqa: E402
 from frontiers import find_frontiers, frontier_mask             # noqa: E402
 from grid import Mapper, distance_field, edt_capped, recentre   # noqa: E402
 from world import Grid, Pose2D, Scan, _edt                      # noqa: E402
@@ -72,6 +73,47 @@ def occ(grid, x0, y0, x1, y1, value=3.0):
     r0, c0 = grid.to_cell((x0, y0))
     r1, c1 = grid.to_cell((x1, y1))
     grid.log_odds[r0:r1 + 1, c0:c1 + 1] = value
+
+
+def cheapest_cost(cost, s, goal):
+    """Dijkstra on a cost raster (inf: blocked) with A*'s moves: 8 neighbours,
+    a step costs its length times the cell it enters, and a diagonal may not
+    cut the corner of a blocked cell. The route's cost, or None."""
+    rows, cols = cost.shape
+    best, heap = {s: 0.0}, [(0.0, s)]
+    while heap:
+        d, (r, c) = heapq.heappop(heap)
+        if (r, c) == goal:
+            return d
+        if d > best[(r, c)]:
+            continue
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                nr, nc = r + dr, c + dc
+                if not (dr or dc) or not (0 <= nr < rows and 0 <= nc < cols):
+                    continue
+                if not math.isfinite(cost[nr, nc]):
+                    continue
+                if dr and dc and not (math.isfinite(cost[nr, c]) and math.isfinite(cost[r, nc])):
+                    continue
+                nd = d + (math.sqrt(2) if dr and dc else 1.0) * cost[nr, nc]
+                if nd < best.get((nr, nc), math.inf):
+                    best[(nr, nc)] = nd
+                    heapq.heappush(heap, (nd, (nr, nc)))
+    return None
+
+
+def route_cost(cost, cells):
+    """A route's cost by those moves, or nan if a step isn't one of them."""
+    total = 0.0
+    for (r, c), (nr, nc) in zip(cells, cells[1:]):
+        dr, dc = nr - r, nc - c
+        if max(abs(dr), abs(dc)) != 1 or not math.isfinite(cost[nr, nc]):
+            return math.nan
+        if dr and dc and not (math.isfinite(cost[nr, c]) and math.isfinite(cost[r, nc])):
+            return math.nan
+        total += (math.sqrt(2) if dr and dc else 1.0) * cost[nr, nc]
+    return total
 
 
 # ------------------------------------------------------------------- grid
@@ -355,6 +397,58 @@ class TestAStar(unittest.TestCase):
         a = plan(g, (0.0, -2.0), (2.0, -2.0))
         b = plan(g, (0.0, -2.0), (2.0, -2.0), cfg=PlanConfig(coarse=0, heuristic_weight=1.0))
         self.assertLess(a.cost, 1.1 * b.cost)
+
+    def test_full_search_finds_the_cheapest_route(self):
+        """Without the guide and with an exact heuristic, A* costs what a plain
+        Dijkstra does with the same moves (cheapest_cost), and its route keeps
+        to those moves (route_cost)."""
+        rng = np.random.default_rng(1)
+        routes = unreachable = 0
+        # The search itself, on small maps of scattered blocked cells, where
+        # diagonal squeezes between them are common.
+        for _ in range(300):
+            rows, cols = (int(v) for v in rng.integers(4, 25, size=2))
+            cost = rng.uniform(1.0, 4.0, (rows, cols))
+            cost[rng.random((rows, cols)) < rng.uniform(0.0, 0.45)] = math.inf
+            free = np.argwhere(np.isfinite(cost))
+            if len(free) < 2:
+                continue
+            s, goal = (tuple(int(v) for v in free[i]) for i in rng.choice(len(free), 2, replace=False))
+            m = _Moves(cost)
+            found = m.search(s, goal, m.heuristic(*goal))
+            want = cheapest_cost(cost, s, goal)
+            if want is None:
+                self.assertIsNone(found)
+                unreachable += 1
+            else:
+                self.assertAlmostEqual(found[1], want, places=9)
+                self.assertAlmostEqual(route_cost(cost, found[0]), want, places=9)
+                routes += 1
+        # Through plan(), on maps of grown walls and unknown.
+        for k in range(4):
+            g = hand_grid(size_m=3.0)
+            if k % 2:
+                occ(g, 0.0, -1.5, 0.05, 1.5)            # a wall right across: no way to the far side
+            for _ in range(rng.integers(3, 12)):
+                x, y = rng.uniform(-1.5, 1.4, 2)
+                occ(g, x, y, x + rng.uniform(0.0, 0.3), y + rng.uniform(0.0, 0.3))
+            occ(g, *rng.uniform(-1.5, 1.4, 2), 1.5, 1.5, value=0.0)   # some unknown
+            cm = CostMap(g, PlanConfig(coarse=0, heuristic_weight=1.0))
+            raster = cm.fine_cost_raster()
+            free = np.argwhere(np.isfinite(raster))
+            for _ in range(5):
+                s, goal = (tuple(int(v) for v in free[i]) for i in rng.choice(len(free), 2, replace=False))
+                p = plan(g, tuple(g.to_xy(s)), tuple(g.to_xy(goal)), costmap=cm)
+                want = cheapest_cost(raster, s, goal)
+                if want is None:
+                    self.assertIsNone(p)
+                    unreachable += 1
+                else:
+                    self.assertAlmostEqual(p.cost / g.res, want, places=6)
+                    self.assertAlmostEqual(route_cost(raster, p.cells), want, places=6)
+                    routes += 1
+        self.assertGreater(routes, 100)
+        self.assertGreater(unreachable, 10)
 
     def test_narrow_gap_only_the_fine_grid_sees(self):
         """A 45 cm gap: open for a 34 cm grown robot, found by the fallback if not the guide."""

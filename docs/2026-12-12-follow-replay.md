@@ -74,6 +74,22 @@ paths and costs. Median A* time dropped from 37.2 to 11.5 ms, p90 from
 NumPy buffers without making Python floats for the entire map. This saves
 time on replans only. Live loop rate still needs measuring.
 
+Later, PR 28's search loop was combined with this: one padded cost raster,
+each move worked out as the search goes, read through a memoryview. On the
+Jetson, a replan (cost map and plan) on 180 plans in synthetic rooms took:
+
+| Version | Median | p90 | Max |
+|---|---:|---:|---:|
+| main | 30.1 ms | 58.3 ms | 115 ms |
+| PR 28 alone | 26.9 ms | 56.3 ms | 119 ms |
+| This branch before | 14.4 ms | 41.5 ms | 97 ms |
+| Combined | 9.5 ms | 44.2 ms | 119 ms |
+
+All four gave identical plans on 400 more. Long searches are a little
+slower combined: each diagonal step reads its two corner cells instead of
+one precomputed cost. `test_grid.py` checks the search against a plain
+Dijkstra with the same moves.
+
 ## Checks
 
 Replay the first part of `logs/topdown_20261211_223954.jsonl` with
