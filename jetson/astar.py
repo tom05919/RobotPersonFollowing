@@ -74,7 +74,9 @@ class _Moves:
                 ok &= ~_shift(wall, dr, 0, fill=True) & ~_shift(wall, 0, dc, fill=True)
             step = np.full_like(padded, np.inf)
             step[ok] = (SQRT2 if dr and dc else 1.0) * dst[ok]
-            self.moves.append((dr * self.pcols + dc, step.reshape(-1).tolist()))
+            # Only the expanded cells are read. Avoid boxing all eight costs
+            # for every cell into Python floats on every replan.
+            self.moves.append((dr * self.pcols + dc, memoryview(step.reshape(-1))))
 
     def idx(self, r, c):
         return (r + 1) * self.pcols + (c + 1)
@@ -87,7 +89,8 @@ class _Moves:
         """Octile distance (x scale, the cheapest cost per cell) to (gr, gc), per padded cell."""
         dr = np.abs(np.arange(self.rows + 2) - (gr + 1))[:, None]
         dc = np.abs(np.arange(self.pcols) - (gc + 1))[None, :]
-        return (scale * (dr + dc + (SQRT2 - 2.0) * np.minimum(dr, dc))).reshape(-1).tolist()
+        h = scale * (dr + dc + (SQRT2 - 2.0) * np.minimum(dr, dc))
+        return memoryview(h.reshape(-1))
 
     def search(self, start, goal, h, allowed=None):
         """A* from cell start to cell goal. allowed: optional flat list of bools
@@ -135,12 +138,13 @@ class _Moves:
 class CostMap:
     """What A* reads, built once per map update and reusable for many plans."""
 
-    def __init__(self, grid, cfg=None):
+    def __init__(self, grid, cfg=None, dist=None):
         cfg = cfg or PlanConfig()
         self.grid, self.cfg = grid, cfg
         self.rows, self.cols = rows, cols = grid.shape
         inflate = cfg.half_width + cfg.margin
-        dist = distance_field(grid, max_dist=inflate + cfg.wall_range)
+        if dist is None:
+            dist = distance_field(grid, max_dist=inflate + cfg.wall_range)
         self.dist = dist
         self.occupied = grid.occupied()
         self.blocked = dist <= inflate

@@ -499,10 +499,17 @@ class TestStackFollower(unittest.TestCase):
         for col in ("ms_lock", "ms_stack"):
             self.assertGreaterEqual(float(row[follow_person.LOG_COLUMNS.index(col)]), 0.0, col)
 
-    def test_top_down_view_has_the_navigators_pushes(self):
+    def test_top_down_view_reports_direct_steering_then_obstacle_terms(self):
         self.follow()
         self.app.publish_world(self.now)
-        self.assertIn("goal", self.app.feed.latest()["nav"])
+        self.assertTrue(self.app.feed.latest()["nav"]["direct"])
+        for _ in range(5):
+            self.lidar.put(self.fake_scan.scan(walls=[(0.8, -0.5, 0.8, 0.5)], t0=self.now))
+            self.frame([PERSON], legs_at=None)
+        self.app.publish_world(self.now)
+        nav = self.app.feed.latest()["nav"]
+        self.assertIn("goal", nav)
+        self.assertIn("obs_point", nav)
 
     def test_top_down_view_has_the_person_and_goal(self):
         self.follow()
@@ -536,6 +543,32 @@ class TestStackFollower(unittest.TestCase):
             self.frame([PERSON], legs_at=None)
         self.assertEqual(self.robot.sent[-1][0], 0.0)
         self.assertIn("stale scan", self.app.stack.reasons)
+
+    def test_stale_picture_at_send_cannot_restart_the_robot(self):
+        self.follow()
+        self.app.step(self.frame_id + 1, self.now, [PERSON], W, H, FRAME_S, 10.0,
+                      taken=self.now - 0.35)
+        self.assertEqual(self.robot.sent[-1], (0.0, 0.0))
+        self.assertEqual(self.app.stack.nav.speed, 0.0)
+        self.assertIn("stale camera", self.app.stack.reasons)
+        self.assertAlmostEqual(self.app.timing["send_age_ms"], 350.0)
+
+    def test_telemetry_can_go_stale_during_planning(self):
+        self.follow()
+        self.app.clock = lambda: self.now + 0.15
+        self.app.step(self.frame_id + 1, self.now, [PERSON], W, H, FRAME_S, 10.0)
+        self.assertEqual(self.robot.sent[-1], (0.0, 0.0))
+        self.assertIn("stale telemetry", self.app.stack.reasons)
+
+    def test_motors_off_cancels_follow_even_in_state_14(self):
+        self.follow()
+        self.robot.motors_off = 1
+        self.frame([PERSON])
+        self.assertFalse(self.app.follow)
+        self.assertEqual(self.robot.sent[-1], (0.0, 0.0))
+        self.robot.motors_off = 0
+        self.frame([PERSON])
+        self.assertEqual(self.robot.sent[-1], (0.0, 0.0))
 
     def test_stop_ramps_and_clears(self):
         self.follow()

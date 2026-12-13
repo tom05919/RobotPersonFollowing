@@ -207,6 +207,20 @@ the truth.
   then `~/.venvs/carlab-sim/bin/python sim/run_app.py [scenes] [--seed N]`.
   It's a separate environment because PyTorch and conda's NumPy each bring an
   OpenMP library, and loading both crashes.
+- To approximate the Dec 11 timing with five or six people, two chairs and
+  two pillars, run
+  `~/.venvs/carlab-sim/bin/python sim/run_app.py --dec11 crowd-wall crowd-near crowd-cross crowd-block`.
+  This sets 6.25 Hz and a 200 ms delay. Omit `--dec11` for 11 Hz and 90 ms.
+  Both write the same filenames, so save the first run before comparing.
+  `python3 sim/crowd.py` prints CSV for ten seeds per scene with noisy
+  simulated detections, including a fifth case that drops the close target.
+  `crowd-block` adds a low post between the car and the visible target.
+  The rendered CSV's `steering` column shows direct control, RMPs or a hold.
+- To compare [RMP weights](docs/2026-12-12-rmp-tuning.md) on delayed detours,
+  run `python3 sim/tune_rmp.py > detours.csv`. It ranks the settings on
+  stderr. Use `--indices 0 10 --seeds 1 3 4 9` for a short comparison.
+  For rendered video, `sim/run_app.py --dec11 slalom queue` puts a chair
+  beyond the post, then replaces the post with a bystander in a second run.
 - On the Mac's GPU, YOLO gives the Jetson's boxes (all 324 test renders: the
   same boxes, edges within 1.4 px) at 36 ms a picture. A 20 s scene takes
   about 20 s.
@@ -346,16 +360,16 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
 | `jetson/odometry.py` | `Odometry`: pose (x, y, heading, pitch) from the telemetry's encoders and turn gyro; `pose_at(t)` for deskewing scans |
 | `jetson/square_test.py` | Drives a 2 m square by odometry; how far from the start it really ends is the odometry's error (`--sim` for the sim) |
-| `jetson/follow_person.py` | Click a person in the browser, the robot follows them. `--controller stack --condition 2-5` runs the following-and-search stack; the default is today's direct following. `--record` saves each follow session to `runs/`, `--record-world` the top-down view every frame. The frame log in `logs/` times each step (`ms_*` columns) |
+| `jetson/follow_person.py` | Click a person in the browser to follow them. The default is direct following. `--controller stack --condition 2-5` runs the stack. `--record` saves each session to `runs/`, `--record-world` the top-down view every frame. The frame log in `logs/` times each step. `send_age_ms` estimates picture age when the stack sends a command |
 | `jetson/target_lock.py` | Who the clicked person is, by looks only: OSNet looks, an online classifier of them against the people around them (refit every 0.5 s), evidence per track number. No position |
 | `jetson/appearance.py` | OSNet-AIN x1.0 looks (512 numbers per box). On the Jetson's GPU: BatchNorm folded, fp16, CUDA graphs: about 6 ms for 1 person, 17 ms for 4. Needs `models/osnet_ain_x1_0_msmt17.pth` (where from: `docs/superpowers/specs/2026-12-11-osnet-look-design.md`; `jetson/osnet_ain.py` is the model, copied from the authors) |
-| `jetson/stack.py` | The whole following-and-search stack in one object: scan cleanup, legs, person filter, map, goal, A*, RMPs, safety gate. `make_controller(condition)` for the sim and the evaluation |
+| `jetson/stack.py` | The stack uses direct steering on clear paths, A* and RMPs for detours and search. Both pass through the safety gate. `make_controller(condition)` for the sim and the evaluation |
 | `jetson/world.py`, `scan.py`, `legs.py`, `person.py`, `grid.py`, `astar.py`, `frontiers.py`, `rmp.py`, `goals.py`, `search.py` | The stack's parts, in order: shared types, scan cleanup (tilt filter, deskew, mask), leg finder, person filter, occupancy grid, A*, frontiers, RMPs, goal choice, frontier search. Each has a `test_*.py` |
 | `jetson/ld19.py` | Reads the LD19 LiDAR (finds its CP2102 adapter). `python3 jetson/ld19.py` prints scans/s, points/s and the range ahead; `--record` / `--replay` save and play the raw bytes |
 | `jetson/camera_lidar_calib.py` | Fits the camera's position, yaw and field of view against the LD19 from a person standing at a few spots; saves `calib/camera_lidar.json` |
 | `jetson/topdown.py` | Top-down view data (scan, map, person estimate, route, goal) and its `/world` endpoint; drawn by `topdown.js` on the follow page or `/topdown` |
 | `jetson/topdown_replay.py` | Play a recorded top-down log in the browser, a sim scene run (`--sim RUN.npz`), or `--demo` |
-| `jetson/nav_replay.py` | Replay a top-down log (`follow_person.py --record-world`) through a fresh map and the navigator: the command it would send at given times. `--drop-rear` leaves out the robot's own body |
+| `jetson/nav_replay.py` | Replay a top-down log through a fresh map and the navigator. Recomputes follow goals and routes. `--drop-rear` tests sensitivity to nearby rear returns. See [recorded cases](docs/2026-12-12-follow-replay.md) |
 | `jetson/setup/ch341.sh` | Builds/installs the USB driver the Jetson lacks for the robot's CH340 chip |
 | `jetson/record_run.py` | Record a real run (frames, tracked boxes, telemetry) into `~/carlab/runs/<name>/` (`run_files.py`: the format) |
 | `jetson/label_run.py` | On the Mac: click who the target is every few frames of a run |

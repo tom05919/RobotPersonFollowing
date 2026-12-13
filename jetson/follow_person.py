@@ -69,7 +69,7 @@ from goals import GoalSelector
 from stack import Stack, StackConfig
 from appearance import OSNet
 from target_lock import TargetLock, whole_people
-from world import Pose2D, wrap_angle
+from world import Command, Pose2D, wrap_angle
 
 HERE = Path(__file__).resolve().parent
 MODELS = HERE.parent / "models"            # ~/carlab/models on the Jetson
@@ -79,6 +79,7 @@ PERSON = 0                                 # COCO class id
 CAMERA, WIDTH, HEIGHT = 0, 1280, 720       # /dev/video0, MJPEG 1280x720 @ 30 fps
 HISTORY_S = 3.0                            # how long a shown frame stays clickable
 MAX_DT = 0.2                               # s: longest step fed to the controller
+MAX_FRAME_AGE_S = 0.30                     # trial limit at send: one firmware command timeout
 RECONNECT_S = 2.0                          # how often to look for the robot when it's missing
 PAGE_TIMEOUT_S = 3.0                       # Follow turns off this long after the page's last poll
 DISTANCE_HOLD_S = 1.0                      # an unknown distance keeps the last known one this long
@@ -102,7 +103,8 @@ LOG_COLUMNS = ["t", "frame", "people", "target", "x1", "y1", "x2", "y2", "bearin
 # How long this frame's steps took (ms), and how old the picture was when its
 # boxes came out (age_ms). ms_after: recording, drawing, the page's JPEG and
 # the top-down view, all in the same loop.
-TIMING_COLUMNS = ["ms_track", "ms_looks", "ms_scan", "ms_lock", "ms_stack", "ms_after", "age_ms"]
+TIMING_COLUMNS = ["ms_track", "ms_looks", "ms_scan", "ms_lock", "ms_stack", "ms_after", "age_ms",
+                  "send_age_ms"]
 LOG_COLUMNS += TIMING_COLUMNS
 STACK_LOST_S = 40.0                        # with the stack, TargetLock keeps their looks this long:
                                            # past the search's 30 s, so a person found again is known
@@ -574,9 +576,29 @@ class Follower:
         if not self.target.locked:
             target = None
         cmd = self.stack.update(now, self.pose(now), dt, frame=True, target=target, others=others)
+        self.timing["send_age_ms"] = None
         if self.stack.selector.mode == "stop" and self.follow:
             self.note = "searched too long: stopped. Click them again"
         if self.follow:
+            # A slow plan can outlive both the frame and the watchdog check
+            # made at the frame timestamp. Check again just before sending.
+            send = self.clock()
+            stale = []
+            if taken is not None:
+                self.timing["send_age_ms"] = 1000 * (send - taken)
+                if send - taken > MAX_FRAME_AGE_S:
+                    stale.append("stale camera")
+            if self.stack.gate is not None:
+                stale.extend(f"stale {k}" for k in self.stack.gate.watchdog.stale(send))
+            if (self._telemetry() or {}).get("motors_off"):
+                self.follow = False
+                self.note = "motors off: follow off"
+                stale.append("motors off")
+            if stale:
+                self.stack.nav.reset()
+                self.stack.command = cmd = Command.stop()
+                self.stack.reasons = stale
+                self.stack.status = "stopped [" + ", ".join(stale) + "]"
             self.sent_speed = cmd.speed_mps
             self._drive(cmd.speed_mps, cmd.turn_dps)
             return cmd.speed_mps, cmd.turn_dps

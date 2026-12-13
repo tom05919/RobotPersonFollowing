@@ -244,6 +244,8 @@ class TestAStar(unittest.TestCase):
         self.assertGreater(len(p.waypoints), 2)
         self.assertGreater(self.clearance(g, p), self.CFG.half_width + self.CFG.margin)
         self.assertLess(p.length, 4.0)
+        cached = CostMap(g, dist=distance_field(g, max_dist=1.0))
+        self.assertEqual(plan(g, (-1.0, 0.0), (2.0, 0.0), costmap=cached), p)
 
     def test_waypoint_segments_avoid_grown_walls(self):
         g = hand_grid()

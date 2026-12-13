@@ -2,9 +2,10 @@
 
 Each cycle: clean the scan (W1), find legs (W4), update the person filter
 (W4), the map (W5), pick a goal (W7), plan a route (W5), blend the RMPs (W6),
-and pass the result through the safety gate (W8):
+and pass the result through the safety gate (W8). A visible person on a
+clear path uses bearing and range control instead of A* and RMPs.
 
-    camera + LiDAR -> PersonTracker -> GoalSelector -> A* -> RMPNavigator -> SafetyGate -> Command
+    camera + LiDAR -> PersonTracker -> GoalSelector -> direct or A* + RMPs -> SafetyGate -> Command
 
 The same object runs on the robot (jetson/follow_person.py feeds it the
 camera's TargetLock box and the LD19's scans) and in the sim
@@ -27,7 +28,7 @@ step(t, pose, scan, detections, dt) -> Command, plus estimate() and beacon()
 for the evaluation harness (W13).
 """
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 import numpy as np
@@ -57,6 +58,10 @@ FUSE_GATE_BEARING = math.radians(15.0)
 HOLD_CLEARANCE = 0.20       # m: the hold point keeps this far from walls (body radius 0.12 + margin)
 HOLD_SETTLE = 0.10          # m: within this of the hold point, turn on the spot; farther, drive there
 HOLD_TURN_GAIN = 2.0        # rad/s per rad off the look direction, holding at a search spot
+FOLLOW_TURN_DPS = 60.0      # trial cap: 12 deg during the measured 0.20 s picture-to-command delay
+DIRECT_CLEARANCE = 0.25     # m from the centre line, including the chassis and a margin
+DETOUR_MARGIN = 0.10        # m extra to leave avoidance, so one noisy cell can't flip modes
+LOSS_MARGIN = 0.10          # m beyond the gap, 0.20 s of picture delay at 0.5 m/s
 ARRIVE_RADIUS = 0.5         # m: a trail point or search spot counts as reached this close. Goals
                             # by a wall sit about 0.3 m off it once A* keeps the robot clear
 
@@ -135,6 +140,10 @@ class Stack:
         self.selector.SEARCH_LIMIT_S = c.search_limit_s
         self.selector.ARRIVE_RADIUS = ARRIVE_RADIUS
         self.nav = RMPNavigator()
+        # Visible detours only. Let the route turn away from the person
+        # more easily and damp corrections between delayed frames.
+        self.detour_params = replace(self.nav.p, obs_weight=2.0, detour_face_weight=0.125,
+                                     damp_weight=0.15)
         self.direct = FollowController()
         self.gate = None
         self.reset()
@@ -151,6 +160,7 @@ class Stack:
         self.scan = None                # the newest cleaned scan
         self.scan_pose = None           # the pose at its last point
         self.estimate = None            # PersonEstimate
+        self._has_box = False
         self.others = []                # odom (x, y) of other people
         self.reasons = []               # why the safety gate changed the last command
         self.status = "idle"
@@ -175,6 +185,7 @@ class Stack:
         self.route = None               # A* waypoints [(x, y)], odom
         self._plan_t = -math.inf
         self._plan_goal = None
+        self._detouring = False
         self._held_spot = None          # the trail point or search spot the robot is holding at
         self._hold_at = None            # ... and where it holds
         if self.selector.searcher is not None:
@@ -306,6 +317,16 @@ class Stack:
         if self.cfg.condition == 1:
             return self._direct(frame, target, dt)
 
+        if frame:
+            self._has_box = target is not None
+
+        # Check the last fix before predicting. At the edge of the picture
+        # one more velocity step can already carry it outside the gap.
+        if (frame and target is None and self.selector.mode == "follow"
+                and self.estimate is not None
+                and math.dist(self.estimate.xy, (pose.x, pose.y)) <= self.selector.FOLLOW_DISTANCE + LOSS_MARGIN):
+            self.selector.lose_nearby(self.estimate, pose, t)
+
         legs, wall_legs = None, ()
         pending = self._pending_legs
         if pending is not None and (frame or t - pending[0] > LEGS_WAIT_S):
@@ -320,7 +341,7 @@ class Stack:
             if target is not None and wall_legs:
                 wall_legs = self._gate_target_legs(t, pose, target, wall_legs)
             est = self.tracker.update(t, pose, target=target, others=others, legs=legs,
-                                      wall_legs=wall_legs)
+                                      wall_legs=wall_legs, hold=self.selector.look_here)
             self.others = list(self.tracker.others)
         else:
             est = self.tracker.update(t, pose) if self.tracker.started else None
@@ -333,12 +354,110 @@ class Stack:
             goal = Goal("stop", pose.x, pose.y)          # no search in conditions 2-3
         self.goal = goal
 
-        route, field_ = None, None
-        if self.uses_map and self.grid is not None and goal is not None and goal.kind != "stop":
-            route = self._route(t, pose, goal)
-            field_ = self.field
+        cmd = self._navigate(pose, dt)
+
+        self.reasons = []
+        if self.gate is not None:
+            keep_out = []
+            if est is not None:
+                keep_out.append(tuple(pose.to_robot(est.xy)))
+            searching = goal is not None and goal.kind not in ("follow", "stop")
+            cmd, self.reasons = self.gate.limit(cmd, t, searching=searching, keep_out=keep_out)
+            self.nav.speed = cmd.speed_mps       # the limiter starts from what was really sent
+        self.command = cmd
+        self.status = self._status(est, goal)
+        return cmd
+
+    def _holding(self, pose):
+        g = self.goal
+        if g is None or g.kind == "stop":
+            return False
+        # The filter can still report seen on legs alone. Brake through
+        # a missed box while the selector distinguishes a blink from a loss.
+        return self.selector.look_here or (
+            g.kind == "follow" and (not self._has_box or g.xy == (pose.x, pose.y)))
+
+    def _clear_path(self, pose):
+        """Check the approach to the requested gap. Other people are kept
+        out of the static map, so check their positions separately."""
+        if not self.uses_map:
+            return True
+        if self.grid is None:
+            return False
+        x, y = self.estimate.xy
+        dx, dy = x - pose.x, y - pose.y
+        distance = math.hypot(dx, dy)
+        ux, uy = dx / distance, dy / distance
+        length = distance - self.selector.FOLLOW_DISTANCE
+        clearance = DIRECT_CLEARANCE + (DETOUR_MARGIN if self._detouring else 0.0)
+        for ox, oy in self.others:
+            rx, ry = ox - pose.x, oy - pose.y
+            along = max(0.0, min(length, rx * ux + ry * uy))
+            if math.hypot(rx - ux * along, ry - uy * along) <= clearance + Mover.radius:
+                return False
+
+        # Start at the control point so a wall behind the axle doesn't
+        # keep us in avoidance as we leave it. Check at grid resolution.
+        start = self.nav.p.L
+        if length > math.hypot(*self.grid.shape) * self.grid.res:
+            return False
+        steps = max(1, math.ceil((length - start) / self.grid.res))
+        offsets = np.linspace(start, max(start, length), steps + 1)
+        cells = self.grid.to_cell(np.column_stack((pose.x + offsets * ux, pose.y + offsets * uy)))
+        if not self.grid.in_bounds(cells).all():
+            return False
+        r, c = cells.T
+        return bool((self.field.dist[r, c] > clearance).all() and (self.grid.log_odds[r, c] < 0).all())
+
+    def _detour_weights(self, dt):
+        # The 50 Hz loop did better with the original blend. At 10 Hz
+        # and below the robot holds each correction longer. Interpolate
+        # between the tested rates to avoid an abrupt switch.
+        fast, slow = self.nav.p, self.detour_params
+        if dt <= 0.02:
+            return fast
+        if dt >= 0.10:
+            return slow
+        a = (dt - 0.02) / (0.10 - 0.02)
+
+        def blend(x, y):
+            return x + a * (y - x)
+
+        return replace(fast, obs_weight=blend(fast.obs_weight, slow.obs_weight),
+                       ped_weight=blend(fast.ped_weight, slow.ped_weight),
+                       detour_face_weight=blend(fast.detour_face_weight, slow.detour_face_weight),
+                       damp_weight=blend(fast.damp_weight, slow.damp_weight))
+
+    def _navigate(self, pose, dt):
+        """Command before the safety gate, also used by the recording replay."""
+        goal, est = self.goal, self.estimate
+        holding = self._holding(pose)
+        visible = goal is not None and goal.kind == "follow" and est.seen and not holding
+        self._detouring = visible and not self._clear_path(pose)
+        direct = visible and not self._detouring
+        if (self.uses_map and self.grid is not None and goal is not None
+                and goal.kind != "stop" and not holding and not direct):
+            self._route(pose.t, pose, goal)
         else:
             self.route = None
+            self._plan_goal = None
+        if direct:
+            # Use the fused position, never the direction of travel. Start
+            # from the speed actually allowed by the last safety check.
+            self._held_spot, self._hold_at = None, None
+            x, y = pose.to_robot(est.xy)
+            target = Target(math.degrees(math.atan2(y, x)), math.hypot(x, y))
+            self.direct.FOLLOW_DISTANCE = self.selector.FOLLOW_DISTANCE
+            self.direct.MAX_TURN = FOLLOW_TURN_DPS
+            self.direct.speed = self.nav.speed
+            speed, turn = self.direct.update(target, dt)
+            self.nav.speed, self.nav.omega = speed, math.radians(turn)
+            self.nav.last = {"direct": True}
+            return Command(speed, turn)
+        self.direct.reset()
+        if holding:
+            self._held_spot, self._hold_at = None, None
+            return self._turn_in_place(pose, goal.face, dt)
         movers = [Mover(x, y) for x, y in self.others] if self.uses_map else []
         nav_goal = goal
         spot = None if goal is None else (goal.kind, round(goal.x, 2), round(goal.y, 2))
@@ -357,23 +476,25 @@ class Stack:
             # last few cm into it makes the goal pull and the wall push fight,
             # so the robot rocks and never finishes its look round.
             nav_goal = Goal(goal.kind, self._hold_at[0], self._hold_at[1], goal.face)
-        if self._hold_at is not None and math.hypot(self._hold_at[0] - pose.x,
-                                                    self._hold_at[1] - pose.y) <= HOLD_SETTLE:
-            cmd = self._turn_in_place(pose, goal.face, dt)
-        else:
-            cmd = self.nav.update(pose, nav_goal, dt, route=route, field=field_, people=movers,
-                                  person=est if goal is not None and goal.kind != "stop" else None)
-
-        self.reasons = []
-        if self.gate is not None:
-            keep_out = []
-            if est is not None:
-                keep_out.append(tuple(pose.to_robot(est.xy)))
-            searching = goal is not None and goal.kind not in ("follow", "stop")
-            cmd, self.reasons = self.gate.limit(cmd, t, searching=searching, keep_out=keep_out)
-            self.nav.speed = cmd.speed_mps       # the limiter starts from what was really sent
-        self.command = cmd
-        self.status = self._status(est, goal)
+        if self._hold_at is not None and math.dist(self._hold_at, (pose.x, pose.y)) <= HOLD_SETTLE:
+            return self._turn_in_place(pose, goal.face, dt)
+        previous = self.nav.speed
+        cmd = self.nav.update(pose, nav_goal, dt, route=self.route, field=self.field, people=movers,
+                              params=self._detour_weights(dt) if self._detouring else None,
+                              person=est if goal is not None and goal.kind != "stop" else None)
+        if goal is not None and goal.kind == "follow":
+            # Even on a detour, limit approach by the actual gap and bearing.
+            x, y = pose.to_robot(est.xy)
+            bearing = abs(math.degrees(math.atan2(y, x)))
+            gap = math.hypot(x, y) - self.selector.FOLLOW_DISTANCE
+            cap = min(self.nav.p.max_speed, FollowController.SPEED_GAIN * max(0.0, gap))
+            if bearing >= FollowController.BEARING_STOP:
+                cap = 0.0
+            if cmd.speed_mps > cap:
+                self.nav.speed = limit_speed(previous, cap, dt, self.nav.p.accel, self.nav.p.brake)
+            turn = max(-FOLLOW_TURN_DPS, min(FOLLOW_TURN_DPS, cmd.turn_dps))
+            self.nav.omega = math.radians(turn)
+            cmd = Command(self.nav.speed, turn)
         return cmd
 
     def _gate_target_legs(self, t, pose, target, legs):
@@ -391,11 +512,16 @@ class Stack:
         dt = max(0.0, t - tr.t)
         pred = np.array([tr.x[0] + tr.x[2] * dt, tr.x[1] + tr.x[3] * dt])
         reach = FUSE_GATE_M + 3.0 * sigma
+        box = tr.scaled(target).box_range
         keep = []
         for c in legs:
             near_bearing = abs(wrap_angle(c.bearing - target.bearing)) <= FUSE_GATE_BEARING
             far = float(np.hypot(*(np.asarray(pose.to_odom((c.x, c.y))) - pred))) > reach
-            if not (near_bearing and far):
+            # Don't veto a close pair confirmed by the camera. Otherwise
+            # the old, farther range can persist for a full LEGS_HOLD_S.
+            close_pair = (c.legs == 2 and box is not None and max(box, c.range) <= self.selector.FOLLOW_DISTANCE
+                          and abs(c.range - box) <= FUSE_GATE_M)
+            if close_pair or not (near_bearing and far):
                 keep.append(c)
         return keep
 
@@ -407,17 +533,39 @@ class Stack:
         omega = 0.0
         if face is not None:
             omega = HOLD_TURN_GAIN * wrap_angle(face - pose.heading)
-            cap = math.radians(P.max_turn_dps)
+            cap = math.radians(FOLLOW_TURN_DPS if self.selector.look_here or self.selector.mode == "follow"
+                               else P.max_turn_dps)
             omega = max(-cap, min(cap, omega))
         self.nav.omega = omega
+        self.nav.last = {"holding": True}
         return Command.from_si(self.nav.speed, omega)
+
+    def _plan_distances(self):
+        """Add leg-sized obstacles to this plan only. They stay out of the
+        static map, but A* needs to see the same bystanders as the RMP."""
+        if not self._detouring or not self.others:
+            return self.field.dist
+        dist = self.field.dist.copy()
+        rows, cols = dist.shape
+        k = math.ceil((Mover.radius + self.field.far) / self.grid.res)
+        for r, c in self.grid.to_cell(self.others):
+            if not (0 <= r < rows and 0 <= c < cols):
+                continue
+            patch = np.s_[max(0, r - k):min(rows, r + k + 1), max(0, c - k):min(cols, c + k + 1)]
+            rr, cc = np.ogrid[patch]
+            gap = np.hypot(rr - r, cc - c) * self.grid.res - Mover.radius
+            np.minimum(dist[patch], gap, out=dist[patch])
+        return dist
 
     def _route(self, t, pose, goal):
         moved = (self._plan_goal is None
                  or math.hypot(goal.x - self._plan_goal[0], goal.y - self._plan_goal[1])
                  > self.cfg.replan_goal_move)
         if moved or t - self._plan_t >= self.cfg.plan_period:
-            plan = astar.plan(self.grid, (pose.x, pose.y), goal.xy)
+            # The scan already built this field for the RMPs (1 m cap,
+            # beyond A*'s 0.57 m cost band).
+            costs = astar.CostMap(self.grid, dist=self._plan_distances())
+            plan = astar.plan(self.grid, (pose.x, pose.y), goal.xy, costmap=costs)
             self.route = plan.waypoints if plan is not None else None
             self._plan_t, self._plan_goal = t, goal.xy
         return self.route

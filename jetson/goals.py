@@ -1,8 +1,7 @@
 """Goal selector: where the person probably is -> where the robot should go.
 
 Method section 6 of docs/superpowers/specs/2026-12-02-beacon-free-following-
-and-search-plan.md. One navigation controller (A* + RMPs) always runs; this
-only decides what it drives to:
+and-search-plan.md. The selector chooses a destination for the controller:
 
     follow     the person is seen: a set point FOLLOW_DISTANCE short of them
     predicted  hidden: the Kalman filter's prediction (a passing pedestrian,
@@ -39,11 +38,6 @@ class GoalSelector:
     FOLLOW_DISTANCE = 1.2      # m, the gap kept. Was 0.5 (as FollowController): closer than about
                                # 0.8 m only their legs are in the picture, where looks tell people
                                # apart worst (robot, 2026-12-11). follow_person.py --follow-distance
-    MOVING_ON = 0.4            # m/s: faster than this, they're walking: the set point goes behind
-                               # them along their velocity ...
-    MOVING_OFF = 0.2           # ... until they're slower than this. A standing person's velocity
-                               # is noisy (0.2-0.4 m/s seen on the robot, 2026-12-11); one threshold
-                               # flipped the set point 1.2 m each way between the two rules
     GOAL_SPEED = 1.5           # m/s: the follow set point moves no faster than this (a brisk walk),
                                # so an estimate that jumps (a wrong range) doesn't throw the robot
     LOST_GRACE_S = 0.3         # unseen this long before leaving follow (a missed frame isn't a loss)
@@ -54,6 +48,7 @@ class GoalSelector:
     PEDESTRIAN_MAX_S = 4.0     # a passing pedestrian hides them at most this long
     ARRIVE_RADIUS = 0.3        # m: a goal counts as reached inside this
     LOOK_ANGLE = math.radians(90)   # simple search looks this far each side ...
+    NEAR_LOOK_ANGLE = math.radians(35)   # keep the last bearing inside the nominal 100 deg camera view
     LOOK_DWELL_S = 1.0              # ... holding each look this long
     LOOK_TIMEOUT_S = 3.0            # ... and skipping a look it can't turn to in this long
     TRAIL_SPAN = 0.4           # m of trail that gives their heading at loss
@@ -78,7 +73,7 @@ class GoalSelector:
         self.look_since = None     # when the robot came to face the current look
         self.look_start = None     # when the current look was asked for
         self.looks_done = False
-        self.walking = False       # they're walking (MOVING_ON / MOVING_OFF)
+        self.look_here = False     # lost within the gap: look round without driving
         self.last_point = None     # (t, x, y) of the last follow set point
 
     # ---- helpers -------------------------------------------------------
@@ -90,25 +85,24 @@ class GoalSelector:
         return self.mode_since is None or t - self.mode_since >= self.MIN_HOLD_S
 
     def _follow_point(self, est, robot, t):
-        px, py, vx, vy = (float(v) for v in est.mean[:4])
-        speed = math.hypot(vx, vy)
-        self.walking = speed > (self.MOVING_OFF if self.walking else self.MOVING_ON)
-        if self.walking:                       # ETH: a set point placed with their velocity
-            ux, uy = -vx / speed, -vy / speed
-        else:                                  # standing: on the line back to the robot
-            dx, dy = robot.x - px, robot.y - py
-            d = math.hypot(dx, dy)
-            if d < 1e-6:
-                return Goal(FOLLOW, robot.x, robot.y, robot.heading)
-            ux, uy = dx / d, dy / d
-        gx, gy = px + self.FOLLOW_DISTANCE * ux, py + self.FOLLOW_DISTANCE * uy
+        # Velocity is useful for search, but even a small heading error
+        # swings a 1.2 m offset sideways. Always approach on the sight line.
+        px, py = est.xy
+        dx, dy = px - robot.x, py - robot.y
+        d = math.hypot(dx, dy)
+        face = math.atan2(dy, dx) if d > 1e-6 else robot.heading
+        if d <= self.FOLLOW_DISTANCE:
+            self.last_point = (t, robot.x, robot.y)
+            return Goal(FOLLOW, robot.x, robot.y, face)
+        gx = px - self.FOLLOW_DISTANCE * dx / d
+        gy = py - self.FOLLOW_DISTANCE * dy / d
         if self.last_point is not None and t > self.last_point[0]:
             lt, lx, ly = self.last_point
             step, most = math.hypot(gx - lx, gy - ly), self.GOAL_SPEED * (t - lt)
             if step > most:
                 gx, gy = lx + (gx - lx) * most / step, ly + (gy - ly) * most / step
         self.last_point = (t, gx, gy)
-        return Goal(FOLLOW, gx, gy, math.atan2(py - gy, px - gx))
+        return Goal(FOLLOW, gx, gy, face)
 
     @staticmethod
     def _pos_std(est):
@@ -155,14 +149,26 @@ class GoalSelector:
             _, lx, ly = _xy(trail[-1])
         return Goal(TRAIL, lx, ly, travel)
 
+    def lose_nearby(self, est, robot, t):
+        """Their box left the picture up close. Look where it went before
+        sweeping either side. Only a steady sighting permits travel again."""
+        x, y = est.xy
+        self.lost_at = (t, robot.x, robot.y, math.atan2(y - robot.y, x - robot.x))
+        self.look_here = True
+        self.looks, self.seen_since, self.last_point = None, None, None
+        self._set(VIEWPOINT, t)
+
     def _simple_search(self, robot, t):
         """Stage 3: go to the last-seen point, face their way, look +-90 deg."""
         _, lx, ly, travel = self.lost_at
+        if self.look_here:
+            lx, ly = robot.x, robot.y
         face = travel if travel is not None else math.atan2(ly - robot.y, lx - robot.x)
         if math.hypot(robot.x - lx, robot.y - ly) > self.ARRIVE_RADIUS and self.looks is None:
             return Goal(VIEWPOINT, lx, ly, face)
         if self.looks is None:
-            self.looks = [face, _wrap(face + self.LOOK_ANGLE), _wrap(face - self.LOOK_ANGLE)]
+            angle = self.NEAR_LOOK_ANGLE if self.look_here else self.LOOK_ANGLE
+            self.looks = [face, _wrap(face + angle), _wrap(face - angle)]
             self.look_since, self.look_start = None, t
         if self.look_since is None and abs(_wrap(robot.heading - self.looks[0])) < math.radians(15):
             self.look_since = t
@@ -198,6 +204,7 @@ class GoalSelector:
                          or t - self.seen_since >= self.REACQUIRE_S):
             if self.mode != FOLLOW:
                 self.lost_at, self.looks, self.looks_done = None, None, False
+                self.look_here, self.last_point = False, None
             self._set(FOLLOW, t)
             self._remember_lost(est, t)        # kept fresh while seen
             return self._follow_point(est, robot, t)
@@ -216,6 +223,11 @@ class GoalSelector:
         if hidden_for >= self.SEARCH_LIMIT_S:
             self._set(STOP, t)
             return Goal(STOP, robot.x, robot.y, None)
+        if self.look_here:
+            if est.seen:
+                x, y = est.xy
+                return Goal(VIEWPOINT, robot.x, robot.y, math.atan2(y - robot.y, x - robot.x))
+            return self._simple_search(robot, t)
 
         # Work down the ladder: predicted -> trail -> viewpoint. Never back up
         # it while hidden; only being seen again resets it.

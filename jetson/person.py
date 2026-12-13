@@ -245,7 +245,7 @@ class PersonTracker:
             return sighting
         return replace(sighting, box_range=sighting.box_range * self.box_scale)
 
-    def update(self, t, pose, target=None, others=(), legs=None, wall_legs=()):
+    def update(self, t, pose, target=None, others=(), legs=None, wall_legs=(), hold=False):
         """One cycle. Returns a PersonEstimate, or None until they've first been seen.
 
         t: now. pose: world.Pose2D of the robot at t.
@@ -256,7 +256,12 @@ class PersonTracker:
         wall_legs: leg pieces on cells the map holds as wall. Only the camera's
               reading of them may use one: the camera says a person is there,
               so the wall may be them, mapped while they stood unseen.
+        hold: camera lost them at close range. Wait for the box before
+              following motion or assigning unidentified legs to them again.
         """
+        if hold and target is None and self.started:
+            self.x[2:] = 0.0
+            self.seen_at = None
         self.predict(t)
         free = list(legs or ())
         used = False
@@ -293,7 +298,7 @@ class PersonTracker:
                 if self._update_bearing(pose, pose.heading + det.bearing):
                     held = math.hypot(self.fix[0] - pose.x, self.fix[1] - pose.y)
                     self._update_range(pose, held, HOLD_RANGE_SIGMA)
-                used = True
+                    used = True
 
         other_xy = []
         for s in others:
@@ -304,7 +309,7 @@ class PersonTracker:
             if p is not None:
                 other_xy.append(p)
 
-        if target is None and self.started and free:
+        if target is None and self.started and free and not hold:
             i = self._legs_only(pose, free)
             if i is not None:
                 c = free.pop(i)
@@ -319,10 +324,10 @@ class PersonTracker:
             return None
         if used:
             self.seen_at = t
+            self._add_trail(t)
         seen = self._seen(t)
         if seen:
             self.hidden_by = "none"
-            self._add_trail(t)
         elif self.hidden_by == "none":          # just lost: decide once, keep it till seen
             self.hidden_by = self._what_hid_them(t, pose)
         return PersonEstimate(t, self.x.copy(), self.P.copy(), seen, self.hidden_by, list(self.trail))

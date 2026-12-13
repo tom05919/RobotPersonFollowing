@@ -47,6 +47,22 @@ class TestScan(unittest.TestCase):
 
 
 class TestReplay(unittest.TestCase):
+    def test_wall_behind_does_not_steer_away_from_the_person(self):
+        snaps = [snapshot(0.1 * k) for k in range(10)]
+        r = replay(snaps, [0.85])[0]
+        self.assertLess(r["body_clear_m"], 0.05)
+        self.assertLess(r["turn_dps"], 0.0)
+        self.assertGreaterEqual(r["turn_dps"], -60.0)
+
+    def test_close_follow_recomputes_the_old_backwards_goal(self):
+        snap = snapshot(0.0)
+        snap["person"].update(x=0.56, y=-0.21)
+        snap["goal"].update(x=-0.56, y=0.21)
+        r = replay([snap], [0.0])[0]
+        self.assertEqual(r["speed_mps"], 0)
+        self.assertLess(r["turn_dps"], 0)
+        self.assertEqual(r["goal_xy"], (0, 0))
+
     def test_one_command_per_time_from_the_map_built_before_it(self):
         snaps = [snapshot(0.1 * k) for k in range(10)]
         out = replay(snaps, [0.55, 0.85])

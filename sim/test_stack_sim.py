@@ -6,14 +6,18 @@ obstacle and blind-corner checks, and the tilt filter on the braking scene.
 import math
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "jetson"))
+import crowd                                   # noqa: E402
 import run_scenes as rs                       # noqa: E402
+import tune_rmp                               # noqa: E402
 from sim_lidar import HIT_FLOOR, HIT_WALL     # noqa: E402
 from sim_world import SCENES                  # noqa: E402
 from goals import GoalSelector               # noqa: E402
@@ -27,6 +31,27 @@ def gap_to_person(world):
 
 
 class TestStackInScenes(unittest.TestCase):
+    @patch("sim_world.CAMERA_FPS", crowd.FPS)
+    def test_delayed_follow_with_people_and_furniture(self):
+        for scene in crowd.scenes():
+            with self.subTest(scene=scene.name):
+                trial = crowd.trial(replace(scene, range_noise=0.05, bearing_noise=math.radians(1)), seed=0)
+                self.assertFalse(trial["falls"])
+                self.assertEqual(trial["touch_ticks"], 0)
+                self.assertLess(trial["end_gap"], 2.5)
+                if scene.name != "crowd-block":  # a detour needs turns in both directions
+                    self.assertLessEqual(trial["reversals"], 1)
+
+    @patch("sim_world.CAMERA_FPS", crowd.FPS)
+    def test_delayed_chair_detour_keeps_the_target(self):
+        # Before tuning, this approach lost sight of the target and ended 4.6 m away.
+        world, detours = crowd.drive(tune_rmp.case(1), 1, make_controller(5))
+        self.assertGreater(detours, 0)
+        self.assertFalse(world.fallen())
+        self.assertEqual(world.contacts, 0)
+        self.assertLess(gap_to_person(world), 2.5)
+        self.assertGreater(sum(truth[0][1] for _, _, truth in world.frames), 0.9 * len(world.frames))
+
     def test_chair_reached_without_touching(self):
         summary, world = rs.run(SCENES["chair"], controller=make_controller(3))
         self.assertEqual(summary["contact_ticks"], 0)

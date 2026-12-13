@@ -159,9 +159,9 @@ class SimCamera:
         ok, jpeg = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
         return cv2.imdecode(jpeg, cv2.IMREAD_COLOR)
 
-    def project(self, points):
+    def project(self, points, lens=None):
         """World points (N x 3) -> pixels (u, v) through the lens; NaN behind it."""
-        centre, r = self.lens()
+        centre, r = self.lens() if lens is None else lens
         rel = (np.asarray(points, dtype=float) - centre) @ r       # forward, left, up
         fwd = rel[:, 0]
         with np.errstate(divide="ignore", invalid="ignore"):

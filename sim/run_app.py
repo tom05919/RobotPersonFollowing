@@ -36,6 +36,7 @@ import sys
 import time
 import types
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -45,6 +46,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "jetson"))
+import crowd                         # noqa: E402
 import evaluate as ev                 # noqa: E402
 import follow_person as fp            # noqa: E402
 import sim_camera as sc               # noqa: E402
@@ -65,6 +67,12 @@ EXTRA = {s.name: s for s in [
               sw.Route([(6.5, -2.5), (3.5, 2.5), (1.0, 3.5)], speed=0.6, start=2.0)],
              sw.OPEN_ROOM, looks=("Male_Adult_01", "Male_Adult_01")),
 ]}
+EXTRA.update((s.name, s) for s in crowd.scenes())
+block = EXTRA["crowd-block"]
+EXTRA["slalom"] = replace(block, name="slalom", about="a second obstacle just beyond the post",
+                          seconds=17, parts=block.parts + sw.chair(2.9, -0.28))
+EXTRA["queue"] = replace(block, name="queue", about="a bystander in the approach to the target",
+                         parts=block.parts[:-1], people=[*block.people, sw.stand(1.45, -0.32)])
 LATENCY = 0.09        # s from a picture being taken to the app acting on it (Jetson: ~35 ms YOLO,
                       # plus capture, decode and the step). ESTIMATE
 CONTROL_DT = 0.02     # s per sim step between frames
@@ -136,7 +144,8 @@ def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None)
         while world.images:
             pending.append(world.images.popleft())
         while pending and pending[0][0] <= t - LATENCY + 1e-9:
-            taken, image = pending.popleft()
+            # Score and click in the captured picture, even if the robot has turned since.
+            taken, image, lens = pending.popleft()
             t0 = time.perf_counter()
             tilt = app.tilt()                       # the lean as the picture was taken, near enough
             result = model.track(image, persist=True, classes=[fp.PERSON], tracker=str(TRACKER),
@@ -152,7 +161,7 @@ def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None)
             if not clicked and in_sight and tries < 50:
                 tries += 1
                 x, y, _, _ = scene.people[0].state(taken)
-                u, v = world.camera.project([[x, y, 1.1]])
+                u, v = world.camera.project([[x, y, 1.1]], lens)
                 if np.isfinite(u[0]):
                     app.select(frame_id, float(u[0]), float(v[0]))
                     if app.selected is not None and app.start_follow().get("follow"):
@@ -161,7 +170,7 @@ def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None)
                 dropped_at = t
             app.publish_world(t)
             if log:
-                log.add(app, world, t, taken, people)
+                log.add(app, world, t, taken, people, lens)
             if saved is not None:
                 cv2.imwrite(str(frame_path(saved.run, frame_id)), image)
                 saved.frame(frame_id, taken, tracked_boxes(result))
@@ -169,7 +178,7 @@ def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None)
                 labels[frame_id] = None
                 if any(i == 0 and s for i, s, _, _ in truth_of.get(round(taken, 6), ())):
                     x, y, _, _ = scene.people[0].state(taken)
-                    u, v = world.camera.project([[x, y, 1.0]])
+                    u, v = world.camera.project([[x, y, 1.0]], lens)
                     if np.isfinite(u[0]) and 0 <= u[0] < sc.W and 0 <= v[0] < sc.H:
                         labels[frame_id] = (float(u[0]), float(v[0]))
             if video:
@@ -210,9 +219,9 @@ class FrameLog:
         n = len(scene.people)
         self.csv.writerow(fp.LOG_COLUMNS + ["taken", "range_source", "det_range", "lock_members",
                                             "box_on_person", "true_x", "true_y", "true_heading_deg"]
-                          + [f"p{i}_{c}" for i in range(n) for c in ("x", "y")] + ["tracks"])
+                          + [f"p{i}_{c}" for i in range(n) for c in ("x", "y")] + ["tracks", "steering"])
 
-    def add(self, app, world, t, taken, people):
+    def add(self, app, world, t, taken, people, lens):
         st, cam = app.stack, world.camera
         det = st.tracker.detection if st is not None else None
         box = app.view["box"]
@@ -221,7 +230,7 @@ class FrameLog:
             best = 0.0
             for i, r in enumerate(world.scene.people):
                 x, y, _, _ = r.state(taken)
-                u, v = cam.project([[x, y, 0.0], [x, y, 1.75]])
+                u, v = cam.project([[x, y, 0.0], [x, y, 1.75]], lens)
                 if not np.all(np.isfinite(u)):
                     continue
                 half = 0.25 * abs(v[0] - v[1]) / 1.75
@@ -234,11 +243,13 @@ class FrameLog:
         pose = world.pose()
         truth = [f"{c:.3f}" for r in world.scene.people for c in r.state(t)[:2]]
         tracks = ";".join(f"{i}:{int(b[0])},{int(b[1])},{int(b[2])},{int(b[3])}" for i, b, _ in people)
+        terms = st.nav.last if st is not None else {}
+        steering = next((k for k in ("direct", "holding", "stopped") if k in terms), "rmp" if terms else "")
         self.csv.writerow(app.log_row(t) + [f"{taken:.3f}", det.range_source if det else None,
                           f"{det.range:.2f}" if det is not None and det.range is not None else None,
                           ",".join(map(str, sorted(app.target.members))), on,
                           f"{pose.x:.3f}", f"{pose.y:.3f}", f"{math.degrees(pose.heading):.1f}"]
-                          + truth + [tracks])
+                          + truth + [tracks, steering])
 
     def close(self):
         self.file.close()
@@ -362,7 +373,7 @@ def line(r):
     return (f"{r['scene']:13s} seed {r['seed']}  {'SUCCESS' if r['success'] else 'fail   '}  "
             f"id-switches {r['id_switches']}  wrong-person {r['wrong_person_s']:.1f} s  "
             f"lost {r['lost']} found {r['found']} (s: {refind})  gap-err {r['gap_err']:.2f} m  "
-            f"end-gap {r['end_gap']:.1f} m  clearance {r['clearance'] * 100:.0f} cm  "
+            f"end-gap {r['end_gap']:.1f} m  clearance {r['clearance'] * 100:.0f} cm  touch {r['touch_s']:.3f} s  "
             f"{'FELL ' if r['fell'] else ''}{'never clicked ' if not r['clicked'] else ''}"
             f"{'follow dropped at %.1f s ' % r['dropped_at'] if r['dropped_at'] is not None else ''}"
             f"frames {r['frames']}, YOLO+app {r['loop_ms_mean']:.0f} ms a frame")
@@ -371,12 +382,16 @@ def line(r):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("scenes", nargs="*", default=list(SCENES))
+    p.add_argument("--dec11", action="store_true", help="6.25 Hz camera with 200 ms delay")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--no-video", action="store_true")
     p.add_argument("--device", default="mps", help="YOLO device: mps (the Mac's GPU) or cpu")
     p.add_argument("--record-run", action="store_true",
                    help="also save runs/sim_<scene>_s<seed>/ with labels from the truth")
     a = p.parse_args()
+    global LATENCY
+    if a.dec11:
+        sw.CAMERA_FPS, LATENCY = crowd.FPS, crowd.DELAY
     osnet = OSNet(device="cpu")
     for name in a.scenes:
         t0 = time.time()

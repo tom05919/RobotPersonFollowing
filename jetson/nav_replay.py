@@ -9,14 +9,14 @@ or the RMPs against what the robot really saw:
     python3 jetson/nav_replay.py LOG TIME... --drop-rear 0.32
 
 --drop-rear R leaves out points within R metres in the rear sector (110 deg
-or more off straight ahead), where the LiDAR sees the robot's own body
-(docs/2026-12-11-following-on-the-robot.md).
+or more off straight ahead). Diagnostic only: those may be real walls.
 
 The recording keeps the cleaned scan as end points in the odometry frame.
 Each one is turned back into an angle and a range from the recorded pose,
 with the LiDAR on the axle (StackConfig's default lidar_offset). The robot
-already ran the tilt filter and deskew. The goal, route, person and other
-people are the recorded ones; only the map and the navigator are rebuilt.
+already ran the tilt filter and deskew. Replay uses the recorded people and
+search goals. It recomputes follow goals and plans on the rebuilt map.
+It starts from rest each time, before the safety gate.
 """
 import argparse
 import json
@@ -24,11 +24,10 @@ import math
 
 import numpy as np
 
-from rmp import Mover, RMPNavigator
 from stack import Stack, StackConfig
 from world import Goal, PersonEstimate, Pose2D, Scan
 
-REAR_FROM_DEG = 110.0      # the body's returns sit 110-160 deg off ahead, either side (measured 2026-12-11)
+REAR_FROM_DEG = 110.0      # nearby returns at Follow start, measured 2026-12-11
 DT = 0.16                  # s, one control cycle on the robot while driving (measured 2026-12-11)
 
 
@@ -56,28 +55,33 @@ def scan_from_snapshot(snap, drop_rear=0.0):
     return Scan(t, angles[keep], ranges[keep], np.full(n, 200.0), np.full(n, t))
 
 
-def command_at(snap, field):
+def command_at(snap, field, grid=None):
     """What a navigator starting from rest sends for this snapshot's goal:
     a dict, or None when the snapshot isn't following anyone."""
     pose, goal, person = pose_of(snap), snap.get("goal"), snap.get("person")
     if pose is None or not goal or not person or goal["kind"] == "stop":
         return None
-    flat = snap.get("route") or []
-    route = [tuple(flat[i:i + 2]) for i in range(0, len(flat), 2)] or None
     est = PersonEstimate(snap["t"], [person["x"], person["y"], person["vx"], person["vy"]],
-                         np.eye(4) * 0.01)
-    nav = RMPNavigator()
-    movers = [Mover(x, y) for x, y in snap.get("people") or []]
-    cmd = nav.update(pose, Goal(goal["kind"], goal["x"], goal["y"], goal.get("face")), DT,
-                     route=route, field=field, people=movers, person=est)
+                         np.eye(4) * 0.01, seen=person.get("seen", True))
+    stack = Stack(StackConfig(use_gate=False))
+    stack.estimate, stack.others = est, snap.get("people") or []
+    stack._has_box = est.seen   # top-down snapshots only recorded the filter's seen flag
+    stack.field, stack.grid = field, grid
+    stack.goal = Goal(goal["kind"], goal["x"], goal["y"], goal.get("face"))
     px, py = pose.to_robot((person["x"], person["y"]))
-    gx, gy = pose.to_robot((goal["x"], goal["y"]))
-    body, point = nav.last.get("obs_body"), nav.last.get("obs_point")
+    if goal["kind"] == "follow":
+        stack.goal = stack.selector._follow_point(est, pose, snap["t"])
+    cmd = stack._navigate(pose, DT)
+    gx, gy = pose.to_robot(stack.goal.xy)
+    body = point = None
+    if field is not None:
+        p = stack.nav.p
+        body = field.query(pose.x, pose.y)[0] - p.body_radius
+        point = field.query(*pose.to_odom((p.L, 0.0)))[0] - p.point_radius
     return {"t": snap["t"], "goal": goal["kind"],
             "person_deg": math.degrees(math.atan2(py, px)), "person_m": math.hypot(px, py),
             "goal_xy": (gx, gy), "speed_mps": cmd.speed_mps, "turn_dps": cmd.turn_dps,
-            "body_clear_m": None if body is None else body[0],
-            "point_clear_m": None if point is None else point[0]}
+            "body_clear_m": body, "point_clear_m": point}
 
 
 def replay(snapshots, times, drop_rear=0.0):
@@ -89,7 +93,7 @@ def replay(snapshots, times, drop_rear=0.0):
     for snap in snapshots:
         while todo and snap["t"] >= todo[0] - 0.02:
             todo.pop(0)
-            out.append(command_at(snap, stack.field))
+            out.append(command_at(snap, stack.field, stack.grid))
         if not todo:
             break
         scan, pose = scan_from_snapshot(snap, drop_rear), pose_of(snap)

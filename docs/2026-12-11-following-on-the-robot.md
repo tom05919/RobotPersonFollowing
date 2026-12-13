@@ -1,5 +1,9 @@
 # Following on the robot: what goes wrong (2026-12-11)
 
+**2026-12-12 update.** The rear returns in finding 1 disappeared as the robot
+drove away. Keep them in the map. See [the follow-up replay](2026-12-12-follow-replay.md)
+for the revised diagnosis and checks.
+
 The stack (`--controller stack --condition 5`) and OSNet identity ran on the
 robot for the first time on 2026-12-11. Tom's verdict at the end of the night:
 "significantly worse than earlier today". This note records what the logs and

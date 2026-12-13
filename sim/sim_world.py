@@ -237,7 +237,7 @@ class SimWorld:
 
     camera="detections": each camera frame is the perfect Detections above.
     camera="render": each frame is a rendered picture of Rocketbox people
-    (sim_camera.py) in self.images, (t, BGR image), for the app's own YOLO;
+    (sim_camera.py) in self.images, (t, BGR image, lens pose), for the app's own YOLO;
     self.frames then keeps only the truth (who was in sight). Rows of
     telemetry also go to every function in self.row_listeners."""
 
@@ -275,7 +275,7 @@ class SimWorld:
         if camera == "render":
             self.camera = sim_camera.SimCamera(robot, scene, self.rest_pitch)
             self.camera.place_people(0.0)
-        self.images = deque()                     # (t, BGR image) with camera="render", for the taking
+        self.images = deque()                     # (t, BGR image, lens pose) with camera="render", for the taking
         self.row_listeners = []
         self.ids = {i: i + 1 for i in range(len(scene.people))}    # tracker numbers
         self._next_id = 100
@@ -313,7 +313,7 @@ class SimWorld:
             frame = self._camera_frame(self._frame_due)
             if self.camera is not None:
                 frame = (frame[0], [], frame[2])           # the app finds people itself
-                self.images.append((self._frame_due, self.camera.render()))
+                self.images.append((self._frame_due, self.camera.render(), self.camera.lens()))
             self.frames.append(frame)
             self._frame_due += 1.0 / CAMERA_FPS
         for listener in self.row_listeners:

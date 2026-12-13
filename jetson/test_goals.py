@@ -45,14 +45,13 @@ class TestSteadyFollowPoint(unittest.TestCase):
             self.assertAlmostEqual(g.x, 2.0 - GoalSelector.FOLLOW_DISTANCE, places=6)
             self.assertAlmostEqual(g.y, 0.0, places=6)
 
-    def test_once_walking_slowing_a_little_keeps_the_point_behind(self):
+    def test_reversing_velocity_does_not_steer_away_from_the_person(self):
         s = GoalSelector()
-        s.update(est(0.0, 2.0, 0.0, vy=0.5), Pose(), 0.0)
-        g = s.update(est(DT, 2.0, 0.05, vy=0.3), Pose(DT), DT)
-        self.assertAlmostEqual(g.x, 2.0, places=6)          # still behind them along +y
-        for k in range(2, 15):                              # stopped: back towards the robot,
-            g = s.update(est(k * DT, 2.0, 0.08, vy=0.1), Pose(k * DT), k * DT)   # at walking pace
-        self.assertLess(g.x, 2.0 - 0.5)
+        for k, vy in enumerate((0.6, -0.7, 0.3, -0.1, 1.0)):
+            g = s.update(est(k * DT, 2.0, 0.0, vy=vy), Pose(k * DT), k * DT)
+            self.assertAlmostEqual(g.x, 2.0 - s.FOLLOW_DISTANCE)
+            self.assertAlmostEqual(g.y, 0.0)
+            self.assertAlmostEqual(g.face, 0.0)
 
     def test_the_set_point_moves_no_faster_than_a_person_walks(self):
         s = GoalSelector()
@@ -63,6 +62,14 @@ class TestSteadyFollowPoint(unittest.TestCase):
 
 
 class TestFollow(unittest.TestCase):
+    def test_close_person_never_puts_the_goal_behind_us_or_past_them(self):
+        for vx in (0.0, -1.0, 1.0):
+            s = GoalSelector()
+            s.update(est(0, 3.0, 0.0), Pose(), 0.0)
+            g = s.update(est(DT, 0.55, -0.2, vx=vx), Pose(DT), DT)
+            self.assertEqual(g.xy, (0.0, 0.0))
+            self.assertAlmostEqual(g.face, math.atan2(-0.2, 0.55))
+
     def test_none_means_no_goal(self):
         self.assertIsNone(GoalSelector().update(None, Pose(), 0.0))
 
@@ -73,12 +80,12 @@ class TestFollow(unittest.TestCase):
         self.assertAlmostEqual(g.y, 0.0)
         self.assertAlmostEqual(g.face, 0.0)
 
-    def test_walking_person_set_point_behind_them(self):
-        # Walking left (+y), robot off to the side: the point goes behind them.
-        g = GoalSelector().update(est(0, 2.0, 0.0, vx=0.0, vy=0.5), Pose(), 0.0)
-        self.assertAlmostEqual(g.x, 2.0)
-        self.assertAlmostEqual(g.y, -GoalSelector.FOLLOW_DISTANCE)
-        self.assertAlmostEqual(g.face, math.pi / 2)
+    def test_walking_person_at_an_angle_keeps_the_gap_on_the_sight_line(self):
+        s = GoalSelector()
+        g = s.update(est(0, 4.0, 3.0, vy=0.5), Pose(x=1.0, y=-1.0), 0.0)
+        self.assertAlmostEqual(g.x, 4.0 - 0.6 * s.FOLLOW_DISTANCE)
+        self.assertAlmostEqual(g.y, 3.0 - 0.8 * s.FOLLOW_DISTANCE)
+        self.assertAlmostEqual(g.face, math.atan2(4.0, 3.0))
 
     def test_one_missed_frame_keeps_following(self):
         s = GoalSelector()
@@ -137,6 +144,21 @@ class TestHidden(unittest.TestCase):
 
 
 class TestSimpleSearch(unittest.TestCase):
+    def test_close_search_keeps_last_bearing_in_the_camera(self):
+        s = GoalSelector()
+        robot = Pose()
+        s.lose_nearby(est(0, 1.23, 0), robot, 0)
+        angles = []
+        for k in range(50):
+            t = k * DT
+            g = s.update(est(t, 1.23, 0, seen=False), robot, t)
+            self.assertEqual(g.xy, (robot.x, robot.y))
+            robot.heading = g.face
+            angles.append(math.degrees(g.face))
+        self.assertLess(max(map(abs, angles)), 50)
+        self.assertLess(min(angles), 0)
+        self.assertGreater(max(angles), 0)
+
     def test_looks_ahead_then_left_then_right(self):
         s = GoalSelector()
         s.update(est(0.0, 2, 0, vx=0.4), Pose(), 0.0)

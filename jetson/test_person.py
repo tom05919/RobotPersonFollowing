@@ -138,7 +138,7 @@ class TestTracker(unittest.TestCase):
                 ys.append(est.xy[1])
                 speeds.append(math.hypot(*est.velocity))
         self.assertLess(max(ys) - min(ys), 0.05)
-        self.assertLess(max(speeds), 0.2)                # goals.MOVING_OFF: never "walking"
+        self.assertLess(max(speeds), 0.2)
 
     def test_box_height_alone_without_a_scan(self):
         rng = np.random.default_rng(2)
@@ -261,6 +261,15 @@ class TestTracker(unittest.TestCase):
             est = tr.update(k * DT, pose, Sighting(math.radians(5.0), None))
         self.assertTrue(est.seen)
         self.assertGreater(math.degrees(math.atan2(est.xy[1], est.xy[0])), 3.0)
+
+    def test_predictions_and_rejected_bearings_are_not_sightings(self):
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        est = tr.update(0.0, pose, Sighting(0.0, 2.0))
+        tr.x[2] = 1.0
+        for k in range(1, 6):
+            later = tr.update(k * DT, pose, Sighting(math.pi, None))
+            self.assertEqual(later.trail, est.trail)
+        self.assertFalse(later.seen)
 
     def test_bearing_only_holds_the_range(self):
         # Seen on the robot 2026-12-09: no LiDAR, and they walked up to a desk

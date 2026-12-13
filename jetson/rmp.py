@@ -186,6 +186,7 @@ class RMPParams:
     arrive_blend: float = 0.05  # m over which it hands over (short, or the two can stall)
     face_weight: float = 3.0
     face_far_weight: float = 0.02  # farther out: a nudge only, so it never stalls the goal
+    detour_face_weight: float = 0.5  # keep the person in view while leaving room to steer around obstacles
     # leftovers
     damp_weight: float = 0.02   # keeps the blend well-posed when little is active
     damp_gain: float = 1.0
@@ -269,7 +270,7 @@ class RMPNavigator:
         n = np.array([-u[1], u[0]])                               # left
         return u, n
 
-    def update(self, pose, goal, dt, route=None, field=None, people=(), person=None):
+    def update(self, pose, goal, dt, route=None, field=None, people=(), person=None, params=None):
         """One navigation cycle.
 
         pose:   current robot pose (x, y, heading) in the odometry frame.
@@ -281,9 +282,10 @@ class RMPNavigator:
         people: Movers to keep away from (not including the person below).
         person: PersonEstimate (mean x, y, vx, vy) of the followed person, or
                 None. Faced and kept a short distance from.
+        params: optional override for this cycle, keeping the last speed and turn.
         Returns a world.Command (m/s, deg/s), within the firmware's limits.
         """
-        P = self.p
+        P = params or self.p
         h = pose.heading
         u, n = self._frames(h)
         axle = np.array([pose.x, pose.y])
@@ -354,6 +356,11 @@ class RMPNavigator:
                 xd = float(j @ pd)
                 m, a = collision_rmp(x, xd, P.obs_reach, P.obs_push, P.obs_push_len,
                                      P.obs_damp, P.obs_damp_len, P.obs_weight)
+                # A wall behind the axle must not launch or steer us while
+                # leaving it. Keep it in the map and in the reverse stop zone.
+                # grad points from the nearest wall to the query point.
+                if self.speed >= 0 and float((g - axle) @ u) > 0 and float((at - axle - d * grad) @ u) < 0:
+                    m = 0.0
                 blend.add_1d(m, a, j)
                 terms[name] = (x, m, a)
 
@@ -388,6 +395,8 @@ class RMPNavigator:
             omega_des = P.face_gain * err
             a_face = P.face_track * (omega_des * P.L - float(n @ pd))
             wf = P.face_weight * (1.0 - far) + P.face_far_weight
+            if goal.kind == "follow" and person is not None and person.seen:
+                wf = max(wf, P.detour_face_weight)
             blend.add_1d(wf, a_face, n)
             terms['face'] = (err, wf, a_face)
 

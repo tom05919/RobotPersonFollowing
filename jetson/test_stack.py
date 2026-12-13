@@ -4,6 +4,7 @@ The sim scenes (sim/test_stack_sim.py) check it end to end.
 """
 import math
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 
 import fake_scan
@@ -98,6 +99,132 @@ class TestStack(unittest.TestCase):
         s = Stack(config(3))
         cmd = run(s, 1.0, person_xy=(1.0, 1.0))
         self.assertGreater(cmd.turn_dps, 5)
+
+    def test_clear_path_uses_bearing_and_the_stack_gap(self):
+        s = Stack(config(5))
+        s.selector.FOLLOW_DISTANCE = 1.8
+        cmd = run(s, 1.0, person_xy=(2.0, 0.35))
+        self.assertTrue(s.nav.last["direct"])
+        self.assertIsNone(s.route)
+        self.assertAlmostEqual(cmd.turn_dps, 2 * math.degrees(math.atan2(0.35, 2.0)), delta=0.1)
+        self.assertGreater(cmd.speed_mps, 0.0)
+        self.assertLess(cmd.speed_mps, 0.25)
+
+    def test_detour_is_temporary_and_does_not_change_the_static_map(self):
+        s = Stack(config(5))
+        run(s, 1.0)
+        pose = Pose2D(1.0)
+        before = s.field.dist.copy()
+        s.others = [(0.5, 0.10)]
+        s._navigate(pose, 0.16)
+        self.assertTrue(any(y < -0.2 for x, y in s.route))
+        self.assertEqual(s.nav.last["face"][1], s.detour_params.detour_face_weight)
+        self.assertTrue((s.field.dist == before).all())
+        # Stay on the detour at the boundary. Once clear, drop the plan
+        # and resume from the gate's speed without a jump.
+        s.others = [(0.5, 0.45)]
+        s._navigate(pose, 0.16)
+        self.assertIsNotNone(s.route)
+        s.others = [(0.5, 0.60)]
+        s.nav.speed = 0.0
+        cmd = s._navigate(pose, 0.16)
+        self.assertTrue(s.nav.last["direct"])
+        self.assertIsNone(s.route)
+        self.assertLessEqual(cmd.speed_mps, s.nav.p.accel * 0.16)
+
+    def test_detour_weights_vary_smoothly_with_control_interval(self):
+        s = Stack(config(5))
+        self.assertEqual(s._detour_weights(0.02), s.nav.p)
+        self.assertEqual(s._detour_weights(0.10), s.detour_params)
+        self.assertEqual(s._detour_weights(0.20), s.detour_params)
+        mid = s._detour_weights(0.06)
+        self.assertAlmostEqual(mid.obs_weight, 3)
+        self.assertAlmostEqual(mid.detour_face_weight, 0.3125)
+        self.assertAlmostEqual(mid.damp_weight, 0.085)
+        self.assertEqual(mid.ped_weight, s.nav.p.ped_weight)
+
+    def test_detour_weights_end_when_search_starts(self):
+        s = Stack(config(5))
+        run(s, 1.0)
+        s.others = [(0.5, 0.10)]
+        pose = Pose2D(1.0)
+        # A distinct pedestrian weight makes it observable which blend ran.
+        s.detour_params = replace(s.detour_params, ped_weight=0)
+        s._navigate(pose, 0.16)
+        self.assertEqual(s.nav.last["ped_body0"][1], 0)
+        s.goal = replace(s.goal, kind="predicted")
+        s.estimate.seen = False
+        s._navigate(pose, 0.16)
+        self.assertGreater(s.nav.last["ped_body0"][1], 0)
+        self.assertEqual(s.nav.last["face"][1], s.nav.p.face_far_weight)
+
+    def test_missing_box_brakes_even_while_filter_still_reports_seen(self):
+        s = Stack(config(5))
+        before = run(s, 1.0)
+        cmd = s.update(1.0, Pose2D(1.0), 0.16, frame=True)
+        self.assertTrue(s.estimate.seen)
+        self.assertEqual(s.goal.kind, "follow")
+        self.assertLess(cmd.speed_mps, before.speed_mps)
+        self.assertTrue(s.nav.last["holding"])
+        # Control ticks between frames cannot restore the lock.
+        cmd = s.update(1.16, Pose2D(1.16), 0.16)
+        self.assertLess(cmd.speed_mps, 0.05)
+
+    def test_loss_just_beyond_gap_does_not_accelerate_on_a_prediction(self):
+        s = Stack(config(5))
+        s.update(0, Pose2D(0), 0.16, frame=True, target=Sighting(0.0, 1.23))
+        for k in range(1, 24):
+            t = 0.16 * k
+            pose = Pose2D(t)
+            s.on_scan(fake_scan.scan(t0=t - 0.1), pose_at=lambda _: pose)
+            cmd = s.update(t, pose, 0.16, frame=True)
+            self.assertTrue(s.selector.look_here)
+            self.assertEqual(cmd.speed_mps, 0.0)
+
+    def test_inside_gap_brakes_and_faces_them_even_by_a_wall(self):
+        s = Stack(config(5))
+        run(s, 1.0, person_xy=(2.0, 0.0))
+        self.assertGreater(s.command.speed_mps, 0.3)
+        for k in range(10):
+            t = 1.0 + k * 0.16
+            pose = Pose2D(t)
+            scan = fake_scan.scan(circles=fake_scan.person(0.55, -0.2),
+                                  walls=[(-0.14, -1.0, -0.14, 1.0)], t0=t - 0.1)
+            s.on_scan(scan, pose_at=lambda _: pose)
+            cmd = s.update(t, pose, 0.16, frame=True, target=Sighting(-0.35, 0.6))
+            self.assertLess(cmd.turn_dps, 0)
+            self.assertGreaterEqual(cmd.turn_dps, -60.0)
+        self.assertEqual(s.goal.xy, (0.0, 0.0))
+        self.assertIsNone(s.route)
+        self.assertEqual(cmd.speed_mps, 0.0)
+
+    def test_close_loss_never_drives_after_a_prediction_or_other_legs(self):
+        s = Stack(config(5))
+        pose = Pose2D(0.0)
+        s.update(0.0, pose, 0.16, frame=True, target=Sighting(-0.7, 0.8))
+        last = s.estimate.xy
+        s.tracker.x[2:] = (2.0, 0.0)    # edge of the picture, as in the 22:22 run
+        for k in range(1, 55):
+            t = k * 0.16
+            pose = Pose2D(t)
+            s.on_scan(fake_scan.scan(circles=fake_scan.person(1.0, -0.4), t0=t - 0.1),
+                      pose_at=lambda _: pose)
+            cmd = s.update(t, pose, 0.16, frame=True)
+            self.assertEqual(s.estimate.xy, last)
+            self.assertEqual(s.goal.xy, (0.0, 0.0))
+            self.assertEqual(cmd.speed_mps, 0.0)
+            self.assertLessEqual(abs(cmd.turn_dps), 60.0)
+        self.assertEqual(s.goal.kind, "viewpoint")
+        # A single glimpse doesn't release the hold. Steady identity does.
+        for k in range(6):
+            t = 9.0 + k * 0.16
+            pose = Pose2D(t)
+            s.on_scan(fake_scan.scan(t0=t - 0.1), pose_at=lambda _: pose)
+            cmd = s.update(t, pose, 0.16, frame=True, target=Sighting(0.0, 2.0))
+            if k < 3:
+                self.assertEqual(cmd.speed_mps, 0.0)
+        self.assertEqual(s.goal.kind, "follow")
+        self.assertGreater(cmd.speed_mps, 0.0)
 
     def test_lost_without_search_stops_in_condition_3(self):
         s = Stack(config(3))
