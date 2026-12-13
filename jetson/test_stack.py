@@ -269,6 +269,26 @@ class TestStack(unittest.TestCase):
         self.assertEqual(len(times), 8)
         self.assertIsNotNone(s.route)
 
+    def test_a_trail_it_cannot_follow_becomes_a_look_round_on_the_spot(self):
+        """The helper's robot never moves, as when no route leads to the
+        trail's end: after TRAIL_STALL_S the stack turns where it stands."""
+        s = Stack(config(5))
+        run(s, 1.0, person_xy=(3.0, 0.0))
+        kinds, cmd = [], None
+        for k in range(20, 20 + 10 * 20):
+            t = k * 0.05
+            pose = Pose2D(t=t)
+            s._remember_pose(pose)
+            if k % 2 == 0:
+                s.on_scan(fake_scan.scan(t0=t - 0.1))
+            cmd = s.update(t, pose, 0.05, frame=True, target=None)
+            if not kinds or kinds[-1][1] != s.goal.kind:
+                kinds.append((round(t, 1), s.goal.kind))
+        print(f"\n  lost at 3 m, robot held still: {kinds}")
+        self.assertEqual([k for _, k in kinds][-2:], ["trail", "viewpoint"])
+        self.assertLess(math.dist(s.goal.xy, (0.0, 0.0)), 0.01)
+        self.assertAlmostEqual(cmd.speed_mps, 0.0, delta=0.02)
+
     def test_lost_without_search_stops_in_condition_3(self):
         s = Stack(config(3))
         run(s, 1.0)

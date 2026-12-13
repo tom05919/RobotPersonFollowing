@@ -143,6 +143,77 @@ class TestHidden(unittest.TestCase):
         self.assertEqual(g.kind, "stop")
 
 
+class TestStalledTrail(unittest.TestCase):
+    """Lab, 2026-12-13: a wrong range put the trail's end 8 m off, past a
+    wall. The trail only ended by arriving, so the robot never searched."""
+    TRAIL = [(0.0, 7.5, 0.0), (0.4, 8.0, 0.0)]
+    HIDDEN = dict(seen=False, std=0.9, hidden_by="structure", trail=TRAIL)
+
+    def on_the_trail(self, searcher=None):
+        s = GoalSelector(searcher)
+        s.update(est(0.0, 8.0, 0, vx=0.4, trail=self.TRAIL), Pose(), 0.0)
+        s.update(est(0.1, 8.0, 0, vx=0.4, **self.HIDDEN), Pose(), 0.1)
+        s.update(est(0.5, 8.2, 0, vx=0.4, **self.HIDDEN), Pose(), 0.5)
+        g = s.update(est(1.0, 8.4, 0, vx=0.4, **self.HIDDEN), Pose(), 1.0)
+        self.assertEqual(g.kind, "trail")
+        return s
+
+    def drive(self, s, until, speed=0.0, start=1.0, x=0.0, y=1.0, heading=math.pi / 2, grid=None):
+        """Step at 10 Hz with the robot moving along +x at speed. [(t, goal)]."""
+        out = []
+        for k in range(1, int(round((until - start) * 10)) + 1):
+            t = start + k / 10
+            robot = Pose(x=x + speed * (t - start), y=y, heading=heading)
+            out.append((t, s.update(est(t, 9.0, 0, vx=0.4, **self.HIDDEN), robot, t, grid=grid)))
+        return out
+
+    def test_a_trail_it_gets_no_nearer_gives_way_to_a_look_round_from_here(self):
+        s = self.on_the_trail()
+        goals = self.drive(s, 1.0 + GoalSelector.TRAIL_STALL_S + 1.0)
+        kinds = [(round(t, 1), g.kind) for t, g in goals]
+        print(f"\n  stalled trail: {kinds[::5]}")
+        gave_up = next(t for t, g in goals if g.kind == "viewpoint")
+        self.assertAlmostEqual(gave_up, 1.0 + GoalSelector.TRAIL_STALL_S, delta=0.25)   # 10 Hz steps
+        self.assertTrue(all(g.kind == "trail" for t, g in goals if t < gave_up))
+        t, g = goals[-1]
+        self.assertEqual((g.kind, g.x, g.y), ("viewpoint", 0.0, 1.0))   # from where it stands
+        self.assertAlmostEqual(g.face, 0.0)                              # first the way they went
+
+    def test_then_the_frontier_search_takes_over(self):
+        class Fixed:
+            def choose(self, grid, est, robot, t, lost):
+                return 5.0, 1.0, 0.3
+        s = self.on_the_trail(Fixed())
+        goals = self.drive(s, 1.0 + GoalSelector.TRAIL_STALL_S + 3 * GoalSelector.LOOK_TIMEOUT_S + 1.0,
+                           grid=object())
+        t, g = next((t, g) for t, g in goals if (g.x, g.y) == (5.0, 1.0))
+        print(f"\n  stalled trail: frontier search from t={t:.1f} s")
+        self.assertTrue(s.looks_done)
+        self.assertEqual((g.kind, g.face), ("viewpoint", 0.3))
+        self.assertLess(t, GoalSelector.SEARCH_LIMIT_S / 2)
+
+    def test_a_robot_getting_nearer_stays_on_the_trail(self):
+        s = self.on_the_trail()
+        goals = self.drive(s, 12.0, speed=0.5)       # 5.5 m in 11 s, still 2.7 m short
+        self.assertEqual({g.kind for _, g in goals}, {"trail"})
+
+    def test_creeping_nearer_is_not_progress(self):
+        s = self.on_the_trail()
+        goals = self.drive(s, 1.0 + GoalSelector.TRAIL_STALL_S + 1.0,
+                           speed=0.5 * GoalSelector.TRAIL_PROGRESS / GoalSelector.TRAIL_STALL_S)
+        self.assertEqual(goals[-1][1].kind, "viewpoint")
+
+    def test_seen_again_forgets_the_stall(self):
+        s = self.on_the_trail()
+        self.drive(s, 1.0 + GoalSelector.TRAIL_STALL_S + 1.0)
+        t = 20.0
+        for k in range(6):
+            g = s.update(est(t + k / 10, 3.0, 1.0, trail=self.TRAIL), Pose(x=0.0, y=1.0), t + k / 10)
+        self.assertEqual(g.kind, "follow")
+        self.assertIsNone(s.search_from)
+        self.assertIsNone(s.trail_best)
+
+
 class TestSimpleSearch(unittest.TestCase):
     def test_close_search_keeps_last_bearing_in_the_camera(self):
         s = GoalSelector()
