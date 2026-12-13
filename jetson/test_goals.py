@@ -189,6 +189,26 @@ class TestCloseLoss(unittest.TestCase):
             self.assertLessEqual(off, half_view, f"{bearing} deg never in the picture: looks {looks}")
         self.assertTrue(s.looks_done)
 
+    def test_hands_over_to_the_frontier_search_after_the_full_turn(self):
+        class Fixed:
+            def choose(self, grid, est_, robot, t, lost):
+                return (5.0, 1.0, 0.3)
+        s, goals, looks = close_loss((1.0, 0), 12.0, searcher=Fixed())
+        away = next(i for i, g in enumerate(goals) if g.xy != (0.0, 0.0))
+        self.assertEqual(len({round(math.degrees(g.face)) for g in goals[:away]}), 6)
+        for g in goals[away:]:
+            self.assertEqual((g.kind, g.x, g.y, g.face), ("viewpoint", 5.0, 1.0, 0.3))
+
+    def test_a_glimpse_on_the_way_to_a_viewpoint_stops_to_face_them(self):
+        class Fixed:
+            def choose(self, grid, est_, robot, t, lost):
+                return (5.0, 1.0, 0.3)
+        s, goals, looks = close_loss((1.0, 0), 12.0, searcher=Fixed())
+        robot = Pose(x=1.0, y=0.2)
+        g = s.update(est(12.0, 1.0, 2.2), robot, 12.0, grid=object())
+        self.assertEqual((g.kind, g.xy), ("viewpoint", (1.0, 0.2)))
+        self.assertAlmostEqual(g.face, math.pi / 2)
+
     def test_turns_one_way_round(self):
         # No doubling back over what it has already seen: each look is less
         # than half a turn on from the last, the same way every time.

@@ -374,8 +374,11 @@ class Stack:
             return False
         # The filter can still report seen on legs alone. Brake through
         # a missed box while the selector distinguishes a blink from a loss.
-        return self.selector.look_here or (
-            g.kind == "follow" and (not self._has_box or g.xy == (pose.x, pose.y)))
+        # Lost up close, hold for as long as the selector looks from here:
+        # after its full turn the goal may be a search viewpoint to drive to.
+        here = g.xy == (pose.x, pose.y)
+        return (self.selector.look_here and here) or (
+            g.kind == "follow" and (not self._has_box or here))
 
     def _clear_path(self, pose):
         """Check the approach to the requested gap. Other people are kept

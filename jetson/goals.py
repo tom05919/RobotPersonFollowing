@@ -77,7 +77,7 @@ class GoalSelector:
         self.look_since = None     # when the robot came to face the current look
         self.look_start = None     # when the current look was asked for
         self.looks_done = False
-        self.look_here = False     # lost within the gap: look round without driving
+        self.look_here = False     # lost within the gap: look all the way round before any search
         self.look_side = 1         # ... turning this way: +1 left, -1 right
         self.last_point = None     # (t, x, y) of the last follow set point
 
@@ -158,7 +158,10 @@ class GoalSelector:
         """Their box left the picture up close. Look where it went, then on
         round a full turn, starting with the side it left by: someone who
         walked past the robot is beside or behind it (robot, 2026-12-13).
-        Only a steady sighting permits travel again."""
+        Only a steady sighting lets it follow again. With the full turn done
+        and no sighting they have left: the frontier search takes over, as
+        after a loss farther off, and the tracker's hold stays on, so it never
+        drives after a prediction or unidentified legs."""
         x, y = est.xy
         face = math.atan2(y - robot.y, x - robot.x)
         self.lost_at = (t, robot.x, robot.y, face)
@@ -236,14 +239,14 @@ class GoalSelector:
         if hidden_for >= self.SEARCH_LIMIT_S:
             self._set(STOP, t)
             return Goal(STOP, robot.x, robot.y, None)
-        if self.look_here:
-            if est.seen:
-                x, y = est.xy
-                return Goal(VIEWPOINT, robot.x, robot.y, math.atan2(y - robot.y, x - robot.x))
-            return self._simple_search(robot, t)
+        if self.look_here and est.seen:
+            # A glimpse, not yet REACQUIRE_S of them: stop and face it.
+            x, y = est.xy
+            return Goal(VIEWPOINT, robot.x, robot.y, math.atan2(y - robot.y, x - robot.x))
 
         # Work down the ladder: predicted -> trail -> viewpoint. Never back up
-        # it while hidden; only being seen again resets it.
+        # it while hidden; only being seen again resets it. (Lost up close the
+        # mode is already viewpoint: look round from here, then search.)
         want = self.mode
         if self.mode == PREDICTED:
             if _hidden_by(est) == "pedestrian":
