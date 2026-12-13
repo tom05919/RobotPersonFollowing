@@ -1,6 +1,6 @@
 # Why the robot turned away and drove past the person
 
-Reviewed the Dec 11 recordings in `/home/ty/carlab-web` on the Jetson.
+Reviewed the Dec 11 recordings in the follow service's folder on the Jetson.
 The changes below are local. Only the planner benchmark ran on the Jetson.
 The web service, camera, motors and firmware were left alone.
 See [the steering comparison](#steering-comparison) for the latest results.
