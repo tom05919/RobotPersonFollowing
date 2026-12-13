@@ -35,6 +35,8 @@ from world import Detection, PersonEstimate, wrap_angle
 ACCEL_NOISE = 0.5        # m^2/s^3: white-noise acceleration (a walker changes speed about this fast)
 START_SPEED_SIGMA = 1.0  # m/s: velocity uncertainty when first seen
 MAX_SPEED = 2.5          # m/s: a velocity estimate faster than a run is clamped (outlier guard)
+COAST_S = 3.0            # s unseen: the estimate goes on at its velocity this long, then stays put.
+                         # goals.PREDICT_MAX_S: nothing follows the prediction for longer
 # Measurement noise (1 sigma)
 LEGS_SIGMA = 0.06        # m, both ways: a leg pair's midpoint swings as they walk
 ONE_LEG_SIGMA = 0.12     # m: one leg, the other hidden behind it
@@ -146,12 +148,20 @@ class PersonTracker:
 
     # ------------------------------------------------------------ the filter
 
+    def _stopped(self, t):
+        """Unseen for longer than COAST_S: the estimate no longer moves."""
+        return self.seen_at is not None and t - self.seen_at > COAST_S
+
     def predict(self, t):
         if not self.started or t <= self.t:
             return
         dt = t - self.t
+        # Constant velocity carries them on for COAST_S, no further: hidden
+        # for 24 s they were put 66 m off (lab, 2026-12-13). The velocity is
+        # kept (the search reads which way they went) and the doubt still grows.
+        move = dt if self.seen_at is None else max(0.0, min(t, self.seen_at + COAST_S) - self.t)
         F = np.eye(4)
-        F[0, 2] = F[1, 3] = dt
+        F[0, 2] = F[1, 3] = move
         q = ACCEL_NOISE
         Q1 = q * np.array([[dt ** 3 / 3, dt ** 2 / 2], [dt ** 2 / 2, dt]])
         Q = np.zeros((4, 4))
@@ -222,11 +232,13 @@ class PersonTracker:
 
     def _measure(self, t, pose, bearing, rng, sigma_r, sigma_t, trusted):
         """Fold in a position reading. trusted: the camera says it's them, so a
-        reading far off restarts the filter there instead of being dropped."""
+        reading far off restarts the filter there instead of being dropped. So
+        does one after the estimate stopped: by then the step to the reading
+        says nothing of their speed."""
         theta = pose.heading + bearing
         z = (pose.x + rng * math.cos(theta), pose.y + rng * math.sin(theta))
         R = _polar_cov(theta, rng, sigma_r, sigma_t)
-        if not self.started:
+        if not self.started or (trusted and self._stopped(t)):
             self._start(t, z, R)
         elif self._mahalanobis(z, R) <= (RESET_GATE if trusted else GATE):
             self._update_position(z, R)

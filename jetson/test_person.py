@@ -12,7 +12,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_scan import person, room, scan  # noqa: E402
 from legs import LegCandidate, detect_people  # noqa: E402
-from person import PersonTracker, Sighting, fuse  # noqa: E402
+from person import COAST_S, PersonTracker, Sighting, fuse  # noqa: E402
 from world import Pose2D  # noqa: E402
 
 DT = 0.1                  # one scan
@@ -172,6 +172,43 @@ class TestTracker(unittest.TestCase):
                         legs=legs_seen(walk.pose, [walk.at(5.0)]))
         self.assertTrue(est.seen)
         self.assertEqual(est.hidden_by, "none")
+
+    def lost_for(self, seconds, vel=(1.0, 0.0)):
+        """Seen walking for 3 s, then nothing at all. (tracker, walk, last estimate)."""
+        walk = Walk(vel=vel)
+        tr = PersonTracker()
+        for k in range(30):
+            t = k * DT
+            tr.update(t, walk.pose, sighting_of(walk.pose, walk.at(t)),
+                      legs=legs_seen(walk.pose, [walk.at(t)], seed=k))
+        for k in range(30, 30 + int(seconds / DT)):
+            est = tr.update(k * DT, walk.pose, None, legs=[])
+        return tr, walk, est
+
+    def test_the_estimate_stops_where_coast_s_of_walking_takes_it(self):
+        """Lab, 2026-12-13: hidden for 24 s, the estimate ran on at the
+        2.5 m/s cap to 66 m from the robot."""
+        tr, walk, est = self.lost_for(24.0)
+        last_seen = walk.at(2.9)
+        gone = math.dist(est.xy, last_seen)
+        print(f"\n  unseen 24 s at 1 m/s: estimate {gone:.2f} m past where last seen")
+        self.assertAlmostEqual(gone, 1.0 * COAST_S, delta=0.3)
+        self.assertAlmostEqual(est.velocity[0], 1.0, delta=0.15)   # still which way, for the search
+        _, _, sooner = self.lost_for(COAST_S + 1.0)
+        self.assertLess(math.dist(est.xy, sooner.xy), 0.01)        # it has stopped, not slowed
+        self.assertGreater(est.position_sigma, sooner.position_sigma)
+
+    def test_seen_after_the_estimate_stopped_starts_afresh(self):
+        """A reading far from a long-stopped estimate says where they are,
+        not how fast they went there."""
+        tr, walk, est = self.lost_for(24.0)
+        back = (2.0, 1.5)
+        for k in range(4):
+            t = 27.0 + k * DT
+            est = tr.update(t, walk.pose, sighting_of(walk.pose, back), legs=[leg(*back)])
+            self.assertLess(math.dist(est.xy, back), 0.1, k)
+            self.assertLess(math.hypot(*est.velocity), 0.3, k)
+        self.assertTrue(est.seen)
 
     def test_pedestrian_crossing_in_between(self):
         tr, pose = PersonTracker(), Pose2D(0.0)
