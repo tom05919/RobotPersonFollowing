@@ -5,12 +5,14 @@ The sim scenes (sim/test_stack_sim.py) check it end to end.
 import math
 import unittest
 from dataclasses import replace
+from unittest import mock
 from types import SimpleNamespace
 
+import astar
 import fake_scan
 from person import Sighting
 from stack import Stack, StackConfig, make_controller
-from world import Pose2D
+from world import Goal, Pose2D
 
 
 def config(condition, **kw):
@@ -225,6 +227,47 @@ class TestStack(unittest.TestCase):
                 self.assertEqual(cmd.speed_mps, 0.0)
         self.assertEqual(s.goal.kind, "follow")
         self.assertGreater(cmd.speed_mps, 0.0)
+
+    def planned(self, stack, goals, hz=16):
+        """Ask for a route to goals[k] at frame k; the times astar.plan ran."""
+        times = []
+        real = astar.plan
+
+        def spy(*args, **kw):
+            times.append(self.t)
+            return real(*args, **kw)
+
+        with mock.patch.object(astar, "plan", spy):
+            for k, xy in enumerate(goals):
+                self.t = k / hz
+                stack._route(self.t, Pose2D(t=self.t), Goal("trail", *xy))
+        return times
+
+    def test_no_route_is_not_looked_for_again_on_every_frame(self):
+        """A trail end past the room's wall has no route, and each look for
+        one is the dearest plan there is. On the robot (2026-12-13) it was
+        made again on every frame, 0.3 to 0.8 s each."""
+        s = Stack(config(5))
+        run(s, 1.0, walls=fake_scan.room(half=2.0))
+        self.assertIsNone(astar.plan(s.grid, (0.0, 0.0), (4.5, 0.0)))
+        times = self.planned(s, [(4.5, 0.0)] * 33)            # 2 s at 16 Hz
+        print(f"\n  no route, goal still: planned at {[round(t, 2) for t in times]}")
+        self.assertEqual(len(times), 3)
+        self.assertGreaterEqual(min(b - a for a, b in zip(times, times[1:])), s.cfg.plan_retry)
+
+    def test_no_route_to_a_moving_goal_waits_a_plan_period(self):
+        s = Stack(config(5))
+        run(s, 1.0, walls=fake_scan.room(half=2.0))
+        times = self.planned(s, [(4.5, -1.6 + 0.4 * (k % 8)) for k in range(17)])   # 1 s, moving 0.4 m a frame
+        print(f"\n  no route, goal moving: planned at {[round(t, 2) for t in times]}")
+        self.assertGreaterEqual(min(b - a for a, b in zip(times, times[1:])), s.cfg.plan_period)
+
+    def test_a_route_is_still_planned_again_as_the_goal_moves(self):
+        s = Stack(config(5))
+        run(s, 1.0, walls=fake_scan.room(half=2.0))
+        times = self.planned(s, [(1.0, -0.8 + 0.4 * (k % 4)) for k in range(8)])
+        self.assertEqual(len(times), 8)
+        self.assertIsNotNone(s.route)
 
     def test_lost_without_search_stops_in_condition_3(self):
         s = Stack(config(3))

@@ -381,7 +381,8 @@ class TestAStar(unittest.TestCase):
             times[name] = best
             self.assertIsNotNone(p, name)
         t = time.perf_counter()
-        plan(g, (-2.0, 3.0), (2.0, 3.0), costmap=CostMap(g, PlanConfig(coarse=0)))
+        self.assertIsNotNone(plan(g, (-2.0, 3.0), (2.0, 3.0),
+                                  costmap=CostMap(g, PlanConfig(coarse=0, max_expanded=None))))
         times["detour, no guide"] = (time.perf_counter() - t) * 1000
         print(f"\n  A* on 200x200: {', '.join(f'{k} {v:.1f} ms' for k, v in times.items())}")
         self.assertLess(times["open"], 10.0)
@@ -449,6 +450,49 @@ class TestAStar(unittest.TestCase):
                     routes += 1
         self.assertGreater(routes, 100)
         self.assertGreater(unreachable, 10)
+
+    def test_gives_up_on_a_goal_with_no_way_to_it(self):
+        """A goal past a wall right across the map: the searches stop at
+        PlanConfig.max_expanded cells between them, not all 40,000. On the
+        Jetson the flood took 0.14 to 0.38 s a plan, on every frame, and the
+        follow loop stood still on stale pictures (robot, 2026-12-13)."""
+        for name, wall in (("wall before the edge", (4.0, -4.99, 4.05, 4.99)),
+                           ("gap too narrow", (1.0, -4.9, 1.05, -0.1))):
+            g = hand_grid()
+            occ(g, *wall)
+            if name == "gap too narrow":
+                occ(g, 1.0, 0.1, 1.05, 4.9)
+            cm = CostMap(g)
+            self.assertIsNone(plan(g, (0.0, 0.0), (8.0, 2.0), costmap=cm), name)
+            searched = cm.guide.expanded + cm.fine.expanded
+            print(f"\n  no route ({name}): {searched} cells searched")
+            self.assertGreater(searched, 0, name)
+            self.assertLessEqual(searched, self.CFG.max_expanded, name)
+
+    def test_the_budget_is_shared_by_the_guide_and_fine_searches(self):
+        g = hand_grid()
+        occ(g, 1.0, -4.9, 1.05, 0.5)             # the door of test_around_a_wall: about 1,500 cells
+        occ(g, 1.0, 1.5, 1.05, 4.9)
+        whole = plan(g, (0.0, -2.0), (2.0, -2.0))
+        self.assertIsNotNone(whole)
+        self.assertLess(whole.expanded, self.CFG.max_expanded)
+        short = PlanConfig(max_expanded=whole.expanded - 1)
+        self.assertIsNone(plan(g, (0.0, -2.0), (2.0, -2.0), cfg=short))
+        self.assertIsNotNone(plan(g, (0.0, -2.0), (2.0, -2.0), cfg=PlanConfig(max_expanded=whole.expanded)))
+
+    def test_the_longest_route_on_the_map_fits_the_budget(self):
+        """Round a wall across nearly the whole map, through clutter (the
+        detour of test_40000_cells_speed): a real route must not be cut."""
+        g = hand_grid()
+        occ(g, 0.0, -4.5, 0.05, 4.9)
+        rng = np.random.default_rng(0)
+        for _ in range(30):
+            x, y = rng.uniform(-4.5, 4.5, 2)
+            occ(g, x, y, x + 0.2, y + 0.2)
+        p = plan(g, (-2.0, 3.0), (2.0, 3.0))
+        self.assertIsNotNone(p)
+        print(f"\n  longest route: {p.expanded} of {self.CFG.max_expanded} cells")
+        self.assertLess(p.expanded, 0.9 * self.CFG.max_expanded)
 
     def test_narrow_gap_only_the_fine_grid_sees(self):
         """A 45 cm gap: open for a 34 cm grown robot, found by the fallback if not the guide."""

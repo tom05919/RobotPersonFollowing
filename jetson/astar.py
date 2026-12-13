@@ -18,6 +18,7 @@ The grid is a world.Grid. The inner loops are plain Python over flat lists
 import heapq
 import math
 from dataclasses import dataclass, field
+from typing import Optional
 
 import numpy as np
 
@@ -41,6 +42,10 @@ class PlanConfig:
     corridor: float = 0.30       # m around the guide route the fine search may use
     heuristic_weight: float = 1.2  # weighted A*: route cost <= 1.2 x the best,
                                  # for about 4x fewer cells searched in the open
+    max_expanded: Optional[int] = 8000   # cells one plan may search before giving up (None: no
+                                 # limit). The longest route on a cluttered 200 x 200 map takes
+                                 # 6,500 (52 ms on the Jetson); a goal with no way to it flooded
+                                 # all 40,000 (up to 0.38 s, on every frame: robot, 2026-12-13)
 
 
 @dataclass
@@ -71,6 +76,7 @@ class _Moves:
         padded[1:-1, 1:-1] = cost
         self.n = padded.size
         self.cost = memoryview(padded.reshape(-1))
+        self.expanded = 0            # cells the last search took off its queue
         p = self.pcols
         # (index step, length in cells, the two cells a diagonal passes between: 0, 0 for a straight move)
         self.moves = [(1, 1.0, 0, 0), (-1, 1.0, 0, 0), (p, 1.0, 0, 0), (-p, 1.0, 0, 0),
@@ -91,10 +97,14 @@ class _Moves:
         h = scale * (dr + dc + (SQRT2 - 2.0) * np.minimum(dr, dc))
         return memoryview(h.reshape(-1))
 
-    def search(self, start, goal, h, allowed=None):
+    def search(self, start, goal, h, allowed=None, limit=None):
         """A* from cell start to cell goal. allowed: optional flat list of bools
-        (padded indexing) the route must stay in. Returns ([(r, c)], cost,
-        expanded) or None."""
+        (padded indexing) the route must stay in. limit: give up after this
+        many cells. Returns ([(r, c)], cost, expanded) or None; either way
+        self.expanded is the cells it took off the queue."""
+        self.expanded = 0
+        if limit is not None and limit <= 0:
+            return None
         s_idx, g_idx = self.idx(*start), self.idx(*goal)
         inf = math.inf
         g_score = [inf] * self.n
@@ -104,6 +114,7 @@ class _Moves:
         push, pop = heapq.heappush, heapq.heappop
         moves, cost = self.moves, self.cost
         expanded = 0
+        found = False
         while heap:
             _, gs, cur = pop(heap)
             gs = -gs
@@ -111,6 +122,9 @@ class _Moves:
                 continue          # stale entry
             expanded += 1
             if cur == g_idx:
+                found = True
+                break
+            if expanded == limit:
                 break
             for di, length, side_a, side_b in moves:
                 nb = cur + di
@@ -123,7 +137,8 @@ class _Moves:
                     came[nb] = cur
                     # Ties go to the deeper node, so open space isn't flooded.
                     push(heap, (ng + h[nb], -ng, nb))
-        else:
+        self.expanded = expanded
+        if not found:
             return None
         cells = []
         i = g_idx
@@ -260,7 +275,8 @@ def plan(grid, start, goal, cfg=None, costmap=None):
     Speed: a guide search on 20 cm blocks finds the way round, then the 5 cm
     search runs only in a corridor 30 cm either side of it. If either finds
     nothing (a gap only the fine grid sees), the fine search runs on the
-    whole map, which is complete but takes tens of ms in Python.
+    whole map, which is complete but takes tens of ms in Python. The
+    searches share cfg.max_expanded cells; past that there is no plan.
     """
     cm = costmap or CostMap(grid, cfg)
     sr, sc = _cell(grid, start)
@@ -275,17 +291,21 @@ def plan(grid, start, goal, cfg=None, costmap=None):
     s = prefix[-1]
 
     found, expanded = None, 0
+    left = cm.cfg.max_expanded
     w = cm.cfg.heuristic_weight
     h = cm.fine.heuristic(*g, scale=w)
     if cm.guide is not None:
         k = cm.k
         gs, gg = (s[0] // k, s[1] // k), (g[0] // k, g[1] // k)
-        guide = cm.guide.search(gs, gg, cm.guide.heuristic(*gg, scale=w))
+        guide = cm.guide.search(gs, gg, cm.guide.heuristic(*gg, scale=w), limit=left)
+        expanded += cm.guide.expanded
         if guide is not None:
-            expanded += guide[2]
-            found = cm.fine.search(s, g, h, allowed=_corridor(cm, guide[0]))
+            found = cm.fine.search(s, g, h, allowed=_corridor(cm, guide[0]),
+                                   limit=_left(left, expanded))
+            if found is None:
+                expanded += cm.fine.expanded
     if found is None:
-        found = cm.fine.search(s, g, h)
+        found = cm.fine.search(s, g, h, limit=_left(left, expanded))
     if found is None:
         return None
     cells, cost, n = found
@@ -294,6 +314,11 @@ def plan(grid, start, goal, cfg=None, costmap=None):
     waypoints[0] = (float(start[0]), float(start[1]))
     length = sum(math.dist(a, b) for a, b in zip(waypoints, waypoints[1:]))
     return Plan(waypoints, cells, cost * grid.res, length, waypoints[-1], expanded + n)
+
+
+def _left(budget, spent):
+    """What remains of a search budget (None: no limit)."""
+    return None if budget is None else budget - spent
 
 
 def _shorten(cm, cells, stride=3):
