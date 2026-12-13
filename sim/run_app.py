@@ -117,13 +117,16 @@ def make_app(world, appearance=None):
     return app
 
 
-def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None):
+def run(scene_name, seed=0, record=True, device="mps", run_dir=None, osnet=None, pass_search=False):
     """One scene with the app. run_dir: also save the run there (frames, boxes,
     lock.csv, labels.csv). osnet: an appearance.OSNet to reuse (else one on the CPU)."""
     from ultralytics import YOLO
     scene = EXTRA.get(scene_name) or sw.SCENES[scene_name]
     world = sw.SimWorld(scene, seed=seed, camera="render")
     app = make_app(world, osnet or OSNet(device="cpu"))
+    if pass_search:
+        from pass_search import PassStack
+        app.stack = PassStack(app.stack.cfg, lock=app.target)
     saved = RunWriter(run_dir, {"frame_size": [sc.W, sc.H], "scene": scene_name, "seed": seed,
                                 "look": "osnet", "recorded_by": "sim/run_app.py --record-run"}) \
         if run_dir is not None else None

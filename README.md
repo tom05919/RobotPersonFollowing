@@ -216,6 +216,18 @@ the truth.
   simulated detections, including a fifth case that drops the close target.
   `crowd-block` adds a low post between the car and the visible target.
   The rendered CSV's `steering` column shows direct control, RMPs or a hold.
+- Run `python3 sim/close_pass.py > passes.csv` to compare PR 30 with a
+  rear-first turn in place. Five seeds per scene, 15 Hz, 80 ms delay.
+  `recovery_s` runs from the first missing frame of a loss lasting at least
+  0.3 s until the stack follows again. A blank means it never did.
+  `--policy ty stationary camera frontier` also tests removing the extra
+  LiDAR hints and keeping PR 30's drive to a viewpoint after a full turn.
+  Only the left and right walks are from PR 30. The doorway is reconstructed.
+  The fast passes and simulated jump have four bystanders and furniture.
+  The jump lifts the LiDAR geometry and drops detections for 0.64 s.
+  For YOLO and OSNet on the four walking paths, run
+  `~/.venvs/carlab-sim/bin/python sim/close_pass.py --render` (seed 0).
+  Videos and frame logs go to `logs/sim_app/{ty,stationary}/`.
 - To compare [RMP weights](docs/2026-12-12-rmp-tuning.md) on delayed detours,
   run `python3 sim/tune_rmp.py > detours.csv`. It ranks the settings on
   stderr. Use `--indices 0 10 --seeds 1 3 4 9` for a short comparison.

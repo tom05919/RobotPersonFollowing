@@ -198,6 +198,38 @@ class TestStack(unittest.TestCase):
         self.assertIsNone(s.route)
         self.assertEqual(cmd.speed_mps, 0.0)
 
+    def test_close_loss_drives_to_a_search_viewpoint_after_the_full_turn(self):
+        class Fixed:
+            def choose(self, grid, est, robot, t, lost):
+                return (2.0, 0.0, 0.0)
+        s = Stack(config(5))
+        s.selector.searcher = Fixed()
+        s.update(0.0, Pose2D(0.0), 0.16, frame=True, target=Sighting(-0.7, 0.8))
+        last = s.estimate.xy
+        heading, looked_from_here = 0.0, 0
+        for k in range(1, 100):
+            t = k * 0.16
+            pose = Pose2D(t, heading=heading)
+            s.on_scan(fake_scan.scan(circles=fake_scan.person(1.0, -0.4), t0=t - 0.1),
+                      pose_at=lambda _: pose)
+            cmd = s.update(t, pose, 0.16, frame=True)
+            if s.goal.xy != (0.0, 0.0):
+                break
+            self.assertEqual(cmd.speed_mps, 0.0)
+            heading, looked_from_here = s.goal.face, looked_from_here + 1      # it turns to each look
+        self.assertGreater(looked_from_here * 0.16, 6 * s.selector.LOOK_DWELL_S)
+        self.assertEqual((s.goal.kind, s.goal.xy), ("viewpoint", (2.0, 0.0)))
+        for k in range(k + 1, k + 8):
+            t = k * 0.16
+            pose = Pose2D(t, heading=heading)
+            s.on_scan(fake_scan.scan(circles=fake_scan.person(1.0, -0.4), t0=t - 0.1),
+                      pose_at=lambda _: pose)
+            cmd = s.update(t, pose, 0.16, frame=True)
+        self.assertGreater(cmd.speed_mps, 0.1)
+        # Still nothing but the camera may move their estimate.
+        self.assertEqual(s.estimate.xy, last)
+        self.assertTrue(s.selector.look_here)
+
     def test_close_loss_never_drives_after_a_prediction_or_other_legs(self):
         s = Stack(config(5))
         pose = Pose2D(0.0)
