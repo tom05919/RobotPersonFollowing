@@ -308,6 +308,10 @@ Standing still with Follow off, expect about 17 Hz (period 105 ms to about
 
 ### 1. The search stops the loop for 0.3-0.5 s, once a second
 
+Fixed 2026-12-13, after the robot showed it again (0.37 s a second while
+searching): the walk search now runs a slice a frame and the distance fields
+are capped. See `docs/2026-12-13-afternoon-run.md`.
+
 Five of the 642 driving frames took longer than 300 ms (worst 560 ms). The
 firmware stops the robot 0.3 s after the last `$V`, so each of those is a
 stop. They are all in search. `search.score` runs every `REPLAN_S` (1 s) and

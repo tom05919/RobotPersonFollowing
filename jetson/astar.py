@@ -169,13 +169,6 @@ class CostMap:
         return np.where(self.blocked, np.inf, self.cost)
 
 
-def _neighbours(cols):
-    # (d_index, d_row, d_col, step length in cells)
-    return [(1, 0, 1, 1.0), (-1, 0, -1, 1.0), (cols, 1, 0, 1.0), (-cols, -1, 0, 1.0),
-            (cols + 1, 1, 1, SQRT2), (cols - 1, 1, -1, SQRT2),
-            (-cols + 1, -1, 1, SQRT2), (-cols - 1, -1, -1, SQRT2)]
-
-
 def _cell(grid, xy):
     r, c = grid.to_cell(xy)
     return int(r), int(c)
@@ -347,37 +340,74 @@ def travel_distance(grid, start, max_dist=math.inf, clearance=0.15, through_unkn
     cells grown by `clearance`: an array of grid.shape, inf where unreachable
     or beyond max_dist. It is for the person, not the robot: unknown cells
     cost nothing extra (or are walls if through_unknown is False)."""
-    rows, cols = grid.shape
-    out = np.full(rows * cols, np.inf)
-    sr, sc = _cell(grid, start)
-    if not (0 <= sr < rows and 0 <= sc < cols):
-        return out.reshape(rows, cols)
-    wall = distance_field(grid, max_dist=clearance + 2 * grid.res) <= clearance
-    if not through_unknown:
-        wall = wall | grid.unknown()
-    wall[sr, sc] = False
-    wall = wall.reshape(-1).tolist()
-    nbrs = _neighbours(cols)
-    limit = max_dist / grid.res
-    s = sr * cols + sc
-    best = {s: 0.0}
-    heap = [(0.0, s)]
-    pop, push = heapq.heappop, heapq.heappush
-    while heap:
-        d, cur = pop(heap)
-        if d > best[cur]:
-            continue
-        out[cur] = d
-        cr, cc = divmod(cur, cols)
-        for di, dr, dc, step in nbrs:
-            nr, nc = cr + dr, cc + dc
-            if nr < 0 or nr >= rows or nc < 0 or nc >= cols:
-                continue
-            nb = cur + di
-            if wall[nb] or (dr and dc and (wall[cur + dr * cols] or wall[cur + dc])):
-                continue
-            nd = d + step
-            if nd <= limit and nd < best.get(nb, math.inf):
-                best[nb] = nd
-                push(heap, (nd, nb))
-    return (out * grid.res).reshape(rows, cols)
+    search = TravelSearch(grid, start, max_dist, clearance, through_unknown)
+    search.step()
+    return search.distances
+
+
+class TravelSearch:
+    """travel_distance a slice at a time, so a caller can spread it over
+    frames: on a 200 x 200 grid the whole search takes about 40 ms on the Mac
+    and four times that on the Jetson. step(pops) works through at most `pops`
+    heap entries and returns True once it is done; `distances` (m, the shape of
+    the grid at the start, inf where unreachable) is set then. The grid rolls,
+    so `origin` says where those cells were."""
+
+    def __init__(self, grid, start, max_dist=math.inf, clearance=0.15, through_unknown=True):
+        rows, cols = grid.shape
+        self.origin, self.res = tuple(grid.origin), grid.res
+        self.distances = None
+        self.pops = 0
+        self._rows, self._p = rows, cols + 2
+        self._heap = []
+        sr, sc = _cell(grid, start)
+        if not (0 <= sr < rows and 0 <= sc < cols):
+            self._dist = [math.inf] * ((rows + 2) * self._p)
+            return
+        wall = distance_field(grid, max_dist=clearance + 2 * grid.res) <= clearance
+        if not through_unknown:
+            wall = wall | grid.unknown()
+        wall[sr, sc] = False
+        # A border of wall: no bounds checks in the loop.
+        padded = np.ones((rows + 2, self._p), bool)
+        padded[1:-1, 1:-1] = wall
+        self._wall = padded.reshape(-1).tolist()
+        self._dist = [math.inf] * len(self._wall)
+        s = (sr + 1) * self._p + sc + 1
+        self._dist[s] = 0.0
+        self._heap = [(0.0, s)]
+        self._limit = max_dist / grid.res
+        p = self._p
+        # (index step, length, side cells a diagonal must not cut between)
+        self._moves = [(1, 1.0, 0, 0), (-1, 1.0, 0, 0), (p, 1.0, 0, 0), (-p, 1.0, 0, 0),
+                       (p + 1, SQRT2, p, 1), (p - 1, SQRT2, p, -1),
+                       (-p + 1, SQRT2, -p, 1), (-p - 1, SQRT2, -p, -1)]
+
+    def step(self, pops=math.inf):
+        if self.distances is not None:
+            return True
+        heap, dist = self._heap, self._dist
+        if heap:
+            wall, moves, limit = self._wall, self._moves, self._limit
+            pop, push = heapq.heappop, heapq.heappush
+            n = 0
+            while heap and n < pops:
+                n += 1
+                d, cur = pop(heap)
+                if d > dist[cur]:
+                    continue
+                for di, length, side_a, side_b in moves:
+                    nb = cur + di
+                    if wall[nb] or (side_a and (wall[cur + side_a] or wall[cur + side_b])):
+                        continue
+                    nd = d + length
+                    if nd < dist[nb] and nd <= limit:
+                        dist[nb] = nd
+                        push(heap, (nd, nb))
+            self.pops += n
+            if heap:
+                return False
+        d = np.array(dist).reshape(self._rows + 2, self._p)[1:-1, 1:-1]
+        self.distances = d * self.res
+        self._dist = self._wall = None
+        return True
