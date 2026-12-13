@@ -34,8 +34,8 @@ class TestPackets(unittest.TestCase):
         self.assertEqual(link.velocity_packet(-0.1234, 12.6), b"$V,-123,13#")
 
     def test_packet_clamps(self):
-        self.assertEqual(link.velocity_packet(9, 999), b"$V,500,120#")
-        self.assertEqual(link.velocity_packet(-9, -999), b"$V,-500,-120#")
+        self.assertEqual(link.velocity_packet(9, 999), b"$V,800,120#")
+        self.assertEqual(link.velocity_packet(-9, -999), b"$V,-800,-120#")
 
     def test_packet_rejects_nan(self):
         with self.assertRaises(ValueError):

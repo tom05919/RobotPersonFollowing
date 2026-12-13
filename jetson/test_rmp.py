@@ -14,9 +14,11 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from follow import FollowController                          # noqa: E402
 from rmp import (DistanceField, Mover, RMPNavigator, carrot,   # noqa: E402
                  limit_speed)
-from world import Command, Goal, Grid, PersonEstimate, Pose2D    # noqa: E402
+from world import (MAX_SPEED_MPS, Command, Goal, Grid,           # noqa: E402
+                   PersonEstimate, Pose2D)
 
 DT = 1 / 20                    # navigation rate
 BODY = 0.12                    # body radius around the axle (RMPParams.body_radius)
@@ -70,7 +72,6 @@ def person_at(x, y, vx=0.0, vy=0.0):
 
 class TestPieces(unittest.TestCase):
     def test_limiter_matches_follow_controller(self):
-        from follow import FollowController
         fc = FollowController()
         v = 0.0
         for wanted in [0.5] * 20 + [0.0] * 20 + [-0.2] * 10:
@@ -118,9 +119,9 @@ class TestFreeSpace(unittest.TestCase):
     def check_limits(self, log):
         prev = 0.0
         for _, cmd in log:
-            self.assertLessEqual(cmd.speed_mps, 0.5 + 1e-9)
-            self.assertGreaterEqual(cmd.speed_mps, -0.2 - 1e-9)
-            self.assertLessEqual(abs(cmd.turn_dps), 120.0 + 1e-9)
+            self.assertLessEqual(cmd.speed_mps, MAX_SPEED_MPS + 1e-9)
+            self.assertGreaterEqual(cmd.speed_mps, -FollowController.MAX_REVERSE - 1e-9)
+            self.assertLessEqual(abs(cmd.turn_dps), FollowController.MAX_TURN + 1e-9)
             dv = cmd.speed_mps - prev
             self.assertLessEqual(abs(dv), 1.5 * DT + 1e-9)    # never beyond BRAKE
             if abs(cmd.speed_mps) > abs(prev) and cmd.speed_mps * prev >= 0:
@@ -234,6 +235,27 @@ class TestPeople(unittest.TestCase):
                         people_fn=people_fn, on_step=on_step)
         self.assertGreater(closest[0], 0.1)
         self.assertLess(math.hypot(pose.x - 4.0, pose.y), 0.25)
+
+    def test_crossing_pedestrian_kept_away_whenever_they_set_off(self):
+        """The same crossing, starting 0.3 m earlier, on time and 0.3 m later:
+        how near the robot is when they cross depends on its speed, so one
+        timing says little (at 0.8 m/s the one above passed 7 cm clear until
+        ped_reach grew with the speed limit)."""
+        for offset in (-0.3, 0.0, 0.3):
+            def people_fn(t):
+                return [Mover(1.6, -1.5 + offset + 0.5 * t, 0.0, 0.5)]
+
+            closest = [math.inf]
+
+            def on_step(t, pose, cmd):
+                m = people_fn(t)[0]
+                closest[0] = min(closest[0], math.hypot(pose.x - m.x, pose.y - m.y)
+                                 - m.radius - BODY)
+
+            drive(RMPNavigator(), Goal('follow', 4.0, 0.0), seconds=20,
+                  people_fn=people_fn, on_step=on_step)
+            print(f"\n  pedestrian {offset:+.1f} m: closest {closest[0]:.2f} m")
+            self.assertGreater(closest[0], 0.2, offset)
 
     def test_a_pedestrian_at_the_point_does_not_spin_a_stopped_robot(self):
         # Seen in the sim (crossing, 2026-12-10): someone walked across 10 cm

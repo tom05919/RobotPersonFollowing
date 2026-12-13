@@ -294,7 +294,7 @@ class Goal:
         return self.x, self.y
 
 
-MAX_SPEED_MPS = 0.5     # the firmware's limits
+MAX_SPEED_MPS = 0.8     # the firmware's limits (0.5 m/s until 2026-12-13)
 MAX_TURN_DPS = 120.0
 
 

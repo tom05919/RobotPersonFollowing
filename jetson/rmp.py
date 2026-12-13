@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from follow import FollowController
-from world import Command, wrap_angle
+from world import MAX_SPEED_MPS, Command, wrap_angle
 
 
 def _clamp(v, lo, hi):
@@ -156,7 +156,8 @@ class RMPParams:
     # goal
     lookahead: float = 0.5      # m along the A* route
     goal_gain: float = 3.0      # 1/s, how fast the point's velocity tracks the wanted one
-    slow_radius: float = 0.6    # m, wanted speed ramps down inside this
+    slow_radius: float = 0.96   # m, wanted speed ramps down inside this (0.6 when max_speed
+                                #   was 0.5: the same speed at each distance from the goal)
     goal_weight: float = 1.0
     # body
     point_radius: float = 0.05  # m, keep the virtual point itself off walls
@@ -169,9 +170,9 @@ class RMPParams:
     obs_damp_len: float = 0.15
     obs_weight: float = 4.0
     # moving people
-    ped_reach: float = 0.8
-    ped_push: float = 3.0
-    ped_push_len: float = 0.2
+    ped_reach: float = 1.28     # 0.8 and 0.2 below when max_speed was 0.5: the same time to
+    ped_push: float = 3.0       #   react. Without it a pedestrian crossing 1.6 m ahead was
+    ped_push_len: float = 0.32  #   passed 7 cm clear at 0.8 m/s (test_rmp), 23 cm with it
     ped_damp: float = 2.0
     ped_damp_len: float = 0.2
     ped_weight: float = 3.0
@@ -192,8 +193,8 @@ class RMPParams:
     damp_gain: float = 1.0
     reverse_range: float = 0.6  # m: farther goals behind are turned to, not reversed to
     turn_gain: float = 2.0      # rad/s per rad when turning to a goal behind
-    # limits, from follow.py
-    max_speed: float = FollowController.MAX_SPEED
+    # limits: the firmware's top speed, the rest from follow.py
+    max_speed: float = MAX_SPEED_MPS
     max_reverse: float = FollowController.MAX_REVERSE
     max_turn_dps: float = FollowController.MAX_TURN
     accel: float = FollowController.ACCEL

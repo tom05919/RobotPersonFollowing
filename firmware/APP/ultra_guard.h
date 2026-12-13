@@ -21,8 +21,9 @@
 #include <stdint.h>
 
 #define ULTRA_STOP_MM      250   /* no forward speed at or under this */
-#define ULTRA_SLOW_MM      450   /* full forward speed at or over this */
-#define ULTRA_FULL_MM_S    500   /* = DRIVE_SPEED_LIMIT */
+#define ULTRA_SLOW_MM      570   /* full forward speed at or over this: 2.5 mm/s per mm past
+                                  * the stop line, as when full speed was 500 from 450 */
+#define ULTRA_FULL_MM_S    800   /* = DRIVE_SPEED_LIMIT */
 #define ULTRA_STALE_TICKS  20    /* 0.1 s of 5 ms ticks without an echo */
 
 typedef enum {

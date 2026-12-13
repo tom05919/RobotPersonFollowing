@@ -40,7 +40,9 @@ class TestStackInScenes(unittest.TestCase):
                 self.assertEqual(trial["touch_ticks"], 0)
                 self.assertLess(trial["end_gap"], 2.5)
                 if scene.name != "crowd-block":  # a detour needs turns in both directions
-                    self.assertLessEqual(trial["reversals"], 1)
+                    # crowd-cross: 2 since rmp's ped_reach grew with the 0.8 m/s limit (it
+                    # gives the person crossing a wider berth, and weaves once more for it)
+                    self.assertLessEqual(trial["reversals"], 2 if scene.name == "crowd-cross" else 1)
 
     @patch("sim_world.CAMERA_FPS", crowd.FPS)
     def test_delayed_chair_detour_keeps_the_target(self):
