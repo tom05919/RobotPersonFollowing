@@ -52,6 +52,22 @@ class TestStackInScenes(unittest.TestCase):
         self.assertLess(gap_to_person(world), 2.5)
         self.assertGreater(sum(truth[0][1] for _, _, truth in world.frames), 0.9 * len(world.frames))
 
+    @patch("sim_world.CAMERA_FPS", crowd.FPS)
+    def test_close_pass_is_found_again_without_driving(self):
+        # Before the full turn it looked 35 deg each side, then stood with its
+        # back to them until the search limit (the robot, 2026-12-13).
+        for side in (-1, 1):
+            with self.subTest(side=side):
+                ctrl = make_controller(5)
+                world, _ = crowd.drive(crowd.pass_scene(side), 0, ctrl)
+                self.assertFalse(world.fallen())
+                self.assertEqual(world.contacts, 0)
+                self.assertTrue(ctrl.stack.estimate.seen)
+                self.assertLess(gap_to_person(world), GoalSelector.FOLLOW_DISTANCE + 0.5)
+                # It turned to find them: it never left the spot to do it.
+                moved = max(math.hypot(p.x, p.y) for p in world.poses if p.t < 8.0)
+                self.assertLess(moved, 0.3)
+
     def test_chair_reached_without_touching(self):
         summary, world = rs.run(SCENES["chair"], controller=make_controller(3))
         self.assertEqual(summary["contact_ticks"], 0)

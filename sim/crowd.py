@@ -37,6 +37,18 @@ def scenes():
     ]
 
 
+PASS_SPEED = 1.0    # m/s: 0.35 m off, that is 160 deg/s past a robot that turns at 60
+
+
+def pass_scene(side=-1):
+    """The target walks briskly past the robot's side (-1 right, +1 left),
+    0.35 m off, and stops behind it: the robot's close loss of 2026-12-13."""
+    path = [(1.0, 0.1 * side), (0.2, 0.35 * side), (-1.6, 0.6 * side), (-2.4, 0.2 * side)]
+    return Scene("pass-right" if side < 0 else "pass-left",
+                 "the target walks close past its side and stops behind it", 14,
+                 [Route(path, speed=PASS_SPEED, start=2)], room(-4, -3, 4, 3))
+
+
 def drive(scene, seed, ctrl, delay=DELAY):
     """Delayed detections with simulated IDs. Use run_app for real vision."""
     world = sw.SimWorld(scene, seed=seed)
