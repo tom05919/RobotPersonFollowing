@@ -2,15 +2,24 @@
 
 The sim scenes (sim/test_stack_sim.py) check it end to end.
 """
+import copy
 import math
+import time
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest import mock
 
+import numpy as np
+
+import astar
 import fake_scan
+import grid as gridlib
 from person import Sighting
-from stack import Stack, StackConfig, make_controller
-from world import Pose2D
+from search import FrontierSearch
+from stack import Stack, StackConfig, W5FrontierSearch, make_controller
+from test_search import person
+from world import Grid, Pose2D
 
 
 def config(condition, **kw):
@@ -311,6 +320,112 @@ class TestClearOfWalls(unittest.TestCase):
         self.assertGreater(abs(x - 0.5), 0.15)
         self.assertLess(math.hypot(x - 0.5, y), 0.3)
         self.assertEqual(_clear_of_walls(g, (-1.0, 0.0), 0.15), (-1.0, 0.0))
+
+
+def seen_room():
+    """The robot's map size (200 x 200 cells): an 8 m room it has seen, in
+    unknown space, with a wall part of the way across and a 1 m door in each
+    side."""
+    g = Grid.empty((0.0, 0.0), size_m=10.0)
+    g.log_odds[20:180, 20:180] = 2.0
+    g.log_odds[21:179, 21:179] = -2.0
+    for door in (np.s_[179, 40:60], np.s_[60:80, 179], np.s_[120:140, 20], np.s_[20, 100:120]):
+        g.log_odds[door] = -2.0
+    g.log_odds[100, 20:150] = 2.0
+    return g
+
+
+class TestFrontierSearchSlices(unittest.TestCase):
+    """The walk search runs a slice per frame. All at once it stopped the
+    loop 0.37 s once a second while searching (robot, 2026-12-13 15:00)."""
+
+    LOST = (0.0, 1.0, 1.0, None)
+    EST = person(1.0, 1.0, 0.3, 0.0)
+    ROBOT = Pose2D(0.0, x=0.5)
+
+    def pick_when_ready(self, s, g, t=10.0, lost=LOST):
+        for _ in range(100):
+            pick = s.choose(g, self.EST, self.ROBOT, t, lost)
+            if pick is not None:
+                return pick, t
+            t += 0.066
+        self.fail("no pick")
+
+    def whole(self):
+        s = W5FrontierSearch()
+        s.WALK_POPS = math.inf
+        return s
+
+    def test_no_call_runs_more_than_a_slice_of_the_walk(self):
+        pops = []
+
+        class Counted(astar.TravelSearch):
+            def step(self, n=math.inf):
+                before = self.pops
+                done = super().step(n)
+                pops.append(self.pops - before)
+                return done
+
+        s = W5FrontierSearch()
+        with mock.patch.object(astar, "TravelSearch", Counted):
+            first = s.choose(seen_room(), self.EST, self.ROBOT, 10.0, self.LOST)
+            self.pick_when_ready(s, seen_room())
+        self.assertIsNone(first)                    # nothing picked before the walk is done
+        self.assertGreater(len(pops), 3)
+        self.assertLessEqual(max(pops), W5FrontierSearch.WALK_POPS)
+
+    def test_no_call_takes_half_as_long_as_the_whole_search(self):
+        g = seen_room()
+        start = time.perf_counter()
+        self.whole().choose(g, self.EST, self.ROBOT, 10.0, self.LOST)
+        whole = time.perf_counter() - start
+        s, worst = W5FrontierSearch(), 0.0
+        for k in range(40):
+            start = time.perf_counter()
+            s.choose(g, self.EST, self.ROBOT, 10.0 + 0.066 * k, self.LOST)
+            worst = max(worst, time.perf_counter() - start)
+        self.assertLess(worst, whole / 2)
+
+    def test_picks_what_the_whole_search_picks(self):
+        g = seen_room()
+        pick, t = self.pick_when_ready(W5FrontierSearch(), g)
+        self.assertEqual(pick, self.whole().choose(g, self.EST, self.ROBOT, t, self.LOST))
+
+    def test_capped_clearances_score_the_same(self):
+        g = seen_room()
+        s = W5FrontierSearch()
+        _, t = self.pick_when_ready(s, g)
+        capped = s.score(g, self.EST, self.ROBOT, t, self.LOST)
+        with mock.patch.object(s, "clearances", lambda *a: FrontierSearch.clearances(s, *a)):
+            exact = s.score(g, self.EST, self.ROBOT, t, self.LOST)
+        self.assertGreater(len(capped), 3)
+        self.assertEqual([(c["x"], c["y"], c["face"], round(c["W"], 9)) for c in capped],
+                         [(c["x"], c["y"], c["face"], round(c["W"], 9)) for c in exact])
+
+    def test_walk_stays_put_when_the_map_rolls(self):
+        g = seen_room()
+        s = W5FrontierSearch()
+        _, t = self.pick_when_ready(s, g)
+        before = s.walk_distance(g, g.occupied(), (1.0, 1.0), t)
+        rolled = copy.deepcopy(g)
+        self.assertTrue(gridlib.recentre(rolled, 2.0, -1.5, slack=0.5))
+        after = s.walk_distance(rolled, rolled.occupied(), (1.0, 1.0), t)
+        for xy in [(1.0, 1.0), (2.5, -2.0), (-1.0, 3.0)]:
+            (r0, c0), (r1, c1) = g.to_cell(xy), rolled.to_cell(xy)
+            self.assertTrue(math.isfinite(before[r0, c0]))
+            self.assertEqual(after[r1, c1], before[r0, c0])
+        self.assertTrue(np.isinf(after[-1, -1]))     # rolled in: no walk there yet
+
+    def test_a_new_loss_waits_for_its_own_walk(self):
+        g = seen_room()
+        s = W5FrontierSearch()
+        _, t = self.pick_when_ready(s, g)
+        there = (t - 3.5, -2.0, 2.0, None)           # lost 5 s before: most of the room is in reach
+        self.assertIsNone(s.choose(g, self.EST, self.ROBOT, t + 1.5, there))
+        _, t = self.pick_when_ready(s, g, t + 1.6, there)
+        walk = s.walk_distance(g, g.occupied(), (-2.0, 2.0), t)
+        r, c = g.to_cell((-2.0, 2.0))
+        self.assertEqual(walk[r, c], 0.0)
 
 
 if __name__ == "__main__":

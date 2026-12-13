@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from astar import CostMap, PlanConfig, _Moves, plan, travel_distance   # noqa: E402
+from astar import CostMap, PlanConfig, TravelSearch, _Moves, plan, travel_distance   # noqa: E402
 from frontiers import find_frontiers, frontier_mask             # noqa: E402
 from grid import Mapper, distance_field, edt_capped, recentre   # noqa: E402
 from world import Grid, Pose2D, Scan, _edt                      # noqa: E402
@@ -478,6 +478,26 @@ class TestTravelDistance(unittest.TestCase):
         r, c = g.to_cell((1.0, 0.0))
         self.assertTrue(math.isfinite(travel_distance(g, (0.0, 0.0))[r, c]))
         self.assertTrue(math.isinf(travel_distance(g, (0.0, 0.0), through_unknown=False)[r, c]))
+
+    def test_in_slices_gives_the_same_distances(self):
+        g = hand_grid()
+        occ(g, 1.0, -4.9, 1.05, 0.5)
+        occ(g, -2.0, 1.0, 3.0, 1.2, value=0.0)        # unknown strip
+        occ(g, -3.0, -3.0, -2.95, 4.99)               # a second wall
+        whole = travel_distance(g, (0.0, -1.0))
+        search = TravelSearch(g, (0.0, -1.0))
+        steps = 0
+        while True:
+            before = search.pops
+            done = search.step(500)
+            self.assertLessEqual(search.pops - before, 500)
+            steps += 1
+            if done:
+                break
+            self.assertIsNone(search.distances)
+        self.assertGreater(steps, 10)
+        self.assertEqual(search.origin, g.origin)
+        np.testing.assert_array_equal(search.distances, whole)
 
 
 # ------------------------------------------------------------- frontiers

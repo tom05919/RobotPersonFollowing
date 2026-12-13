@@ -91,16 +91,69 @@ class W5FrontierSearch(FrontierSearch):
     by a person's half-width, through unknown cells)."""
 
     CLEARANCE = 0.15
+    # The walk search, all at once, stopped the loop 0.37 s once a second
+    # while searching (robot, 2026-12-13 15:00; 0.1 s on the Mac). It now runs
+    # this many heap entries a frame: about 4 ms on the Mac, so about 15 ms on
+    # the Jetson (it ran 3.5 times slower there), and a 200 x 200 map in
+    # about 12 frames. Until the first walk of a loss is done, nothing is
+    # picked and the selector holds where it looked round.
+    WALK_POPS = 3000
+    CLEARANCE_CAP = 0.5     # m: score() compares clearances up to SAFE_CLEARANCE (0.4)
+
+    def reset(self):
+        super().reset()
+        self._walk_job = None       # (lost, t started, astar.TravelSearch) under way
+        self._walk = None           # ... and the newest finished one
+
+    def choose(self, grid, est, robot, t, lost):
+        self._advance_walk(grid, lost, t)
+        return super().choose(grid, est, robot, t, lost)
+
+    def _advance_walk(self, grid, lost, t):
+        """One slice of the walk from where they were lost. A new one starts
+        when the last is REPLAN_S old, on the map as it is then."""
+        if self._walk is not None and self._walk[0] != lost:
+            self._walk = None                       # another loss
+        if self._walk_job is not None and self._walk_job[0] != lost:
+            self._walk_job = None
+        if self._walk_job is None:
+            if self._walk is not None and t - self._walk[1] < self.REPLAN_S:
+                return
+            clear, _ = self.clearances(grid, None, None)
+            start = _clear_of_walls(grid, self._walk_start(grid, clear, lost), self.CLEARANCE)
+            self._walk_job = (lost, t, astar.TravelSearch(grid, start, clearance=self.CLEARANCE,
+                                                          through_unknown=True))
+        if self._walk_job[2].step(self.WALK_POPS):
+            self._walk, self._walk_job = self._walk_job, None
 
     def walk_distance(self, grid, occupied, start, t):
-        key = (round(start[0], 2), round(start[1], 2), occupied.shape, grid.origin)
-        if (self._dist is not None and key == self._dist_key
-                and t - self._dist_t < self.REPLAN_S):
-            return self._dist
-        d = astar.travel_distance(grid, _clear_of_walls(grid, start, self.CLEARANCE),
-                                  clearance=self.CLEARANCE, through_unknown=True)
-        self._dist, self._dist_key, self._dist_t = d, key, t
+        """The newest finished walk for this loss on grid's cells, or None.
+        (start and t were taken when that walk began.)"""
+        if self._walk is None:
+            return None
+        return _on_grid(self._walk[2], grid)
+
+    def clearances(self, grid, occupied, unknown):
+        """Capped: exact up to CLEARANCE_CAP, a few ms instead of 30 (Mac)."""
+        return (gridlib.distance_field(grid, max_dist=self.CLEARANCE_CAP),
+                gridlib.distance_field(grid, max_dist=self.CLEARANCE_CAP, unknown_is_obstacle=True))
+
+
+def _on_grid(search, grid):
+    """A finished astar.TravelSearch's distances on grid's cells: the grid
+    rolls by whole cells after the walk is made. inf on cells rolled in."""
+    d = search.distances
+    dr = int(round((grid.origin[1] - search.origin[1]) / grid.res))
+    dc = int(round((grid.origin[0] - search.origin[0]) / grid.res))
+    if dr == 0 and dc == 0 and d.shape == grid.shape:
         return d
+    rows, cols = grid.shape
+    out = np.full((rows, cols), np.inf)
+    r0, r1 = max(0, -dr), min(rows, d.shape[0] - dr)
+    c0, c1 = max(0, -dc), min(cols, d.shape[1] - dc)
+    if r0 < r1 and c0 < c1:
+        out[r0:r1, c0:c1] = d[r0 + dr:r1 + dr, c0 + dc:c1 + dc]
+    return out
 
 
 def _clear_of_walls(grid, xy, clearance, reach=0.6):

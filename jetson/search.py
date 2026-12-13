@@ -157,8 +157,17 @@ class FrontierSearch:
                         heapq.heappush(heap, (nd, ny, nx))
         return d
 
+    def clearances(self, grid, occupied, unknown):
+        """(m to the nearest wall, m to the nearest wall or unknown cell) for
+        each cell. score() compares them with SAFE_CLEARANCE and less."""
+        if hasattr(grid, "distance_field"):
+            return (np.asarray(grid.distance_field(), float),
+                    np.asarray(grid.distance_field(unknown_is_obstacle=True), float))
+        return self.clearance(occupied, grid.res), self.clearance(occupied | unknown, grid.res)
+
     def walk_distance(self, grid, occupied, start, t):
-        """Grid distance (m) from where they were lost, through non-occupied cells."""
+        """Grid distance (m) from where they were lost, through non-occupied
+        cells. A subclass may return None while it is still working it out."""
         key = (round(start[0], 2), round(start[1], 2), occupied.shape)
         if (self._dist is not None and key == self._dist_key
                 and t - self._dist_t < self.REPLAN_S):
@@ -232,19 +241,14 @@ class FrontierSearch:
                 fmask[iy, ix] = True
         else:
             fmask = self.frontier_cells(free, unknown)
-        if hasattr(grid, "distance_field"):
-            clear = np.asarray(grid.distance_field(), float)
-        else:
-            clear = self.clearance(occupied, grid.res)
         # Where the robot can stand: clear of walls and of unknown cells (an
         # unseen door jamb is unknown, not occupied).
-        if hasattr(grid, "distance_field"):
-            stand = np.asarray(grid.distance_field(unknown_is_obstacle=True), float)
-        else:
-            stand = self.clearance(occupied | unknown, grid.res)
+        clear, stand = self.clearances(grid, occupied, unknown)
         stand_ok = free & (stand >= self.STAND_CLEARANCE)
         r_stand = max(1, int(round(self.STAND_REACH / grid.res)))
         walk = self.walk_distance(grid, occupied, self._walk_start(grid, clear, lost), t)
+        if walk is None:
+            return []                  # a subclass still working it out
         reach = (t - lost[0]) * self.V_MAX
         r_info = max(1, int(round(self.INFO_RADIUS / grid.res)))
         h, w = free.shape
