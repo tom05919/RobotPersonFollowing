@@ -167,7 +167,7 @@ class TestStalledTrail(unittest.TestCase):
             out.append((t, s.update(est(t, 9.0, 0, vx=0.4, **self.HIDDEN), robot, t, grid=grid)))
         return out
 
-    def test_a_trail_it_gets_no_nearer_gives_way_to_a_look_round_from_here(self):
+    def test_standing_on_a_trail_gives_way_to_a_look_round_from_here(self):
         s = self.on_the_trail()
         goals = self.drive(s, 1.0 + GoalSelector.TRAIL_STALL_S + 1.0)
         kinds = [(round(t, 1), g.kind) for t, g in goals]
@@ -197,10 +197,17 @@ class TestStalledTrail(unittest.TestCase):
         goals = self.drive(s, 12.0, speed=0.5)       # 5.5 m in 11 s, still 2.7 m short
         self.assertEqual({g.kind for _, g in goals}, {"trail"})
 
-    def test_creeping_nearer_is_not_progress(self):
+    def test_going_round_by_a_door_is_not_a_stall(self):
+        """The route to the trail's end can lead away from it first (sim,
+        through-a-slit: the door was 2.5 m to the side). Moving is progress."""
+        s = self.on_the_trail()
+        goals = self.drive(s, 12.0, speed=-0.5)      # straight away from the trail's end
+        self.assertEqual({g.kind for _, g in goals}, {"trail"})
+
+    def test_creeping_is_a_stall(self):
         s = self.on_the_trail()
         goals = self.drive(s, 1.0 + GoalSelector.TRAIL_STALL_S + 1.0,
-                           speed=0.5 * GoalSelector.TRAIL_PROGRESS / GoalSelector.TRAIL_STALL_S)
+                           speed=0.5 * GoalSelector.TRAIL_STALL_M / GoalSelector.TRAIL_STALL_S)
         self.assertEqual(goals[-1][1].kind, "viewpoint")
 
     def test_seen_again_forgets_the_stall(self):
@@ -211,7 +218,7 @@ class TestStalledTrail(unittest.TestCase):
             g = s.update(est(t + k / 10, 3.0, 1.0, trail=self.TRAIL), Pose(x=0.0, y=1.0), t + k / 10)
         self.assertEqual(g.kind, "follow")
         self.assertIsNone(s.search_from)
-        self.assertIsNone(s.trail_best)
+        self.assertIsNone(s.trail_stood)
 
 
 class TestSimpleSearch(unittest.TestCase):

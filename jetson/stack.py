@@ -80,8 +80,9 @@ class StackConfig:
     tilt_margin: float = math.radians(0.5)
     plan_period: float = 0.3            # s between A* plans (the plan: 2-5 a second)
     replan_goal_move: float = 0.3       # m: plan again at once when the goal moves this far
-    plan_retry: float = 1.0             # s before looking again for a route none was found on (the
-                                        #   dearest plan: it searches to astar's max_expanded)
+    plan_cells_per_s: float = 15000.0   # A* cells searched per second, at most: a plan that took
+                                        #   16,000 (0.13 s on the Jetson alone, 0.2 to 0.4 s beside
+                                        #   the follow loop) is not made again for a second
     use_gate: bool = True               # LiDAR stop zone and search time limit (W8)
     gate_limits: Optional[dict] = None  # watchdog limits; {} turns the watchdog off (sim)
     search_limit_s: float = GoalSelector.SEARCH_LIMIT_S
@@ -187,7 +188,7 @@ class Stack:
         self.route = None               # A* waypoints [(x, y)], odom
         self._plan_t = -math.inf
         self._plan_goal = None
-        self._no_route = False          # the last plan found no way to its goal
+        self._plan_rest = 0.0           # s the last plan's search earned before the next
         self._detouring = False
         self._held_spot = None          # the trail point or search spot the robot is holding at
         self._hold_at = None            # ... and where it holds
@@ -565,19 +566,15 @@ class Stack:
                  or math.hypot(goal.x - self._plan_goal[0], goal.y - self._plan_goal[1])
                  > self.cfg.replan_goal_move)
         since = t - self._plan_t
-        if self._no_route:
-            # No way was found last time. Wait, even for a goal that moved,
-            # or a failing search runs on every frame.
-            due = since >= (self.cfg.plan_period if moved else self.cfg.plan_retry)
-        else:
-            due = moved or since >= self.cfg.plan_period
-        if due:
+        # A costly plan earns a rest, even from a goal that moved: plans that
+        # each take most of a frame leave every command stale.
+        if since >= self._plan_rest and (moved or since >= self.cfg.plan_period):
             # The scan already built this field for the RMPs (1 m cap,
             # beyond A*'s 0.57 m cost band).
             costs = astar.CostMap(self.grid, dist=self._plan_distances())
             plan = astar.plan(self.grid, (pose.x, pose.y), goal.xy, costmap=costs)
             self.route = plan.waypoints if plan is not None else None
-            self._no_route = plan is None
+            self._plan_rest = costs.searched / self.cfg.plan_cells_per_s
             self._plan_t, self._plan_goal = t, goal.xy
         return self.route
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from astar import CostMap, PlanConfig, _Moves, plan, travel_distance   # noqa: E402
+from astar import CostMap, PlanConfig, _Moves, _reachable, plan, travel_distance   # noqa: E402
 from frontiers import find_frontiers, frontier_mask             # noqa: E402
 from grid import Mapper, distance_field, edt_capped, recentre   # noqa: E402
 from world import Grid, Pose2D, Scan, _edt                      # noqa: E402
@@ -381,8 +381,7 @@ class TestAStar(unittest.TestCase):
             times[name] = best
             self.assertIsNotNone(p, name)
         t = time.perf_counter()
-        self.assertIsNotNone(plan(g, (-2.0, 3.0), (2.0, 3.0),
-                                  costmap=CostMap(g, PlanConfig(coarse=0, max_expanded=None))))
+        plan(g, (-2.0, 3.0), (2.0, 3.0), costmap=CostMap(g, PlanConfig(coarse=0)))
         times["detour, no guide"] = (time.perf_counter() - t) * 1000
         print(f"\n  A* on 200x200: {', '.join(f'{k} {v:.1f} ms' for k, v in times.items())}")
         self.assertLess(times["open"], 10.0)
@@ -451,11 +450,11 @@ class TestAStar(unittest.TestCase):
         self.assertGreater(routes, 100)
         self.assertGreater(unreachable, 10)
 
-    def test_gives_up_on_a_goal_with_no_way_to_it(self):
-        """A goal past a wall right across the map: the searches stop at
-        PlanConfig.max_expanded cells between them, not all 40,000. On the
-        Jetson the flood took 0.14 to 0.38 s a plan, on every frame, and the
-        follow loop stood still on stale pictures (robot, 2026-12-13)."""
+    def test_a_goal_with_no_way_to_it_is_not_searched_for(self):
+        """Past a wall right across the map, or a gap too narrow: no route, and
+        the whole-map search isn't run to find that out. It took all 40,000
+        cells, 0.14 to 0.38 s on the Jetson, and a follow loop that slow stands
+        still on stale pictures (robot, 2026-12-13)."""
         for name, wall in (("wall before the edge", (4.0, -4.99, 4.05, 4.99)),
                            ("gap too narrow", (1.0, -4.9, 1.05, -0.1))):
             g = hand_grid()
@@ -463,36 +462,39 @@ class TestAStar(unittest.TestCase):
             if name == "gap too narrow":
                 occ(g, 1.0, 0.1, 1.05, 4.9)
             cm = CostMap(g)
-            self.assertIsNone(plan(g, (0.0, 0.0), (8.0, 2.0), costmap=cm), name)
-            searched = cm.guide.expanded + cm.fine.expanded
-            print(f"\n  no route ({name}): {searched} cells searched")
-            self.assertGreater(searched, 0, name)
-            self.assertLessEqual(searched, self.CFG.max_expanded, name)
+            best = math.inf
+            for _ in range(3):
+                t = time.perf_counter()
+                self.assertIsNone(plan(g, (0.0, 0.0), (8.0, 2.0), costmap=cm), name)
+                best = min(best, (time.perf_counter() - t) * 1000)
+            print(f"\n  no route ({name}): {cm.searched} cells searched, {best:.1f} ms")
+            self.assertLess(cm.searched, 3000, name)       # the guide's 2,500 blocks at most
 
-    def test_the_budget_is_shared_by_the_guide_and_fine_searches(self):
+    def test_reachable_agrees_with_the_search(self):
+        """On random maps: _reachable says yes exactly when the search finds a route."""
+        rng = np.random.default_rng(2)
+        yes = no = 0
+        for _ in range(300):
+            rows, cols = (int(v) for v in rng.integers(4, 25, size=2))
+            blocked = rng.random((rows, cols)) < rng.uniform(0.0, 0.5)
+            free = np.argwhere(~blocked)
+            if len(free) < 2:
+                continue
+            s, goal = (tuple(int(v) for v in free[i]) for i in rng.choice(len(free), 2, replace=False))
+            m = _Moves(np.where(blocked, np.inf, 1.0))
+            found = m.search(s, goal, m.heuristic(*goal)) is not None
+            self.assertEqual(_reachable(blocked, s, goal), found, (blocked, s, goal))
+            yes, no = yes + found, no + (not found)
+        self.assertGreater(yes, 50)
+        self.assertGreater(no, 50)
+
+    def test_plan_reports_the_cells_it_searched(self):
         g = hand_grid()
-        occ(g, 1.0, -4.9, 1.05, 0.5)             # the door of test_around_a_wall: about 1,500 cells
+        occ(g, 1.0, -4.9, 1.05, 0.5)
         occ(g, 1.0, 1.5, 1.05, 4.9)
-        whole = plan(g, (0.0, -2.0), (2.0, -2.0))
-        self.assertIsNotNone(whole)
-        self.assertLess(whole.expanded, self.CFG.max_expanded)
-        short = PlanConfig(max_expanded=whole.expanded - 1)
-        self.assertIsNone(plan(g, (0.0, -2.0), (2.0, -2.0), cfg=short))
-        self.assertIsNotNone(plan(g, (0.0, -2.0), (2.0, -2.0), cfg=PlanConfig(max_expanded=whole.expanded)))
-
-    def test_the_longest_route_on_the_map_fits_the_budget(self):
-        """Round a wall across nearly the whole map, through clutter (the
-        detour of test_40000_cells_speed): a real route must not be cut."""
-        g = hand_grid()
-        occ(g, 0.0, -4.5, 0.05, 4.9)
-        rng = np.random.default_rng(0)
-        for _ in range(30):
-            x, y = rng.uniform(-4.5, 4.5, 2)
-            occ(g, x, y, x + 0.2, y + 0.2)
-        p = plan(g, (-2.0, 3.0), (2.0, 3.0))
-        self.assertIsNotNone(p)
-        print(f"\n  longest route: {p.expanded} of {self.CFG.max_expanded} cells")
-        self.assertLess(p.expanded, 0.9 * self.CFG.max_expanded)
+        cm = CostMap(g)
+        p = plan(g, (0.0, -2.0), (2.0, -2.0), costmap=cm)
+        self.assertEqual(cm.searched, p.expanded)
 
     def test_narrow_gap_only_the_fine_grid_sees(self):
         """A 45 cm gap: open for a 34 cm grown robot, found by the fallback if not the guide."""

@@ -228,14 +228,18 @@ class TestStack(unittest.TestCase):
         self.assertEqual(s.goal.kind, "follow")
         self.assertGreater(cmd.speed_mps, 0.0)
 
-    def planned(self, stack, goals, hz=16):
-        """Ask for a route to goals[k] at frame k; the times astar.plan ran."""
+    def planned(self, stack, goals, cells=None, hz=16):
+        """Ask for a route to goals[k] at frame k; the times astar.plan ran.
+        cells: make every plan report having searched this many."""
         times = []
         real = astar.plan
 
-        def spy(*args, **kw):
+        def spy(grid, start, goal, cfg=None, costmap=None):
             times.append(self.t)
-            return real(*args, **kw)
+            found = real(grid, start, goal, cfg, costmap)
+            if cells is not None:
+                costmap.searched = cells
+            return found
 
         with mock.patch.object(astar, "plan", spy):
             for k, xy in enumerate(goals):
@@ -243,24 +247,26 @@ class TestStack(unittest.TestCase):
                 stack._route(self.t, Pose2D(t=self.t), Goal("trail", *xy))
         return times
 
-    def test_no_route_is_not_looked_for_again_on_every_frame(self):
-        """A trail end past the room's wall has no route, and each look for
-        one is the dearest plan there is. On the robot (2026-12-13) it was
-        made again on every frame, 0.3 to 0.8 s each."""
+    def test_a_costly_plan_is_followed_by_a_rest(self):
+        """A route round by a door through a map of clutter can take 16,000
+        cells: 0.13 s on the Jetson, 0.2 to 0.4 s with the follow loop running
+        (robot, 2026-12-13: stale pictures while following). Planning rests in
+        proportion, so it never takes more than a share of the loop's time."""
         s = Stack(config(5))
         run(s, 1.0, walls=fake_scan.room(half=2.0))
-        self.assertIsNone(astar.plan(s.grid, (0.0, 0.0), (4.5, 0.0)))
-        times = self.planned(s, [(4.5, 0.0)] * 33)            # 2 s at 16 Hz
-        print(f"\n  no route, goal still: planned at {[round(t, 2) for t in times]}")
-        self.assertEqual(len(times), 3)
-        self.assertGreaterEqual(min(b - a for a, b in zip(times, times[1:])), s.cfg.plan_retry)
+        cheap = self.planned(s, [(1.0, 0.0)] * 33, cells=500)             # 2 s at 16 Hz
+        self.assertEqual(len(cheap), 7)                                   # every plan_period, as before
+        s._plan_t = -math.inf
+        costly = self.planned(s, [(1.0, 0.0)] * 33, cells=16000)
+        print(f"\n  16,000-cell plans at {[round(t, 2) for t in costly]}")
+        self.assertGreaterEqual(min(b - a for a, b in zip(costly, costly[1:])), 16000 / s.cfg.plan_cells_per_s)
+        self.assertLess(len(costly), len(cheap))
 
-    def test_no_route_to_a_moving_goal_waits_a_plan_period(self):
+    def test_a_moving_goal_does_not_cut_the_rest_short(self):
         s = Stack(config(5))
         run(s, 1.0, walls=fake_scan.room(half=2.0))
-        times = self.planned(s, [(4.5, -1.6 + 0.4 * (k % 8)) for k in range(17)])   # 1 s, moving 0.4 m a frame
-        print(f"\n  no route, goal moving: planned at {[round(t, 2) for t in times]}")
-        self.assertGreaterEqual(min(b - a for a, b in zip(times, times[1:])), s.cfg.plan_period)
+        times = self.planned(s, [(1.0, -0.8 + 0.4 * (k % 4)) for k in range(33)], cells=16000)
+        self.assertGreaterEqual(min(b - a for a, b in zip(times, times[1:])), 16000 / s.cfg.plan_cells_per_s)
 
     def test_a_route_is_still_planned_again_as_the_goal_moves(self):
         s = Stack(config(5))
