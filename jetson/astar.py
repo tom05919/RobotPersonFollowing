@@ -71,6 +71,7 @@ class _Moves:
         padded[1:-1, 1:-1] = cost
         self.n = padded.size
         self.cost = memoryview(padded.reshape(-1))
+        self.expanded = 0            # cells the last search took off its queue
         p = self.pcols
         # (index step, length in cells, the two cells a diagonal passes between: 0, 0 for a straight move)
         self.moves = [(1, 1.0, 0, 0), (-1, 1.0, 0, 0), (p, 1.0, 0, 0), (-p, 1.0, 0, 0),
@@ -94,7 +95,8 @@ class _Moves:
     def search(self, start, goal, h, allowed=None):
         """A* from cell start to cell goal. allowed: optional flat list of bools
         (padded indexing) the route must stay in. Returns ([(r, c)], cost,
-        expanded) or None."""
+        expanded) or None; either way self.expanded is the cells it took off
+        the queue."""
         s_idx, g_idx = self.idx(*start), self.idx(*goal)
         inf = math.inf
         g_score = [inf] * self.n
@@ -104,6 +106,7 @@ class _Moves:
         push, pop = heapq.heappush, heapq.heappop
         moves, cost = self.moves, self.cost
         expanded = 0
+        found = False
         while heap:
             _, gs, cur = pop(heap)
             gs = -gs
@@ -111,6 +114,7 @@ class _Moves:
                 continue          # stale entry
             expanded += 1
             if cur == g_idx:
+                found = True
                 break
             for di, length, side_a, side_b in moves:
                 nb = cur + di
@@ -123,7 +127,8 @@ class _Moves:
                     came[nb] = cur
                     # Ties go to the deeper node, so open space isn't flooded.
                     push(heap, (ng + h[nb], -ng, nb))
-        else:
+        self.expanded = expanded
+        if not found:
             return None
         cells = []
         i = g_idx
@@ -145,6 +150,7 @@ class CostMap:
         if dist is None:
             dist = distance_field(grid, max_dist=inflate + cfg.wall_range)
         self.dist = dist
+        self.searched = 0            # cells the last plan on this map took off its queues
         self.occupied = grid.occupied()
         self.blocked = dist <= inflate
         near = np.clip((inflate + cfg.wall_range - dist) / cfg.wall_range, 0.0, 1.0)
@@ -260,7 +266,9 @@ def plan(grid, start, goal, cfg=None, costmap=None):
     Speed: a guide search on 20 cm blocks finds the way round, then the 5 cm
     search runs only in a corridor 30 cm either side of it. If either finds
     nothing (a gap only the fine grid sees), the fine search runs on the
-    whole map, which is complete but takes tens of ms in Python.
+    whole map, which is complete but takes tens of ms in Python: so first
+    _reachable() checks there is a way at all. costmap.searched is the cells
+    the plan took off its queues, found or not.
     """
     cm = costmap or CostMap(grid, cfg)
     sr, sc = _cell(grid, start)
@@ -281,19 +289,56 @@ def plan(grid, start, goal, cfg=None, costmap=None):
         k = cm.k
         gs, gg = (s[0] // k, s[1] // k), (g[0] // k, g[1] // k)
         guide = cm.guide.search(gs, gg, cm.guide.heuristic(*gg, scale=w))
+        expanded += cm.guide.expanded
         if guide is not None:
-            expanded += guide[2]
             found = cm.fine.search(s, g, h, allowed=_corridor(cm, guide[0]))
-    if found is None:
+            if found is None:
+                expanded += cm.fine.expanded
+    if found is None and _reachable(cm.blocked, s, g):
         found = cm.fine.search(s, g, h)
+        if found is None:
+            expanded += cm.fine.expanded
     if found is None:
+        cm.searched = expanded
         return None
     cells, cost, n = found
+    cm.searched = expanded + n
     cells = prefix[:-1] + cells
     waypoints = [_xy(grid, rc) for rc in _shorten(cm, cells)]
     waypoints[0] = (float(start[0]), float(start[1]))
     length = sum(math.dist(a, b) for a, b in zip(waypoints, waypoints[1:]))
     return Plan(waypoints, cells, cost * grid.res, length, waypoints[-1], expanded + n)
+
+
+def _reachable(blocked, start, goal):
+    """Whether the search can get from cell start to cell goal at all.
+
+    A diagonal move needs both cells beside it free, so the search reaches
+    exactly what straight steps reach. Each pass spreads what is reached
+    along whole free runs of the rows, then of the columns, until the goal
+    is in or nothing more is: a pass per turn of the way there, in numpy,
+    where finding no route by searching took every cell of the map (0.14 to
+    0.38 s on the Jetson, on a goal past a wall: robot, 2026-12-13)."""
+    if blocked[start] or blocked[goal]:
+        return False
+    rows, cols = blocked.shape
+    free = ~blocked
+    # A run's number: the blocked cells before it in its row (or column), offset per row.
+    along_rows = np.cumsum(blocked, axis=1) + np.arange(rows)[:, None] * (cols + 1)
+    along_cols = np.cumsum(blocked, axis=0) + np.arange(cols)[None, :] * (rows + 1)
+    reached = np.zeros(blocked.shape, dtype=bool)
+    reached[start] = True
+    count = 1
+    while not reached[goal]:
+        for runs, n in ((along_rows, rows * (cols + 1)), (along_cols, cols * (rows + 1))):
+            hit = np.zeros(n, dtype=bool)
+            hit[runs[reached]] = True
+            reached = hit[runs] & free
+        now = int(reached.sum())
+        if now == count:
+            return False
+        count = now
+    return True
 
 
 def _shorten(cm, cells, stride=3):

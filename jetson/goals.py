@@ -35,9 +35,10 @@ def _hidden_by(est):
 
 
 class GoalSelector:
-    FOLLOW_DISTANCE = 1.2      # m, the gap kept. Was 0.5 (as FollowController): closer than about
+    FOLLOW_DISTANCE = 1.0      # m, the gap kept. Was 0.5 (as FollowController): closer than about
                                # 0.8 m only their legs are in the picture, where looks tell people
-                               # apart worst (robot, 2026-12-11). follow_person.py --follow-distance
+                               # apart worst (robot, 2026-12-11). Then 1.2; 1.0 since the lab run of
+                               # 2026-12-13 (Ty's call). follow_person.py --follow-distance
     GOAL_SPEED = 1.5           # m/s: the follow set point moves no faster than this (a brisk walk),
                                # so an estimate that jumps (a wrong range) doesn't throw the robot
     LOST_GRACE_S = 0.3         # unseen this long before leaving follow (a missed frame isn't a loss)
@@ -47,6 +48,9 @@ class GoalSelector:
     PREDICT_MAX_STD = 0.6      # ... and only while its position std (m) is under this
     PEDESTRIAN_MAX_S = 4.0     # a passing pedestrian hides them at most this long
     ARRIVE_RADIUS = 0.3        # m: a goal counts as reached inside this
+    TRAIL_STALL_S = 4.0        # on the trail but within TRAIL_STALL_M of one spot for this long (no
+    TRAIL_STALL_M = 0.2        # way to its end, or something in the way): search from here.
+                               # 4 s covers a turn right round (1.5 s) and pulling away (0.8 s)
     LOOK_ANGLE = math.radians(90)   # simple search looks this far each side ...
     NEAR_LOOK_ANGLE = math.radians(35)   # keep the last bearing inside the nominal 100 deg camera view
     LOOK_DWELL_S = 1.0              # ... holding each look this long
@@ -75,6 +79,8 @@ class GoalSelector:
         self.looks_done = False
         self.look_here = False     # lost within the gap: look round without driving
         self.last_point = None     # (t, x, y) of the last follow set point
+        self.trail_stood = None    # (t, x, y) where the robot has stood on the trail, and since when
+        self.search_from = None    # (x, y) where it gave the trail up: the look round starts here
 
     # ---- helpers -------------------------------------------------------
     def _set(self, mode, t):
@@ -86,7 +92,7 @@ class GoalSelector:
 
     def _follow_point(self, est, robot, t):
         # Velocity is useful for search, but even a small heading error
-        # swings a 1.2 m offset sideways. Always approach on the sight line.
+        # swings a 1 m offset sideways. Always approach on the sight line.
         px, py = est.xy
         dx, dy = px - robot.x, py - robot.y
         d = math.hypot(dx, dy)
@@ -158,11 +164,25 @@ class GoalSelector:
         self.looks, self.seen_since, self.last_point = None, None, None
         self._set(VIEWPOINT, t)
 
+    def _trail_stalled(self, robot, t):
+        """The robot has stayed within TRAIL_STALL_M of one spot for
+        TRAIL_STALL_S. Not 'no nearer the trail's end': the way there can
+        lead away from it first, round by a door."""
+        if self.trail_stood is None or math.hypot(
+                robot.x - self.trail_stood[1], robot.y - self.trail_stood[2]) > self.TRAIL_STALL_M:
+            self.trail_stood = (t, robot.x, robot.y)
+        return t - self.trail_stood[0] >= self.TRAIL_STALL_S
+
     def _simple_search(self, robot, t):
-        """Stage 3: go to the last-seen point, face their way, look +-90 deg."""
+        """Stage 3: go to the last-seen point (or stay where the trail was
+        given up), face their way, look +-90 deg."""
         _, lx, ly, travel = self.lost_at
         if self.look_here:
             lx, ly = robot.x, robot.y
+        elif self.search_from is not None:
+            if travel is None:
+                travel = math.atan2(ly - self.search_from[1], lx - self.search_from[0])
+            lx, ly = self.search_from
         face = travel if travel is not None else math.atan2(ly - robot.y, lx - robot.x)
         if math.hypot(robot.x - lx, robot.y - ly) > self.ARRIVE_RADIUS and self.looks is None:
             return Goal(VIEWPOINT, lx, ly, face)
@@ -205,6 +225,7 @@ class GoalSelector:
             if self.mode != FOLLOW:
                 self.lost_at, self.looks, self.looks_done = None, None, False
                 self.look_here, self.last_point = False, None
+                self.trail_stood, self.search_from = None, None
             self._set(FOLLOW, t)
             self._remember_lost(est, t)        # kept fresh while seen
             return self._follow_point(est, robot, t)
@@ -242,6 +263,10 @@ class GoalSelector:
             g = self._trail_goal(est)
             if math.hypot(robot.x - g.x, robot.y - g.y) <= self.ARRIVE_RADIUS:
                 want = VIEWPOINT
+            elif self._trail_stalled(robot, t):
+                # No way to the trail's end, or stopped short of it: the
+                # last-seen point is as far off, so look round from here.
+                want, self.search_from = VIEWPOINT, (robot.x, robot.y)
         if want != self.mode and self._held(t):
             self._set(want, t)
 

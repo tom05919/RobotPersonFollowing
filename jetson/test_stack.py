@@ -5,12 +5,14 @@ The sim scenes (sim/test_stack_sim.py) check it end to end.
 import math
 import unittest
 from dataclasses import replace
+from unittest import mock
 from types import SimpleNamespace
 
+import astar
 import fake_scan
 from person import Sighting
 from stack import Stack, StackConfig, make_controller
-from world import Pose2D
+from world import Goal, Pose2D
 
 
 def config(condition, **kw):
@@ -172,7 +174,7 @@ class TestStack(unittest.TestCase):
 
     def test_loss_just_beyond_gap_does_not_accelerate_on_a_prediction(self):
         s = Stack(config(5))
-        s.update(0, Pose2D(0), 0.16, frame=True, target=Sighting(0.0, 1.23))
+        s.update(0, Pose2D(0), 0.16, frame=True, target=Sighting(0.0, s.selector.FOLLOW_DISTANCE + 0.03))
         for k in range(1, 24):
             t = 0.16 * k
             pose = Pose2D(t)
@@ -225,6 +227,73 @@ class TestStack(unittest.TestCase):
                 self.assertEqual(cmd.speed_mps, 0.0)
         self.assertEqual(s.goal.kind, "follow")
         self.assertGreater(cmd.speed_mps, 0.0)
+
+    def planned(self, stack, goals, cells=None, hz=16):
+        """Ask for a route to goals[k] at frame k; the times astar.plan ran.
+        cells: make every plan report having searched this many."""
+        times = []
+        real = astar.plan
+
+        def spy(grid, start, goal, cfg=None, costmap=None):
+            times.append(self.t)
+            found = real(grid, start, goal, cfg, costmap)
+            if cells is not None:
+                costmap.searched = cells
+            return found
+
+        with mock.patch.object(astar, "plan", spy):
+            for k, xy in enumerate(goals):
+                self.t = k / hz
+                stack._route(self.t, Pose2D(t=self.t), Goal("trail", *xy))
+        return times
+
+    def test_a_costly_plan_is_followed_by_a_rest(self):
+        """A route round by a door through a map of clutter can take 16,000
+        cells: 0.13 s on the Jetson, 0.2 to 0.4 s with the follow loop running
+        (robot, 2026-12-13: stale pictures while following). Planning rests in
+        proportion, so it never takes more than a share of the loop's time."""
+        s = Stack(config(5))
+        run(s, 1.0, walls=fake_scan.room(half=2.0))
+        cheap = self.planned(s, [(1.0, 0.0)] * 33, cells=500)             # 2 s at 16 Hz
+        self.assertEqual(len(cheap), 7)                                   # every plan_period, as before
+        s._plan_t = -math.inf
+        costly = self.planned(s, [(1.0, 0.0)] * 33, cells=16000)
+        print(f"\n  16,000-cell plans at {[round(t, 2) for t in costly]}")
+        self.assertGreaterEqual(min(b - a for a, b in zip(costly, costly[1:])), 16000 / s.cfg.plan_cells_per_s)
+        self.assertLess(len(costly), len(cheap))
+
+    def test_a_moving_goal_does_not_cut_the_rest_short(self):
+        s = Stack(config(5))
+        run(s, 1.0, walls=fake_scan.room(half=2.0))
+        times = self.planned(s, [(1.0, -0.8 + 0.4 * (k % 4)) for k in range(33)], cells=16000)
+        self.assertGreaterEqual(min(b - a for a, b in zip(times, times[1:])), 16000 / s.cfg.plan_cells_per_s)
+
+    def test_a_route_is_still_planned_again_as_the_goal_moves(self):
+        s = Stack(config(5))
+        run(s, 1.0, walls=fake_scan.room(half=2.0))
+        times = self.planned(s, [(1.0, -0.8 + 0.4 * (k % 4)) for k in range(8)])
+        self.assertEqual(len(times), 8)
+        self.assertIsNotNone(s.route)
+
+    def test_a_trail_it_cannot_follow_becomes_a_look_round_on_the_spot(self):
+        """The helper's robot never moves, as when no route leads to the
+        trail's end: after TRAIL_STALL_S the stack turns where it stands."""
+        s = Stack(config(5))
+        run(s, 1.0, person_xy=(3.0, 0.0))
+        kinds, cmd = [], None
+        for k in range(20, 20 + 10 * 20):
+            t = k * 0.05
+            pose = Pose2D(t=t)
+            s._remember_pose(pose)
+            if k % 2 == 0:
+                s.on_scan(fake_scan.scan(t0=t - 0.1))
+            cmd = s.update(t, pose, 0.05, frame=True, target=None)
+            if not kinds or kinds[-1][1] != s.goal.kind:
+                kinds.append((round(t, 1), s.goal.kind))
+        print(f"\n  lost at 3 m, robot held still: {kinds}")
+        self.assertEqual([k for _, k in kinds][-2:], ["trail", "viewpoint"])
+        self.assertLess(math.dist(s.goal.xy, (0.0, 0.0)), 0.01)
+        self.assertAlmostEqual(cmd.speed_mps, 0.0, delta=0.02)
 
     def test_lost_without_search_stops_in_condition_3(self):
         s = Stack(config(3))

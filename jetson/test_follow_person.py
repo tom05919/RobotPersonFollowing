@@ -320,11 +320,12 @@ class FakeLidar:
 
 class TestFollowDistance(unittest.TestCase):
     """Closer than about 0.8 m only their legs are in the picture, where looks
-    tell people apart worst (seen on the robot 2026-12-11): the stack keeps 1.2 m."""
+    tell people apart worst (seen on the robot 2026-12-11): the stack keeps 1.0 m
+    (1.2 m until the lab run of 2026-12-13)."""
 
-    def test_the_stack_keeps_1_2_m(self):
+    def test_the_stack_keeps_1_m(self):
         from goals import GoalSelector
-        self.assertEqual(GoalSelector.FOLLOW_DISTANCE, 1.2)
+        self.assertEqual(GoalSelector.FOLLOW_DISTANCE, 1.0)
 
     def test_the_option_sets_it(self):
         from goals import GoalSelector
@@ -681,8 +682,10 @@ class TestStackFollower(unittest.TestCase):
     def frame(self, people, legs_at=(2.3, 0.0)):
         self.next_frame()
         if legs_at is not None:
+            # In a room: with their legs alone only the rays to them are known
+            # free, and the last of a 1.3 m approach (a 1.0 m gap) falls between.
             self.lidar.put(self.fake_scan.scan(circles=self.fake_scan.person(*legs_at),
-                                               t0=self.now - 0.1))
+                                               walls=self.fake_scan.room(), t0=self.now - 0.1))
         self.app.step(self.frame_id, self.now, people, W, H, FRAME_S, 10.0, tilt_deg=self.app.tilt())
         self.robot.run(FRAME_S)
 
