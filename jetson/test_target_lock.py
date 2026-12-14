@@ -262,6 +262,20 @@ class TestTargetLock(unittest.TestCase):
             r.frame((1, MY_BOX, r.v(ME)))
         self.assertEqual(r.frame((1, MY_BOX, None)), MY_BOX)
 
+    def test_an_unscored_sliver_cannot_inherit_the_lock_behind_a_cabinet(self):
+        r = Run()
+        # Same number, with a bystander emerging behind the target.
+        clear = (918, 180, 994, 536)
+        self.assertEqual(r.frame((1, clear, r.v(ME))), clear)
+        partial = (852, 280, 898, 518)
+        self.assertEqual(r.frame((1, partial, None)), partial)
+        self.assertIsNone(r.frame((1, (833, 311, 866, 505), None)))
+        self.assertIsNone(r.frame((1, clear, None)))
+        self.assertIsNone(r.frame((1, clear, r.v(OTHER))))
+        for _ in range(4):
+            match = r.frame((1, clear, r.v(ME)))
+        self.assertEqual(match, clear)
+
     def test_not_locked_before_a_click(self):
         lock = TargetLock()
         self.assertFalse(lock.locked)

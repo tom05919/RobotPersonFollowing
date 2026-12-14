@@ -395,6 +395,11 @@ class Stack:
         legs, wall_legs = None, ()
         pending = self._pending_legs
         if pending is not None and (frame or t - pending[0] > LEGS_WAIT_S):
+            # Remember motion before a loss, including pairs beside walls.
+            # Search bearings are separate from fusion and obstacle avoidance.
+            if self.cfg.condition >= 4 and 0 <= t - pending[0] <= 0.2:
+                pairs = [xy for xy, c in pending[1] + pending[2] if c.legs == 2]
+                self.selector.observe_pairs(pending[0], pairs)
             legs = [_to_robot(pose, xy, c) for xy, c in pending[1]]
             wall_legs = [_to_robot(pose, xy, c) for xy, c in pending[2]]
             self._pending_legs = None
@@ -415,6 +420,9 @@ class Stack:
         self.estimate = est
 
         visual = frame and target is not None and self.tracker.seen_at == t
+        if frame and self.cfg.condition >= 4:
+            # The camera answers a look at LiDAR legs: is anyone there?
+            self.selector.observe_frame(t, pose, others, target)
         goal = self.selector.update(est, pose, t, self.grid, visual=visual)
         if goal is not None and goal.kind == "viewpoint" and self.cfg.condition < 4:
             goal = Goal("stop", pose.x, pose.y)          # no search in conditions 2-3

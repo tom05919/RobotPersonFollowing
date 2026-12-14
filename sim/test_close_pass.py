@@ -54,7 +54,14 @@ class TestClosePass(unittest.TestCase):
     def test_pass_and_jump_recover_without_driving(self):
         for scene, seed in (("pass-right", 0), ("pass-left", 0), ("jump", 2)):
             with self.subTest(scene=scene):
-                old, new = (close_pass.trial((scene, seed, p, 15, 0.08)) for p in ("ty", "stationary"))
+                # Keep the PR 30 comparison independent of the Dec 14 leg
+                # search. Both historical policies inherit today's stack.
+                with patch("goals._PassLook.LEAD_S", 0.0), patch("goals.GoalSelector.observe_pairs"):
+                    old, new = (close_pass.trial((scene, seed, p, 15, 0.08)) for p in ("ty", "stationary"))
+                if scene != "jump":
+                    current = close_pass.trial((scene, seed, "ty", 15, 0.08))
+                    self.assertLess(current["recovery_s"], old["recovery_s"])
+                    self.assertEqual(current["peak_mps"], 0)
                 self.assertIsNotNone(new["recovery_s"])
                 self.assertLess(new["recovery_s"], old["recovery_s"])
                 self.assertEqual(new["peak_mps"], 0)
