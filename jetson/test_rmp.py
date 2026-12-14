@@ -146,6 +146,20 @@ class TestFreeSpace(unittest.TestCase):
         self.assertGreater(min(c.speed_mps for _, c in log), -0.05)
         self.check_limits(log)
 
+    def test_a_goal_behind_a_wall_is_reached_along_the_route(self):
+        """Robot, 2026-12-14: 0.17 m from a wall, facing along it, with the next
+        search spot behind it across the wall and the route the other way
+        round the wall's end. Turning straight at the spot sent it into the
+        wall, then it swung between the spot and the route for 12 s."""
+        wall = [(0.22, -3.0 + 0.05 * k, 0.05) for k in range(121)]      # face at x 0.17, y -3 to 3
+        field = CircleField(wall)
+        route = [(0.0, 0.0), (-0.55, 0.3), (-0.8, 1.2), (-0.8, 3.5), (0.6, 3.7), (2.4, 1.2)]
+        start = Pose2D(0.0, 0.0, 0.0, math.radians(-95))
+        pose, log = drive(RMPNavigator(), Goal('viewpoint', 2.4, 1.2), pose=start, seconds=8.0,
+                          route=route, field=field)
+        self.assertGreater(min(field.dist(p.x, p.y) for p, _ in log) - BODY, -0.01)
+        self.assertGreater(pose.y, 2.5)          # well on along the route (the old rule: 1.3 m by 8 s)
+
     def test_stop_brakes_within_limits(self):
         nav = RMPNavigator()
         drive(nav, Goal('follow', 5.0, 0.0), seconds=2.0)
