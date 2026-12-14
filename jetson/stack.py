@@ -402,7 +402,8 @@ class Stack:
                 self.tracker.others = self.others
         self.estimate = est
 
-        goal = self.selector.update(est, pose, t, self.grid)
+        visual = frame and target is not None and self.tracker.seen_at == t
+        goal = self.selector.update(est, pose, t, self.grid, visual=visual)
         if goal is not None and goal.kind == "viewpoint" and self.cfg.condition < 4:
             goal = Goal("stop", pose.x, pose.y)          # no search in conditions 2-3
         self.goal = goal
