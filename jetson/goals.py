@@ -22,7 +22,7 @@ jetson/world.py (W0): PersonEstimate, Pose2D, Grid in; Goal out.
 """
 import math
 
-from person import SEEN_S
+from person import LEGS_SIGMA, MAX_SPEED, SEEN_S
 from world import Goal, wrap_angle as _wrap
 
 
@@ -33,6 +33,106 @@ FOLLOW, PREDICTED, TRAIL, VIEWPOINT, STOP = (
 def _hidden_by(est):
     h = getattr(est, "hidden_by", None)
     return h if h in ("pedestrian", "structure") else "structure"
+
+
+class _Pair:
+    """Short history of a leg-sized pair in odometry, independent of identity."""
+
+    def __init__(self, stamp, xy):
+        self.first = self.stamp = stamp
+        self.anchor = self.xy = xy
+        self.moved_at = None
+
+    def update(self, stamp, xy):
+        self.xy, self.stamp = xy, stamp
+        if math.dist(self.anchor, xy) >= 2 * LEGS_SIGMA:
+            self.anchor, self.moved_at = xy, stamp
+
+    def stationary(self):
+        since = self.first if self.moved_at is None else self.moved_at
+        return self.stamp - since >= 2.0   # s in the same place, trial value
+
+
+def _match_pairs(tracks, stamp, pairs):
+    """Match nearest neighbours once per scan. Return only this scan's tracks."""
+    tracks[:] = [p for p in tracks if stamp - p.stamp <= 0.5]
+    edges = []
+    for i, p in enumerate(tracks):
+        dt = stamp - p.stamp
+        for j, xy in enumerate(pairs):
+            d = math.dist(p.xy, xy)
+            if 0 < dt and d <= 2 * LEGS_SIGMA + MAX_SPEED * dt:
+                edges.append((d, i, j))
+    matched = {}
+    for _, i, j in sorted(edges):
+        p = tracks[i]
+        if j not in matched and p.stamp < stamp:
+            p.update(stamp, pairs[j])
+            matched[j] = p
+    for j, xy in enumerate(pairs):
+        if j not in matched:
+            matched[j] = _Pair(stamp, xy)
+            tracks.append(matched[j])
+    return list(matched.values())
+
+
+class _PassLook:
+    """Aim the camera only. Neither a pair nor a prediction can restart Follow."""
+
+    MAX_GAP = 0.35      # s, maximum age of a bearing
+    MAX_AGE = 3.5       # s for the first look, about a half turn at 60 deg/s
+    LEAD_S = 0.5        # s of motion for the initial bearing only, trial value
+
+    def __init__(self, t, xy):
+        self.start = self.stamp = t
+        self.origin = self.xy = xy
+        self.moving = False
+        self.checked = []
+
+    def observe(self, stamp, pairs):
+        dt = stamp - self.stamp
+        if self.checked or not 0 < dt <= 0.8 or stamp - self.start > self.MAX_AGE:
+            return
+        # Allow a short blind wedge. A walker may turn in any direction.
+        reach = (0.20 if self.moving else 0.35) + MAX_SPEED * dt
+        near = [p for p in pairs if not p.stationary() and math.dist(p.xy, self.xy) <= reach]
+        if len(near) != 1 or near[0].moved_at is None:
+            return
+        self.xy, self.stamp = near[0].xy, stamp
+        self.moving = True
+
+    def face(self, robot, t):
+        if self.checked or not self.moving or t - self.start > self.MAX_AGE:
+            return None
+        if not 0 <= t - self.stamp <= self.MAX_GAP:
+            return None
+        dx, dy = self.xy[0] - robot.x, self.xy[1] - robot.y
+        if math.hypot(dx, dy) < 0.30:  # frame returns at 0.15-0.28 m on the robot
+            return None
+        return math.atan2(dy, dx)
+
+    def next_face(self, tracks, robot, t, face):
+        # Check at most two other directions before the uninterrupted sweep.
+        self.checked.append(face)
+        if len(self.checked) > 2:
+            return None
+        options = []
+        for p in tracks:
+            if not 0 <= t - p.stamp <= self.MAX_GAP or p.first == p.stamp:
+                continue
+            dx, dy = p.xy[0] - robot.x, p.xy[1] - robot.y
+            angle = math.atan2(dy, dx)
+            if math.hypot(dx, dy) < 0.30 or any(
+                    abs(_wrap(angle - a)) < math.radians(40) for a in self.checked):
+                continue
+            distance = math.dist(p.xy, self.origin)
+            if distance > 0.35 + MAX_SPEED * (p.stamp - self.start):
+                continue
+            # Prefer recent movers, including someone who just stopped.
+            # Leave persistently static returns to the normal sweep.
+            if not p.stationary():
+                options.append((p.moved_at is None, distance, angle))
+        return min(options)[2] if options else None
 
 
 class GoalSelector:
@@ -80,6 +180,9 @@ class GoalSelector:
         self.look_start = None     # when the current look was asked for
         self.looks_done = False
         self.look_here = False     # lost within the gap: look all the way round before any search
+        self.pass_look = None
+        self.pairs = []
+        self.pair_stamp = -math.inf
         self.look_side = 1         # ... turning this way: +1 left, -1 right
         self.last_point = None     # (t, x, y) of the last follow set point
 
@@ -156,19 +259,38 @@ class GoalSelector:
             _, lx, ly = _xy(trail[-1])
         return Goal(TRAIL, lx, ly, travel)
 
+    def observe_pairs(self, stamp, pairs):
+        if stamp <= self.pair_stamp:
+            return
+        self.pair_stamp = stamp
+        current = _match_pairs(self.pairs, stamp, pairs)
+        if self.pass_look is not None:
+            self.pass_look.observe(stamp, current)
+
     def lose_nearby(self, est, robot, t):
-        """Their box left the picture up close. Look where it went, then on
-        round a full turn, starting with the side it left by: someone who
-        walked past the robot is beside or behind it (robot, 2026-12-13).
+        """Their box left the picture up close. Look ahead along their last
+        motion, then check fresh pairs before the full turn.
         Only a steady sighting lets it follow again. With the full turn done
         and no sighting they have left: the frontier search takes over, as
         after a loss farther off, and the tracker's hold stays on, so it never
         drives after a prediction or unidentified legs."""
         x, y = est.xy
         face = math.atan2(y - robot.y, x - robot.x)
+        # Read the filter before the close-loss hold zeros its velocity.
+        # Never use this point as a drive goal or a gate on later scans.
+        vx, vy = est.mean[2:4]
+        speed = math.hypot(vx, vy)
+        fresh = self.last_visual is None or t - self.last_visual <= SEEN_S
+        if (fresh and self._pos_std(est) <= self.PREDICT_MAX_STD
+                and 2 * LEGS_SIGMA <= speed * _PassLook.LEAD_S and speed <= MAX_SPEED):
+            dx = x + vx * _PassLook.LEAD_S - robot.x
+            dy = y + vy * _PassLook.LEAD_S - robot.y
+            if math.hypot(dx, dy) > 1e-3:
+                face = math.atan2(dy, dx)
         self.lost_at = (t, robot.x, robot.y, face)
         self.look_side = -1 if _wrap(face - robot.heading) <= -self.SIDE_MIN_ANGLE else 1
         self.look_here = True
+        self.pass_look = _PassLook(self.last_visual if self.last_visual is not None else t, est.xy)
         self.looks, self.seen_since, self.last_point = None, None, None
         self._set(VIEWPOINT, t)
 
@@ -178,6 +300,14 @@ class GoalSelector:
         if self.look_here:
             lx, ly = robot.x, robot.y
         face = travel if travel is not None else math.atan2(ly - robot.y, lx - robot.x)
+        # Issue the predicted look first. Subsequent scans can redirect it
+        # without continuously resetting the dwell and timeout clocks.
+        if self.pass_look is not None and self.looks is not None:
+            hint = self.pass_look.face(robot, t)
+            if hint is not None:
+                self._redirect(hint)
+                if abs(_wrap(robot.heading - hint)) >= math.radians(15):
+                    self.look_since = None
         if math.hypot(robot.x - lx, robot.y - ly) > self.ARRIVE_RADIUS and self.looks is None:
             return Goal(VIEWPOINT, lx, ly, face)
         if self.looks is None:
@@ -196,12 +326,24 @@ class GoalSelector:
             self.look_since = t
         looked = self.look_since is not None and t - self.look_since >= self.LOOK_DWELL_S
         if looked or t - self.look_start >= self.LOOK_TIMEOUT_S:
+            if self.pass_look is not None:
+                other = self.pass_look.next_face(self.pairs, robot, t, self.looks[0])
+                if other is not None:
+                    self._redirect(other)
+                    self.look_since, self.look_start = None, t
+                    return Goal(VIEWPOINT, lx, ly, other)
+                self.pass_look = None
             if len(self.looks) > 1:
                 self.looks.pop(0)
                 self.look_since, self.look_start = None, t
             else:
                 self.looks_done = True
         return Goal(VIEWPOINT, lx, ly, self.looks[0])
+
+    def _redirect(self, face):
+        # Rotate the remaining sweep with the first look to preserve coverage.
+        turn = _wrap(face - self.looks[0])
+        self.looks = [_wrap(a + turn) for a in self.looks]
 
     # ---- the step ------------------------------------------------------
     def update(self, est, robot, t, grid=None, *, visual=True):
@@ -229,6 +371,7 @@ class GoalSelector:
         if seen and (self.mode in (None, FOLLOW)
                      or (visual and t - self.seen_since >= self.REACQUIRE_S)):
             if self.mode != FOLLOW:
+                self.pass_look = None
                 self.lost_at, self.looks, self.looks_done = None, None, False
                 self.look_here, self.last_point = False, None
             self._set(FOLLOW, t)
@@ -252,7 +395,8 @@ class GoalSelector:
             self._set(STOP, t)
             return Goal(STOP, robot.x, robot.y, None)
         if self.look_here and seen:
-            # A glimpse, not yet REACQUIRE_S of them: stop and face it.
+            # A glimpse takes priority, but keep the pair until confirmed
+            # in case the box slips out of the picture again.
             x, y = est.xy
             return Goal(VIEWPOINT, robot.x, robot.y, math.atan2(y - robot.y, x - robot.x))
 

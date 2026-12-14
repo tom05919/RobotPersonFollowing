@@ -269,6 +269,47 @@ class TestStack(unittest.TestCase):
         self.assertEqual(s.estimate.xy, last)
         self.assertTrue(s.selector.look_here)
 
+    def test_moving_legs_only_steer_the_look_after_a_close_pass(self):
+        for side in (1, -1):
+            s = Stack(config(5))
+            s.update(0, Pose2D(0), 0.1, frame=True, target=Sighting(0.0, 0.5))
+            last = s.estimate.xy
+            for k, x in enumerate((0.4, 0.2, 0, -0.2, -0.4, -0.6), 1):
+                t = k / 10
+                pose = Pose2D(t)
+                circles = fake_scan.person(x, side * 0.34, heading=math.atan2(side * 0.34, x))
+                circles += fake_scan.person(-1.8, -side)
+                s.on_scan(fake_scan.scan(circles=circles, t0=t - 0.1), pose_at=lambda _: pose)
+                cmd = s.update(t, pose, 0.1, frame=True)
+                self.assertEqual(s.estimate.xy, last)
+                self.assertEqual((s.goal.kind, s.goal.xy), ("viewpoint", (0.0, 0.0)))
+                self.assertEqual(cmd.speed_mps, 0.0)
+                self.assertLessEqual(abs(cmd.turn_dps), 60.0)
+            self.assertGreater(side * s.goal.face, math.pi / 2)
+            self.assertGreater(side * cmd.turn_dps, 0)
+            # The target reappears elsewhere. Look there immediately, wait
+            # for steady visual evidence before returning to Follow.
+            cmd = s.update(0.7, Pose2D(0.7), 0.1, frame=True, target=Sighting(-side * 0.6, 1.8))
+            self.assertLess(side * cmd.turn_dps, 0)
+            self.assertEqual(cmd.speed_mps, 0.0)
+            self.assertEqual(s.goal.kind, "viewpoint")
+
+    def test_pairs_on_occupied_cells_can_aim_the_camera_after_a_close_loss(self):
+        s = Stack(config(5))
+        s.update(0, Pose2D(0), 0.1, frame=True, target=Sighting(0, 0.6))
+        last = s.estimate.xy
+        with mock.patch.object(s, "_on_wall", return_value=True):
+            for k in range(1, 4):
+                t = k / 10
+                x, y = 0.6, 0.16 * k
+                circles = fake_scan.person(x, y, heading=math.atan2(y, x))
+                s.on_scan(fake_scan.scan(circles=circles, t0=t - 0.1), pose_at=Pose2D)
+                self.assertFalse(s._pending_legs[1])
+                self.assertTrue(s._pending_legs[2])
+                cmd = s.update(t, Pose2D(t), 0.1, frame=True)
+                self.assertEqual((cmd.speed_mps, s.estimate.xy), (0, last))
+        self.assertGreater(s.goal.face, 0.4)
+
     def test_close_loss_never_drives_after_a_prediction_or_other_legs(self):
         s = Stack(config(5))
         pose = Pose2D(0.0)

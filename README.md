@@ -216,8 +216,19 @@ the truth.
   simulated detections, including a fifth case that drops the close target.
   `crowd-block` adds a low post between the car and the visible target.
   The rendered CSV's `steering` column shows direct control, RMPs or a hold.
-- Run `python3 sim/close_pass.py > passes.csv` to compare PR 30 with a
-  rear-first turn in place. Five seeds per scene, 15 Hz, 80 ms delay.
+- Run `~/.venvs/carlab-sim/bin/python sim/run_app.py --dec14 aisle-left aisle-right stop-left stop-right`
+  for the Dec 14 close pass with four bystanders, chairs and a cabinet.
+  The log gave about 16 frames/s and 70 ms median picture age. The last
+  moving returns were 3.3 m away. From there the aisle runs continue
+  behind the cabinet and the stop runs stay in sight. Add `--seed 1`
+  for a second noise sample.
+- For the same walks with four pairs of 12 cm posts and two more chairs
+  with 10 cm legs, run
+  `~/.venvs/carlab-sim/bin/python sim/run_app.py --dec14 clutter-aisle-left clutter-aisle-right clutter-stop-left clutter-stop-right`.
+  The extra obstacles are synthetic. Even with the people removed, the
+  leg detector sees several pairs near the robot.
+- Run `python3 sim/close_pass.py > passes.csv` to compare the current stack
+  (`ty`) with a rear-first turn in place. Five seeds per scene, 15 Hz, 80 ms delay.
   `recovery_s` runs from the first missing frame of a loss lasting at least
   0.3 s until the stack follows again. A blank means it never did.
   `--policy ty stationary camera frontier` also tests removing the extra

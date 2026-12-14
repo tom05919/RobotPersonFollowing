@@ -167,11 +167,71 @@ class TestCloseLoss(unittest.TestCase):
     walked past its right side 0.4 m away: it looked left, then right, each 35
     deg, and stood facing that way for 18 s while he was beside it."""
 
+    def test_prediction_only_aims_the_first_look_and_a_turn_can_override_it(self):
+        s = GoalSelector()
+        robot = Pose(x=1.0, y=2.0)
+        s.lose_nearby(est(0, 1.5, 2, vx=-1, vy=1), robot, 0)
+        hidden = est(0, 1.5, 2, seen=False)
+        first = s.update(hidden, robot, 0, visual=False)
+        self.assertEqual((first.kind, first.xy), ("viewpoint", (1.0, 2.0)))
+        self.assertAlmostEqual(first.face, math.pi / 2)
+        s.observe_pairs(0.1, [(1.5, 1.9)])
+        s.observe_pairs(0.2, [(1.5, 1.75)])
+        turn = s.update(hidden, robot, 0.2, visual=False)
+        self.assertAlmostEqual(turn.face, math.atan2(-0.25, 0.5))
+        self.assertEqual(turn.xy, first.xy)
+
+    def test_look_at_recent_mover_before_unknown_pair_and_sweep_past_posts(self):
+        s = GoalSelector()
+        robot = Pose()
+        post = (-0.5, 0)
+        for k in range(26):
+            s.observe_pairs(k / 10, [post])
+        s.lose_nearby(est(2.5, 0.5, 0), robot, 2.5)
+        hidden = est(2.5, 0.5, 0, seen=False)
+        s.update(hidden, robot, 2.5, visual=False)
+        for k in range(26, 36):
+            s.observe_pairs(k / 10, [post, (0, -0.5), (0, 1.2 if k == 26 else 1.0)])
+        self.assertAlmostEqual(s.update(hidden, robot, 3.5, visual=False).face, math.pi / 2)
+        robot.heading = math.pi / 2
+        s.update(hidden, robot, 3.6, visual=False)
+        for k in range(36, 48):
+            s.observe_pairs(k / 10, [post, (0, -0.5), (0, 1.0)])
+        # Both remaining pairs are now stationary. Continue the full sweep.
+        self.assertAlmostEqual(s.update(hidden, robot, 4.7, visual=False).face,
+                               math.pi / 2 + s.NEAR_LOOK_ANGLE)
+
     def test_first_looks_keep_the_last_bearing_in_the_camera(self):
         s, goals, looks = close_loss((1.23, 0), 2.0)
         self.assertEqual(len(looks), 2)
         self.assertLess(max(map(abs, looks)), 50)
         self.assertGreater(max(map(abs, looks)), 0)
+
+    def test_only_unique_moving_pairs_can_redirect_a_close_search(self):
+        s = GoalSelector()
+        robot = Pose()
+        s.lose_nearby(est(0, 0.5, 0), robot, 0)
+        hidden = est(0, 0.5, 0, seen=False)
+
+        def look(t, *pairs):
+            s.observe_pairs(t, pairs)
+            return s.update(hidden, robot, t, visual=False).face
+
+        self.assertEqual(look(0.1, (0.4, 0.3)), 0)
+        self.assertEqual(look(0.2, (0.4, 0.3)), 0)   # stationary
+        self.assertEqual(look(0.3, (0.2, 0.4), (0.5, 0.5)), 0)
+        self.assertEqual(look(0.4, (-2, -1)), 0)     # out of reach
+        self.assertAlmostEqual(look(0.5, (0, 0.5)), math.pi / 2)
+        self.assertAlmostEqual(look(0.6, (-0.2, 0.5), (0.2, 0.5)), math.pi / 2)
+        # A one-frame glimpse takes priority without losing the leg track.
+        glimpse = s.update(est(0.65, 0, -0.5), robot, 0.65)
+        self.assertEqual(glimpse.kind, "viewpoint")
+        self.assertAlmostEqual(glimpse.face, -math.pi / 2)
+        robot.heading = math.atan2(0.5, -0.2)
+        self.assertAlmostEqual(look(0.7, (-0.2, 0.5)), robot.heading)
+        look(1.1)
+        self.assertGreater(look(2.1, (-0.2, 0.5)), robot.heading)  # resumed sweep
+        self.assertEqual(s.update(hidden, robot, 30.1, visual=False).kind, "stop")
 
     def test_looks_first_to_the_side_their_box_left(self):
         for side in (1, -1):

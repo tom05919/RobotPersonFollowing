@@ -19,9 +19,11 @@ import crowd                                   # noqa: E402
 import run_scenes as rs                       # noqa: E402
 import tune_rmp                               # noqa: E402
 from sim_lidar import HIT_FLOOR, HIT_WALL     # noqa: E402
-from sim_world import SCENES                  # noqa: E402
+from sim_world import SCENES, SimWorld        # noqa: E402
 from goals import GoalSelector               # noqa: E402
-from stack import ScanCleaner, make_controller, sim_config   # noqa: E402
+from legs import detect_people               # noqa: E402
+from stack import ScanCleaner, Sighting, Stack, make_controller, sim_config   # noqa: E402
+from world import Pose2D                     # noqa: E402
 
 
 def gap_to_person(world):
@@ -31,6 +33,24 @@ def gap_to_person(world):
 
 
 class TestStackInScenes(unittest.TestCase):
+    def test_empty_aisle_posts_look_like_legs_but_do_not_steer_search(self):
+        for side in (-1, 1):
+            # Remove all people. Put the last camera fix on a pair of posts.
+            world = SimWorld(replace(crowd.clutter_pass(side), people=[]))
+            world.advance(1.0)
+            stack = Stack(sim_config())
+            stack.update(0, Pose2D(0), 0.1, frame=True,
+                         target=Sighting(math.atan2(side * 0.71, 0.60), math.hypot(0.60, 0.71)))
+            for scan in world.scans:
+                pairs = [c for c in detect_people(scan) if c.legs == 2 and c.range < 1.25]
+                self.assertGreaterEqual(len(pairs), 2)
+                t = float(scan.stamps[-1])
+                stack.on_scan(scan, pose_at=Pose2D)
+                cmd = stack.update(t, Pose2D(t), 0.1, frame=True)
+                self.assertTrue(stack.selector.look_here)
+                self.assertFalse(stack.selector.pass_look.moving)
+                self.assertEqual(cmd.speed_mps, 0)
+
     @patch("sim_world.CAMERA_FPS", crowd.FPS)
     def test_delayed_follow_with_people_and_furniture(self):
         for scene in crowd.scenes():
@@ -59,14 +79,26 @@ class TestStackInScenes(unittest.TestCase):
         for side in (-1, 1):
             with self.subTest(side=side):
                 ctrl = make_controller(5)
+                step = ctrl.step
+                searches = []
+
+                def observe(t, pose, scan, detections, dt):
+                    cmd = step(t, pose, scan, detections, dt)
+                    if ctrl.stack.selector.look_here:
+                        searches.append((math.hypot(pose.x, pose.y), cmd.speed_mps))
+                    return cmd
+
+                ctrl.step = observe
                 world, _ = crowd.drive(crowd.pass_scene(side), 0, ctrl)
                 self.assertFalse(world.fallen())
                 self.assertEqual(world.contacts, 0)
                 self.assertTrue(ctrl.stack.estimate.seen)
                 self.assertLess(gap_to_person(world), GoalSelector.FOLLOW_DISTANCE + 0.5)
-                # It turned to find them: it never left the spot to do it.
-                moved = max(math.hypot(p.x, p.y) for p in world.poses if p.t < 8.0)
-                self.assertLess(moved, 0.3)
+                # Check the whole search. Once confirmed, it now resumes
+                # following well before the old fixed 8 s cutoff.
+                self.assertTrue(searches)
+                self.assertLess(max(d for d, _ in searches), 0.3)
+                self.assertEqual(max(abs(v) for _, v in searches), 0)
 
     def test_chair_reached_without_touching(self):
         summary, world = rs.run(SCENES["chair"], controller=make_controller(3))

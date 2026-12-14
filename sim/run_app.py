@@ -69,6 +69,11 @@ EXTRA = {s.name: s for s in [
 ]}
 EXTRA.update((s.name, s) for s in crowd.scenes())
 EXTRA["u-turn"] = crowd.turn_scene()
+for side in (-1, 1):
+    for make_scene in (crowd.aisle_pass, crowd.clutter_pass):
+        for stop in (False, True):
+            scene = make_scene(side, stop)
+            EXTRA[scene.name] = scene
 block = EXTRA["crowd-block"]
 EXTRA["slalom"] = replace(block, name="slalom", about="a second obstacle just beyond the post",
                           seconds=17, parts=block.parts + sw.chair(2.9, -0.28))
@@ -386,7 +391,9 @@ def line(r):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("scenes", nargs="*", default=list(SCENES))
-    p.add_argument("--dec11", action="store_true", help="6.25 Hz camera with 200 ms delay")
+    timing = p.add_mutually_exclusive_group()
+    timing.add_argument("--dec11", action="store_true", help="6.25 Hz camera with 200 ms delay")
+    timing.add_argument("--dec14", action="store_true", help="16 Hz, 60-80 ms picture age at control")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--no-video", action="store_true")
     p.add_argument("--device", default="mps", help="YOLO device: mps (the Mac's GPU) or cpu")
@@ -396,6 +403,8 @@ def main():
     global LATENCY
     if a.dec11:
         sw.CAMERA_FPS, LATENCY = crowd.FPS, crowd.DELAY
+    elif a.dec14:
+        sw.CAMERA_FPS, LATENCY = 16, 0.06  # 20 ms ticks, median picture age 70 ms on Dec 14
     osnet = OSNet(device="cpu")
     for name in a.scenes:
         t0 = time.time()

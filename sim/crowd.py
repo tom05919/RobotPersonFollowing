@@ -49,6 +49,38 @@ def pass_scene(side=-1):
                  [Route(path, speed=PASS_SPEED, start=2)], room(-4, -3, 4, 3))
 
 
+def aisle_pass(side=1, stop=False):
+    """Dec 14, 14:07. Approximate track in the aisle frame from the last
+    camera fixes and the moving returns behind the robot. Beyond 3.3 m
+    the path is unknown. Continue around a cabinet to test a short view."""
+    path = [(2.9, 0), (2.35, 0), (1.65, 0.22), (1.15, 0.36),
+            (0.45, 0.29), (-0.55, 0.05), (-1.95, -0.8), (-2.35, -2.1)]
+    if stop:
+        path.pop()
+    target = Route([(x, side * y) for x, y in path], speed=1.38, start=2)
+    others = [stand(4.6, -0.45), stand(-3.4, 1.6),
+              Route([(5.2, 2.2), (5.2, -2.2)], speed=0.45, start=1),
+              Route([(-3.8, -2.5), (-3.8, 0.9)], speed=0.48)]
+    parts = room(-5, -3, 6, 3) + chair(2.5, 1.34) + chair(1.6, -1.3)
+    parts += [sw.wall(0.4, y, 4, y, height=0.9, thickness=0.55) for y in (-2, 2)]
+    parts += [sw.wall(-1.25, -side * 1.02, -1.25, -side * 2.2, thickness=0.38),
+              pillar(-0.6, side * 1.4, radius=0.19, height=0.95)]
+    name = ("stop-" if stop else "aisle-") + ("left" if side > 0 else "right")
+    return Scene(name, "pass the robot in a busy aisle", 14, [target, *others], parts)
+
+
+def clutter_pass(side=1, stop=False):
+    """The aisle pass with shin-sized obstacles on both sides of the walk.
+    The paired posts and thick chair legs sit in the LD19 scan plane."""
+    scene = aisle_pass(side, stop)
+    parts = chair(2.08, side * 0.88, leg=0.05) + chair(-1.85, side * 0.62, leg=0.05)
+    for x, y, dx, dy in [(0.60, 0.71, 0.14, 0), (-0.35, 0.49, 0.10, 0.10),
+                         (0.93, -0.58, 0.16, 0), (-1.50, 0.03, 0, 0.14)]:
+        for sign in (-1, 1):
+            parts.append(pillar(x + sign * dx, side * (y + sign * dy), radius=0.06, height=0.55))
+    return replace(scene, name="clutter-" + scene.name, parts=scene.parts + parts)
+
+
 def turn_scene():
     """Reconstruction of the Dec 13 U-turn. The camera loses the target
     behind shelving while the scanner can still see underneath it."""
