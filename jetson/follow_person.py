@@ -21,6 +21,12 @@ and turns Follow off. Follow also turns off when the robot's link drops or
 the page stops polling /status. With Follow off nothing is sent (the firmware
 holds still 0.3 s after the last command).
 
+The page's "Top speed" slider (POST /speed) sets the fastest Follow asks for,
+from SPEED_LIMIT_MIN up to what the code allows: stack.FOLLOW_SPEED with the
+stack, FollowController.MAX_SPEED without. It starts at the top after every
+restart. The robot's firmware has its own limit (DRIVE_SPEED_LIMIT) and
+clamps anything above it.
+
 Two controllers:
     --controller direct     today's FollowController on the camera's box (default)
     --controller stack      the following-and-search stack (stack.py): the LD19's
@@ -69,7 +75,7 @@ from record_run import tracked_boxes
 from rmp import limit_speed
 from run_files import FrameSaver, RunWriter
 from goals import GoalSelector
-from stack import Stack, StackConfig
+from stack import FOLLOW_SPEED, Stack, StackConfig
 from appearance import OSNet
 from target_lock import TargetLock, whole_people
 from world import Command, Pose2D, wrap_angle
@@ -82,6 +88,7 @@ PERSON = 0                                 # COCO class id
 CAMERA, WIDTH, HEIGHT = 0, 1280, 720       # /dev/video0, MJPEG 1280x720 @ 30 fps
 HISTORY_S = 3.0                            # how long a shown frame stays clickable
 MAX_DT = 0.2                               # s: longest step fed to the controller
+SPEED_LIMIT_MIN = 0.1                      # m/s: the lowest the page's speed control goes
 MAX_FRAME_AGE_S = 0.30                     # trial limit at send: one firmware command timeout
 RECONNECT_S = 2.0                          # how often to look for the robot when it's missing
 PAGE_TIMEOUT_S = 3.0                       # Follow turns off this long after the page's last poll
@@ -267,6 +274,9 @@ class Follower:
                 lidar_offset=(args.lidar_x, 0.0),
                 gate_limits={"scan": 0.35, "telemetry": 0.10}))
         self.feed = topdown.Feed(record_to=getattr(args, "topdown_log", None))
+        # The page's speed control: the fastest Follow asks for.
+        self.speed_limit_max = FOLLOW_SPEED if self.stack is not None else FollowController.MAX_SPEED
+        self.speed_limit = self.speed_limit_max
 
     # --- robot link -----------------------------------------------------
 
@@ -422,6 +432,20 @@ class Follower:
             self.view["command"] = None
             self.note = "stopped"
             return {"follow": False}
+
+    def set_speed(self, mps):
+        """The page's speed control: the fastest Follow asks for from now on,
+        m/s, kept inside SPEED_LIMIT_MIN and speed_limit_max. A robot going
+        faster brakes down to it; raising it speeds up at the usual rate."""
+        if not math.isfinite(mps):
+            raise ValueError(f"speed is not a number: {mps}")
+        with self.lock:
+            self.speed_limit = min(max(mps, SPEED_LIMIT_MIN), self.speed_limit_max)
+            self.controller.MAX_SPEED = self.speed_limit
+            if self.stack is not None:
+                self.stack.set_speed_limit(self.speed_limit)
+            self.note = f"top speed {self.speed_limit:.2f} m/s"
+            return {"speed_limit": self.speed_limit}
 
     def clear(self):
         """Forget the selection; a robot still moving ramps down (next frames)."""
@@ -742,6 +766,8 @@ class Follower:
             out = dict(self.view)
             out.update(selected=self.selected, follow=self.follow, link=link,
                        link_error=self.link_error, note=self.note,
+                       speed_limit=self.speed_limit,
+                       speed_limit_range=[SPEED_LIMIT_MIN, self.speed_limit_max],
                        battery_v=row["battery_mv"] / 1000 if row else None,
                        latched=bool(row["latched"]) if row and "latched" in row else None,
                        robot_state=row["state"] if row else None,
@@ -897,6 +923,11 @@ def make_handler(app):
                     self._json(app.stop())
                 elif path == "/clear":
                     self._json(app.clear())
+                elif path == "/speed":
+                    try:
+                        self._json(app.set_speed(float(json.loads(body)["speed"])))
+                    except (ValueError, KeyError, TypeError):
+                        self._json({"error": "send JSON {speed: m/s}"}, 400)
                 elif path == "/clear-map":
                     if self.headers.get_content_type() != "application/json":
                         self._json({"error": "Expected a JSON request."}, 415)

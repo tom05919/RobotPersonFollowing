@@ -17,6 +17,9 @@
   #stop { background: #b3261e; font-weight: 600; }
   #status { font-family: ui-monospace, monospace; font-size: 13px; text-align: center; }
   #msg { color: #f0b400; min-height: 1.4em; }
+  #speed-box { display: flex; gap: 8px; align-items: center; }
+  #speed { width: 140px; }
+  #speed-value { font-family: ui-monospace, monospace; font-size: 13px; min-width: 4.5em; }
   #views { display: flex; gap: 8px; align-items: center; justify-content: center; flex-wrap: wrap;
            max-width: 100%; }
   #topdown { width: min(420px, 100vw - 16px); height: min(420px, 100vh - 120px); background: #111; }
@@ -32,6 +35,10 @@
   <button id="follow">Follow</button>
   <button id="stop">Stop (space)</button>
   <button id="clear">Clear selection</button>
+  <label id="speed-box" title="The fastest Follow drives. The robot's firmware has its own limit.">Top speed
+    <input type="range" id="speed" step="0.05" disabled>
+    <span id="speed-value">-</span>
+  </label>
   <span id="msg">Click a person to select them.</span>
   <button id="save-map" hidden>Save map</button>
   <button id="clear-map" hidden>Clear map</button>
@@ -101,6 +108,25 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("keyup", (e) => { if (e.code === "Space") e.preventDefault(); });
 
+// Top speed: the slider sends on release; while it is held the status loop leaves it alone.
+const speed = document.getElementById("speed");
+const speedValue = document.getElementById("speed-value");
+let speedSet = null;    // what the Jetson last said it is
+let speedHeld = false;
+function showSpeed(v, held) {
+  if (!held) { speed.value = v; speedSet = v; }
+  speedValue.textContent = Number(v).toFixed(2) + " m/s";
+}
+speed.addEventListener("pointerdown", () => { speedHeld = true; });
+speed.addEventListener("pointerup", () => { if (Number(speed.value) === speedSet) speedHeld = false; });
+speed.addEventListener("input", () => { speedHeld = true; showSpeed(speed.value, true); });
+speed.addEventListener("change", async () => {
+  const out = await post("/speed", {speed: Number(speed.value)});
+  speedHeld = false;
+  if (out.speed_limit != null) showSpeed(out.speed_limit);
+  speed.blur();           // so the arrow keys and space go back to the page
+});
+
 const num = (v, digits, unit) => v == null ? "-" : v.toFixed(digits) + unit;
 const signed = (v, digits, unit) => v == null ? "-" : (v >= 0 ? "+" : "") + v.toFixed(digits) + unit;
 
@@ -110,6 +136,9 @@ async function statusLoop() {
       const s = await (await fetch("/status", {cache: "no-store"})).json();
       followBtn.classList.toggle("on", s.follow);
       followBtn.textContent = s.follow ? "Following" : "Follow";
+      [speed.min, speed.max] = s.speed_limit_range;
+      speed.disabled = false;
+      if (!speedHeld) showSpeed(s.speed_limit);
       const target = s.selected == null ? "none" : "#" + s.selected + (s.seen ? " seen" : " LOST");
       const cmd = s.command ? signed(s.command[0], 2, " m/s ") + signed(s.command[1], 0, " deg/s")
                             : "none";

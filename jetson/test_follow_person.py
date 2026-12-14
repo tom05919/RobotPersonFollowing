@@ -5,6 +5,7 @@ Commands go to a stand-in robot running the firmware's drive command
     python3 -m unittest jetson/test_follow_person.py
 """
 import argparse
+import json
 import math
 import importlib.util
 import sys
@@ -12,6 +13,8 @@ import threading
 import time
 import types
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -101,6 +104,64 @@ class TestFollower(unittest.TestCase):
         for _ in range(5):
             self.frame([PERSON])
         self.assertGreater(self.robot.sent[-1][0], 0, "should be driving towards the person")
+
+    def test_speed_control_caps_what_is_sent(self):
+        self.assertEqual(self.app.set_speed(0.3), {"speed_limit": 0.3})
+        self.start_following()
+        for _ in range(30):
+            self.frame([PERSON])
+        speeds = [s for s, _ in self.robot.sent]
+        print(f"limited to 0.3 m/s, person 2.3 m away: top speed sent {max(speeds):.2f} m/s")
+        self.assertAlmostEqual(max(speeds), 0.3)
+        self.assertEqual(self.app.status()["speed_limit"], 0.3)
+
+    def test_speed_control_raised_while_following_speeds_up(self):
+        self.app.set_speed(0.2)
+        self.start_following()
+        for _ in range(20):
+            self.frame([PERSON])
+        self.assertAlmostEqual(self.robot.sent[-1][0], 0.2)
+        self.app.set_speed(0.4)
+        for _ in range(20):
+            self.frame([PERSON])
+        self.assertAlmostEqual(self.robot.sent[-1][0], 0.4)
+
+    def test_speed_control_stays_inside_its_range(self):
+        low, high = self.app.status()["speed_limit_range"]
+        print(f"speed control's range without the stack: {low} to {high} m/s")
+        self.assertEqual(high, follow_person.FollowController.MAX_SPEED)
+        self.assertEqual(self.app.status()["speed_limit"], high)
+        self.assertEqual(self.app.set_speed(9.0), {"speed_limit": high})
+        self.assertEqual(self.app.set_speed(0.0), {"speed_limit": low})
+        self.assertEqual(self.app.set_speed(-1.0), {"speed_limit": low})
+        with self.assertRaises(ValueError):
+            self.app.set_speed(float("nan"))
+        self.assertEqual(self.app.status()["speed_limit"], low)
+
+    def test_speed_control_over_http(self):
+        server = follow_person.ThreadingHTTPServer(("127.0.0.1", 0), follow_person.make_handler(self.app))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}/speed"
+
+        def post(body):
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+        try:
+            self.assertEqual(post(b'{"speed": 0.35}'), (200, {"speed_limit": 0.35}))
+            self.assertEqual(self.app.status()["speed_limit"], 0.35)
+            for bad in (b'{"speed": "fast"}', b'{}', b'not json', b'{"speed": NaN}'):
+                code, answer = post(bad)
+                print(f"POST /speed {bad!r}: {code} {answer}")
+                self.assertEqual(code, 400)
+                self.assertIn("speed", answer["error"])
+            self.assertEqual(self.app.status()["speed_limit"], 0.35)
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_keeps_sending_while_person_lost(self):
         self.start_following()
@@ -693,6 +754,19 @@ class TestStackFollower(unittest.TestCase):
         self.assertEqual(self.app.start_follow(), {"follow": True})
         for _ in range(10):
             self.frame([PERSON])
+
+    def test_speed_control_caps_the_stack(self):
+        low, high = self.app.status()["speed_limit_range"]
+        self.assertEqual(high, follow_person.FOLLOW_SPEED)
+        self.assertEqual(self.app.status()["speed_limit"], high)
+        self.app.set_speed(0.3)
+        self.follow()
+        for _ in range(20):
+            self.frame([PERSON])
+        speeds = [s for s, _ in self.robot.sent]
+        print(f"stack limited to 0.3 m/s, person 2.3 m away: top speed sent {max(speeds):.2f} m/s")
+        self.assertEqual(self.app.stack.nav.last, {"direct": True})
+        self.assertAlmostEqual(max(speeds), 0.3)
 
     def test_a_turn_is_handed_to_the_stack_once(self):
         taken = []

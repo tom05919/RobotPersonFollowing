@@ -18,6 +18,7 @@ import grid as gridlib
 from follow import FollowController
 from person import Sighting
 from search import FrontierSearch
+import stack
 from stack import Stack, StackConfig, W5FrontierSearch, make_controller
 from test_search import person
 from world import Grid, Pose2D
@@ -54,6 +55,31 @@ class TestStack(unittest.TestCase):
         self.assertEqual(s.goal.kind, "follow")
         self.assertGreater(cmd.speed_mps, 0.1)
         self.assertTrue(s.estimate.seen)
+
+    def test_speed_limit_slows_the_navigator(self):
+        # The follow page's speed control. 4 m behind, here the navigator drives
+        # (sim/test_stack_sim.py and test_follow_person.py cover direct following).
+        full_stack = Stack(config(5))
+        full = run(full_stack, 3.0, person_xy=(4.0, 0.0))
+        s = Stack(config(5))
+        s.set_speed_limit(0.3)
+        slow = run(s, 3.0, person_xy=(4.0, 0.0))
+        print(f"4 m behind: {full.speed_mps:.2f} m/s as it comes, {slow.speed_mps:.2f} m/s limited to 0.3")
+        self.assertNotIn("direct", full_stack.nav.last)
+        self.assertNotIn("direct", s.nav.last)
+        self.assertGreater(full.speed_mps, 0.45)
+        self.assertLessEqual(slow.speed_mps, 0.3)
+        self.assertGreater(slow.speed_mps, 0.27)
+
+    def test_speed_limit_caps_the_navigator_only_below_its_own_speed(self):
+        s = Stack(config(5))
+        own = s.nav.p.max_speed
+        s.set_speed_limit(0.3)
+        self.assertEqual((s.nav.p.max_speed, s.detour_params.max_speed), (0.3, 0.3))
+        s.set_speed_limit(stack.FOLLOW_SPEED)
+        self.assertEqual((s.nav.p.max_speed, s.detour_params.max_speed), (own, own))
+        s.set_speed_limit(9.0)
+        self.assertEqual(s.speed_limit, stack.FOLLOW_SPEED)
 
     def test_leg_range_beats_box_range(self):
         # The box says 2.4 m; the legs say 2.0 m (plus the legs' radius).
