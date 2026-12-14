@@ -62,6 +62,20 @@ def walk_away_scene(speed=WALK_AWAY_SPEED, seconds=30):
                  room(-2, -3, 3 + speed * seconds, 3), range_noise=0.05, bearing_noise=math.radians(1))
 
 
+def turn_scene():
+    """Reconstruction of the Dec 13 U-turn. The camera loses the target
+    behind shelving while the scanner can still see underneath it."""
+    parts = (room(-2, -4.5, 7, 3.5) + chair(3.9, 1.6) + chair(4.7, -3.45)
+             + [sw.wall(0.3, -1, 2.7, -1, thickness=0.35),
+                ("slab", 3.45, -1, 0.67, 0.18, 0.58, 1.6),  # 0.44 m above the floor
+                pillar(4.0, -1, 0.11), pillar(3.4, -1, 0.06)])
+    people = [Route([(1.6, 0), (4.9, 0), (4.9, -2), (3.35, -2)], speed=0.85, start=1),
+              stand(2.2, 1.7), stand(5.8, -2.95), stand(1, -3.3),
+              Route([(5.9, 2.5), (2, 2.5)], speed=0.42, start=2)]
+    return Scene("u-turn", "walk round the end of a bench and back behind it", 22,
+                 people, parts, range_noise=0.05, bearing_noise=math.radians(1))
+
+
 def drive(scene, seed, ctrl, delay=DELAY, world=None):
     """Delayed detections with simulated IDs. Use run_app for real vision."""
     if world is None:

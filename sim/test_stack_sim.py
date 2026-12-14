@@ -98,6 +98,20 @@ class TestStackInScenes(unittest.TestCase):
         self.assertEqual(summary["contact_ticks"], 0)
         self.assertLess(gap_to_person(world), GoalSelector.FOLLOW_DISTANCE + 0.5)
 
+    @patch("sim_world.CAMERA_FPS", 15)
+    def test_u_turn_behind_a_bench(self):
+        # Dec 13, 17:23. The scanner could keep updating the track while
+        # Follow held the wheels still waiting for a camera box.
+        ctrl = make_controller(5)
+        ctrl.stack.selector.FOLLOW_DISTANCE = 1.0
+        world, _ = crowd.drive(crowd.turn_scene(), 0, ctrl, delay=0.08)
+        self.assertFalse(world.fallen())
+        self.assertEqual(world.contacts, 0)
+        self.assertGreater(max(p.x for p in world.poses), 4.12)  # cleared the end
+        self.assertEqual(ctrl.stack.selector.mode, "follow")
+        self.assertTrue(ctrl.stack._has_box)
+        self.assertLess(gap_to_person(world), 1.5)
+
     def test_t_junction_keeps_them(self):
         summary, world = rs.run(SCENES["t-junction"], controller=make_controller(5))
         self.assertEqual(summary["contact_ticks"], 0)

@@ -55,6 +55,12 @@ FUSE_HALF_WIDTH = 0.30   # m, ... plus the angle this subtends (the box centre i
 FUSE_RANGE_FACTOR = 2.0  # with a box range, a cluster more than this many times nearer or further isn't them
 LEGS_ONLY_SIGMA = 0.5    # m: follow legs alone only while the estimate is this sure
 LEGS_ONLY_RATIO = 4.0    # ... and the best cluster is this much likelier than the next
+# Seen again. On the robot (2026-12-13) they walked behind a desk at 1.6 m and
+# 2.3 s later a sliver of them showed: its box read 3.7 m, rising to 6.5 m in
+# 0.8 s. The filter took the jump and the rise as running away: 9 m out when
+# the box went, 66 m out 23 s later.
+SEEN_AGAIN_S = 1.0       # s unseen: after this, where they turn up says nothing of their speed ...
+SETTLE_S = 1.0           # ... nor do the first readings, for this long
 # Seen, hidden, trail
 SEEN_S = 0.35            # updated this recently: seen (camera 30 fps, scan 10 Hz)
 OTHERS_S = 0.5           # other people seen this recently count when deciding what hid them
@@ -134,6 +140,9 @@ class PersonTracker:
         self._recent_others = deque()    # (t, x, y)
         self.detection = None            # the last Detection of them (camera), for logs and W12
         self.fix = None                  # odom (x, y) after the last reading with a range
+        self.back_at = None              # when they were last seen again after SEEN_AGAIN_S unseen
+        self.anchor = None               # (t, x, y), odom: where a range last placed them for sure.
+                                         # Their legs do, and so does the first range since back_at
         # The camera's box range is off by its geometry's errors (its tilt and
         # field of view are placeholders: 0.45 m short at 1.75 m on the robot,
         # 2026-12-11). Their legs teach the scale: legs range / box range.
@@ -165,8 +174,14 @@ class PersonTracker:
         self.x = np.array([z[0], z[1], 0.0, 0.0])
         self.P = np.zeros((4, 4))
         self.P[:2, :2] = R
-        self.P[2, 2] = self.P[3, 3] = START_SPEED_SIGMA ** 2
+        self._forget_speed()
         self.t = t
+
+    def _forget_speed(self):
+        """Their speed is unknown again, as when first seen."""
+        self.x[2:] = 0.0
+        self.P[:2, 2:] = self.P[2:, :2] = 0.0
+        self.P[2:, 2:] = START_SPEED_SIGMA ** 2 * np.eye(2)
 
     def _mahalanobis(self, z, R):
         S = self.P[:2, :2] + R
@@ -237,6 +252,16 @@ class PersonTracker:
         self.fix = self.x[:2].copy()
         return True
 
+    def _in_reach(self, t, xy):
+        """Could they have got to odom xy since a range last placed them for
+        sure? At MAX_SPEED, the fastest the filter itself lets them go: with a
+        walking speed (1.5 m/s) the box ranges of someone walking off briskly
+        were mostly out of reach, and the estimate fell behind them."""
+        if self.anchor is None:
+            return True
+        at, ax, ay = self.anchor
+        return math.hypot(xy[0] - ax, xy[1] - ay) <= MAX_SPEED * (t - at)
+
     # ------------------------------------------------------------- per cycle
 
     def scaled(self, sighting):
@@ -263,6 +288,12 @@ class PersonTracker:
             self.x[2:] = 0.0
             self.seen_at = None
         self.predict(t)
+        if target is not None and self.seen_at is not None and t - self.seen_at > SEEN_AGAIN_S:
+            # Where they went meanwhile isn't known, so the jump to where they
+            # turn up isn't their speed. (A close loss, hold, clears seen_at
+            # and stops their speed itself.)
+            self._forget_speed()
+            self.back_at = t
         free = list(legs or ())
         used = False
         raw_box = target.box_range if target is not None else None
@@ -274,31 +305,39 @@ class PersonTracker:
             det, i = fuse(t, target, pieces)
             self.detection = det
             legs_recent = self.legs_at is not None and t - self.legs_at <= LEGS_HOLD_S
+            placed = False
             if i is not None:
                 c = pieces[i]
                 if i < len(free):
                     free.pop(i)
                 sigma_r = LEGS_SIGMA if c.legs == 2 else ONE_LEG_SIGMA
                 sigma_t = det.range * CAMERA_BEARING_SIGMA
-                used = self._measure(t, pose, det.bearing, det.range, sigma_r, sigma_t, True)
+                used = placed = self._measure(t, pose, det.bearing, det.range, sigma_r, sigma_t, True)
                 self.legs_at = t
                 if raw_box:
                     lo, hi = BOX_SCALE_LIMITS
                     self.box_scale = min(hi, max(lo, (1 - BOX_SCALE_RATE) * self.box_scale
                                                  + BOX_SCALE_RATE * det.range / raw_box))
-            elif det.range is not None and not legs_recent:
+            elif det.range is not None and not legs_recent and self._in_reach(t, det.position(pose)):
                 sigma_r = BOX_RANGE_SIGMA + BOX_RANGE_PER_M * det.range
                 sigma_t = det.range * CAMERA_BEARING_SIGMA
                 used = self._measure(t, pose, det.bearing, det.range, sigma_r, sigma_t, True)
+                placed = self.anchor is None or (self.back_at is not None and self.anchor[0] < self.back_at)
             elif self.started:
                 # A direction says nothing about how far, so hold the range of
                 # the last reading that had one. Otherwise the filter's speed
                 # carries them off along the line of sight (to 12 m on
                 # 2026-12-09: seated behind a desk, feet out of view, no LiDAR).
+                # The same for a box range out of their reach: the box is
+                # round part of them (2026-12-13, see SEEN_AGAIN_S).
                 if self._update_bearing(pose, pose.heading + det.bearing):
                     held = math.hypot(self.fix[0] - pose.x, self.fix[1] - pose.y)
                     self._update_range(pose, held, HOLD_RANGE_SIGMA)
                     used = True
+            if placed:
+                self.anchor = (t, float(self.fix[0]), float(self.fix[1]))
+            if used and self.back_at is not None and t - self.back_at <= SETTLE_S:
+                self._forget_speed()             # a second of box ranges is no measure of speed
 
         other_xy = []
         for s in others:
@@ -324,7 +363,8 @@ class PersonTracker:
             return None
         if used:
             self.seen_at = t
-            self._add_trail(t)
+            if target is not None:       # search retraces camera-confirmed positions only
+                self._add_trail(t)
         seen = self._seen(t)
         if seen:
             self.hidden_by = "none"

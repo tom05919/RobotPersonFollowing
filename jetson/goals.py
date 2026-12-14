@@ -14,7 +14,7 @@ and-search-plan.md. The selector chooses a destination for the controller:
     stop       the search time limit ran out; the page should say so
 
 Hysteresis: leaving `follow` needs the person unseen for LOST_GRACE_S, coming
-back to `follow` from any search mode needs them seen for REACQUIRE_S, and
+back to `follow` from any search mode needs camera sightings over REACQUIRE_S, and
 each mode is held at least MIN_HOLD_S before the next downgrade.
 
 No camera, map code or threads in here: inputs are the shared types from
@@ -22,6 +22,7 @@ jetson/world.py (W0): PersonEstimate, Pose2D, Grid in; Goal out.
 """
 import math
 
+from person import SEEN_S
 from world import Goal, wrap_angle as _wrap
 
 
@@ -70,6 +71,7 @@ class GoalSelector:
     def reset(self):
         self.mode = None
         self.mode_since = None
+        self.last_visual = None   # last camera confirmation, independent of leg updates
         self.seen_since = None
         self.unseen_since = None
         self.lost_at = None        # (t, x, y, heading of travel) when they were last seen
@@ -170,7 +172,7 @@ class GoalSelector:
         self.looks, self.seen_since, self.last_point = None, None, None
         self._set(VIEWPOINT, t)
 
-    def _simple_search(self, robot, t):
+    def _simple_search(self, est, robot, t):
         """Stage 3: go to the last-seen point, face their way, look +-90 deg."""
         _, lx, ly, travel = self.lost_at
         if self.look_here:
@@ -183,6 +185,10 @@ class GoalSelector:
                 near, on = self.look_side * self.NEAR_LOOK_ANGLE, self.look_side * self.ROUND_LOOK_ANGLE
                 turns = (near, on, math.pi, -on, -near)      # one way round, never doubling back
             else:
+                # A fresh leg track can suggest which way to look at the corner.
+                if est.seen:
+                    x, y = est.xy
+                    face = math.atan2(y - robot.y, x - robot.x)
                 turns = (self.LOOK_ANGLE, -self.LOOK_ANGLE)
             self.looks = [face] + [_wrap(face + a) for a in turns]
             self.look_since, self.look_start = None, t
@@ -198,15 +204,18 @@ class GoalSelector:
         return Goal(VIEWPOINT, lx, ly, self.looks[0])
 
     # ---- the step ------------------------------------------------------
-    def update(self, est, robot, t, grid=None):
+    def update(self, est, robot, t, grid=None, *, visual=True):
         """est: PersonEstimate or None (no one clicked). robot: Pose2D.
-        t: seconds, same clock as est.t. Returns a Goal, or None when there
-        is no one to follow."""
+        visual: this update includes the target's camera box. Legs alone
+        can refine a prediction, but cannot confirm who it is."""
         if est is None:
             self.reset()
             return None
 
-        if est.seen:
+        if visual and est.seen:
+            self.last_visual = t
+        seen = est.seen and self.last_visual is not None and t - self.last_visual <= SEEN_S
+        if seen:
             self.unseen_since = None
             if self.seen_since is None:
                 self.seen_since = t
@@ -215,9 +224,10 @@ class GoalSelector:
             if self.unseen_since is None:
                 self.unseen_since = t
 
-        # Seen: follow, with a short wait before trusting a re-acquisition.
-        if est.seen and (self.mode in (None, FOLLOW)
-                         or t - self.seen_since >= self.REACQUIRE_S):
+        # Allow brief dropouts during Follow. Only a fresh camera box
+        # can end search, even when LiDAR keeps the estimate current.
+        if seen and (self.mode in (None, FOLLOW)
+                     or (visual and t - self.seen_since >= self.REACQUIRE_S)):
             if self.mode != FOLLOW:
                 self.lost_at, self.looks, self.looks_done = None, None, False
                 self.look_here, self.last_point = False, None
@@ -230,7 +240,9 @@ class GoalSelector:
                 return self._follow_point(est, robot, t)
             if self.lost_at is None:
                 self._remember_lost(est, t)
-            self._set(PREDICTED, t)
+            # A precise leg track through an occlusion may be a post. Go
+            # to the last camera fix instead of driving after those legs.
+            self._set(TRAIL if est.seen else PREDICTED, t)
 
         if self.mode == STOP:
             return Goal(STOP, robot.x, robot.y, None)
@@ -239,7 +251,7 @@ class GoalSelector:
         if hidden_for >= self.SEARCH_LIMIT_S:
             self._set(STOP, t)
             return Goal(STOP, robot.x, robot.y, None)
-        if self.look_here and est.seen:
+        if self.look_here and seen:
             # A glimpse, not yet REACQUIRE_S of them: stop and face it.
             x, y = est.xy
             return Goal(VIEWPOINT, robot.x, robot.y, math.atan2(y - robot.y, x - robot.x))
@@ -276,7 +288,7 @@ class GoalSelector:
             if pick is not None:
                 x, y, face = pick
                 return Goal(VIEWPOINT, x, y, face)
-        return self._simple_search(robot, t)
+        return self._simple_search(est, robot, t)
 
 
 def _xy(p):
