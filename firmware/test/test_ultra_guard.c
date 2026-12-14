@@ -2,6 +2,7 @@
  * it builds with the Mac's cc:   cd firmware && make test */
 #include <stdio.h>
 #include "ultra_guard.h"
+#include "drive_cmd.h"
 
 static int failures, checks;
 #define CHECK(cond) do { checks++; if (!(cond)) { failures++; \
@@ -14,10 +15,10 @@ static void ticks(int n) { while (n-- > 0) UltraGuard_Tick(); }
 static void test_off_until_first_echo(void)
 {
 	UltraGuard_Reset();
-	CHECK(UltraGuard_Limit(500) == 500);         /* before any tick, too */
+	CHECK(UltraGuard_Limit(ULTRA_FULL_MM_S) == ULTRA_FULL_MM_S);         /* before any tick, too */
 	ticks(100);
 	CHECK(UltraGuard_State() == ULTRA_OFF);
-	CHECK(UltraGuard_Limit(500) == 500);
+	CHECK(UltraGuard_Limit(ULTRA_FULL_MM_S) == ULTRA_FULL_MM_S);
 	CHECK(UltraGuard_DistanceMm() == 0);
 }
 
@@ -33,7 +34,7 @@ static void test_clear_far_away(void)
 	UltraGuard_Reset();
 	echo(1200);
 	CHECK(UltraGuard_State() == ULTRA_CLEAR);
-	CHECK(UltraGuard_Limit(500) == 500);
+	CHECK(UltraGuard_Limit(ULTRA_FULL_MM_S) == ULTRA_FULL_MM_S);
 	CHECK(UltraGuard_Limit(320) == 320);
 }
 
@@ -53,20 +54,34 @@ static void test_stops_forward_when_close(void)
 static void test_slows_in_between(void)
 {
 	UltraGuard_Reset();
-	echo(350);                                   /* halfway from 250 to 450 */
+	echo(350);                                   /* 100 mm past the stop line */
 	CHECK(UltraGuard_State() == ULTRA_SLOWING);
 	CHECK(UltraGuard_CapMmS() == 250);
-	CHECK(UltraGuard_Limit(500) == 250);
+	CHECK(UltraGuard_Limit(ULTRA_FULL_MM_S) == 250);
 	CHECK(UltraGuard_Limit(100) == 100);
 	echo(ULTRA_SLOW_MM);
 	echo(ULTRA_SLOW_MM);
 	CHECK(UltraGuard_State() == ULTRA_CLEAR);
-	CHECK(UltraGuard_CapMmS() == 500);
+	CHECK(UltraGuard_CapMmS() == ULTRA_FULL_MM_S);
+}
+
+/* The top speed went from 500 to 600 mm/s (2026-12-14). The cap at each
+ * distance is what it was, 2.5 mm/s per mm past the stop line, so the robot
+ * brakes no harder for a wall than before; the ramp just runs on to 600. */
+static void test_ramp_is_as_gentle_as_at_500(void)
+{
+	UltraGuard_Reset();
+	CHECK(ULTRA_FULL_MM_S == DRIVE_SPEED_LIMIT);
+	echo(449); echo(449); echo(449);             /* just short of the old full-speed line */
+	CHECK(UltraGuard_State() == ULTRA_SLOWING);
+	CHECK(UltraGuard_CapMmS() == 497);
+	echo(ULTRA_SLOW_MM - 1); echo(ULTRA_SLOW_MM - 1); echo(ULTRA_SLOW_MM - 1);
+	CHECK(UltraGuard_CapMmS() >= ULTRA_FULL_MM_S - 3 && UltraGuard_CapMmS() < ULTRA_FULL_MM_S);
 }
 
 static void test_cap_never_rises_as_it_closes_in(void)
 {
-	int mm, last = 501, ok = 1;
+	int mm, last = ULTRA_FULL_MM_S + 1, ok = 1;
 	UltraGuard_Reset();
 	for (mm = 900; mm >= 100; mm -= 10) {
 		echo(mm);
@@ -112,10 +127,10 @@ static void test_stale_lets_through(void)
 	CHECK(UltraGuard_State() == ULTRA_STOPPED);
 	ticks(1);
 	CHECK(UltraGuard_State() == ULTRA_STALE);
-	CHECK(UltraGuard_Limit(500) == 500);
+	CHECK(UltraGuard_Limit(ULTRA_FULL_MM_S) == ULTRA_FULL_MM_S);
 	echo(200);                                   /* echoes again: stops again */
 	CHECK(UltraGuard_State() == ULTRA_STOPPED);
-	CHECK(UltraGuard_Limit(500) == 0);
+	CHECK(UltraGuard_Limit(ULTRA_FULL_MM_S) == 0);
 }
 
 static void test_several_echoes_between_ticks(void)
@@ -145,6 +160,7 @@ int main(void)
 	test_clear_far_away();
 	test_stops_forward_when_close();
 	test_slows_in_between();
+	test_ramp_is_as_gentle_as_at_500();
 	test_cap_never_rises_as_it_closes_in();
 	test_one_bad_echo_changes_nothing();
 	test_two_close_echoes_stop();

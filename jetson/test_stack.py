@@ -15,11 +15,13 @@ import numpy as np
 import astar
 import fake_scan
 import grid as gridlib
+from follow import FollowController
 from person import Sighting
 from search import FrontierSearch
+import stack
 from stack import Stack, StackConfig, W5FrontierSearch, make_controller
 from test_search import person
-from world import Grid, Pose2D
+from world import MAX_SPEED_MPS, Grid, Pose2D
 
 
 def config(condition, **kw):
@@ -53,6 +55,37 @@ class TestStack(unittest.TestCase):
         self.assertEqual(s.goal.kind, "follow")
         self.assertGreater(cmd.speed_mps, 0.1)
         self.assertTrue(s.estimate.seen)
+
+    def test_speed_limit_slows_the_navigator(self):
+        # The follow page's speed control. 4 m behind, here the navigator drives
+        # (sim/test_stack_sim.py and test_follow_person.py cover direct following).
+        full_stack = Stack(config(5))
+        full = run(full_stack, 3.0, person_xy=(4.0, 0.0))
+        s = Stack(config(5))
+        s.set_speed_limit(0.3)
+        slow = run(s, 3.0, person_xy=(4.0, 0.0))
+        print(f"4 m behind: {full.speed_mps:.2f} m/s as it comes, {slow.speed_mps:.2f} m/s limited to 0.3")
+        self.assertNotIn("direct", full_stack.nav.last)
+        self.assertNotIn("direct", s.nav.last)
+        self.assertGreater(full.speed_mps, 0.45)
+        self.assertLessEqual(slow.speed_mps, 0.3)
+        self.assertGreater(slow.speed_mps, 0.27)
+
+    def test_speed_limit_caps_the_navigator_only_below_its_own_speed(self):
+        s = Stack(config(5))
+        own = s.nav.p.max_speed
+        s.set_speed_limit(0.3)
+        self.assertEqual((s.nav.p.max_speed, s.detour_params.max_speed), (0.3, 0.3))
+        s.set_speed_limit(0.8)
+        self.assertEqual((s.nav.p.max_speed, s.detour_params.max_speed), (own, own))
+        self.assertEqual(s.speed_limit, 0.8)
+        s.set_speed_limit(9.0)
+        self.assertEqual(s.speed_limit, MAX_SPEED_MPS)
+
+    def test_speed_limit_starts_where_it_always_was(self):
+        # Until someone moves the page's speed control, nothing is faster than before.
+        self.assertEqual(Stack(config(5)).speed_limit, FollowController.MAX_SPEED)
+        self.assertEqual(FollowController.MAX_SPEED, 0.5)
 
     def test_leg_range_beats_box_range(self):
         # The box says 2.4 m; the legs say 2.0 m (plus the legs' radius).
@@ -175,9 +208,15 @@ class TestStack(unittest.TestCase):
         self.assertEqual(s.goal.kind, "follow")
         self.assertLess(cmd.speed_mps, before.speed_mps)
         self.assertTrue(s.nav.last["holding"])
-        # Control ticks between frames cannot restore the lock.
-        cmd = s.update(1.16, Pose2D(1.16), 0.16)
-        self.assertLess(cmd.speed_mps, 0.05)
+        # Control ticks between frames cannot restore the lock: it brakes on,
+        # as hard as it may, to a stop. (From 0.5 m/s that took one more tick;
+        # with the speed control turned up it takes more.)
+        again = s.update(1.16, Pose2D(1.16), 0.16)
+        self.assertAlmostEqual(again.speed_mps, max(0.0, cmd.speed_mps - FollowController.BRAKE * 0.16))
+        ticks = math.ceil(again.speed_mps / (FollowController.BRAKE * 0.16))
+        for k in range(2, 2 + ticks):
+            again = s.update(1.0 + 0.16 * k, Pose2D(1.0 + 0.16 * k), 0.16)
+        self.assertEqual(again.speed_mps, 0.0)
 
     def test_legs_under_a_bench_do_not_hold_follow_or_reacquire(self):
         s = Stack(config(5))

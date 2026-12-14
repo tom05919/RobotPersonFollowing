@@ -294,7 +294,9 @@ class Goal:
         return self.x, self.y
 
 
-MAX_SPEED_MPS = 0.5     # the firmware's limits
+MAX_SPEED_MPS = 1.0     # the firmware's limits (0.5 m/s until 2026-12-14): a ceiling for speed
+                        # trials. Follow drives at FollowController.MAX_SPEED until the follow
+                        # page's speed control is turned up
 MAX_TURN_DPS = 120.0
 
 

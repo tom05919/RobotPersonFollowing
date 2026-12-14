@@ -43,7 +43,7 @@ from rmp import DistanceField, Mover, RMPNavigator, limit_speed
 from safety import SafetyGate
 from scan import ScanCleaner
 from search import FrontierSearch
-from world import Command, Goal, wrap_angle
+from world import MAX_SPEED_MPS, Command, Goal, wrap_angle
 
 CONDITIONS = (1, 2, 3, 4, 5)
 LEGS_WAIT_S = 0.12          # a scan's legs wait this long for a camera frame to fuse with
@@ -198,8 +198,20 @@ class Stack:
         self.detour_params = replace(self.nav.p, obs_weight=2.0, detour_face_weight=0.125,
                                      damp_weight=0.15)
         self.direct = FollowController()
+        self.detour_speed = self.nav.p.max_speed    # the navigator's own, whatever speed_limit is
+        self.speed_limit = FollowController.MAX_SPEED
         self.gate = None
         self.reset()
+
+    def set_speed_limit(self, mps):
+        """The fastest the stack asks for from now on, m/s (the follow page's
+        speed control). Following someone in sight with the way clear goes up
+        to the firmware's limit; detours, trail and search goals never above
+        the navigator's own speed, which its weights were tuned at."""
+        self.speed_limit = min(mps, MAX_SPEED_MPS)
+        self.direct.MAX_SPEED = min(mps, FollowController.MAX_SPEED)    # condition 1
+        for params in (self.nav.p, self.detour_params):
+            params.max_speed = min(mps, self.detour_speed)
 
     # ------------------------------------------------------------ state
 
@@ -506,6 +518,7 @@ class Stack:
             target = Target(math.degrees(math.atan2(y, x)), math.hypot(x, y))
             self.direct.FOLLOW_DISTANCE = self.selector.FOLLOW_DISTANCE
             self.direct.MAX_TURN = FOLLOW_TURN_DPS
+            self.direct.MAX_SPEED = self.speed_limit
             self.direct.speed = self.nav.speed
             speed, turn = self.direct.update(target, dt)
             self.nav.speed, self.nav.omega = speed, math.radians(turn)

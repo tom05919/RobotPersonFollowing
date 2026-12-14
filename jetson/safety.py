@@ -59,7 +59,7 @@ class Watchdog:
 
 
 def lidar_speed_caps(points, keep_out=(), half_width=0.11, margin=0.05,
-                     front=0.10, rear=0.10, stop_gap=0.20, slow_gap=0.60,
+                     front=0.10, rear=0.10, stop_gap=0.20, slow_gap=1.00,
                      max_speed=MAX_SPEED_MPS, keep_out_radius=0.30):
     """Speed caps from the obstacles in the robot's path.
 

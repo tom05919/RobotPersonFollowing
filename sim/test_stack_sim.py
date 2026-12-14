@@ -20,6 +20,7 @@ import run_scenes as rs                       # noqa: E402
 import tune_rmp                               # noqa: E402
 from sim_lidar import HIT_FLOOR, HIT_WALL     # noqa: E402
 from sim_world import SCENES                  # noqa: E402
+from follow import FollowController         # noqa: E402
 from goals import GoalSelector               # noqa: E402
 from stack import ScanCleaner, make_controller, sim_config   # noqa: E402
 
@@ -67,6 +68,25 @@ class TestStackInScenes(unittest.TestCase):
                 # It turned to find them: it never left the spot to do it.
                 moved = max(math.hypot(p.x, p.y) for p in world.poses if p.t < 8.0)
                 self.assertLess(moved, 0.3)
+
+    @patch("sim_world.CAMERA_FPS", crowd.FPS)
+    def test_keeps_up_with_a_slow_walk(self):
+        # At the 0.5 m/s limit it held 0.48 and they drew away 7 cm every
+        # second: 3.8 m ahead after 30 s. The gap it settles at is the follow
+        # distance plus their speed over FollowController.SPEED_GAIN.
+        # (The page's speed control, turned up from where it starts.)
+        ctrl = make_controller(5)
+        ctrl.stack.set_speed_limit(0.6)
+        world, _ = crowd.drive(crowd.walk_away_scene(), 0, ctrl)
+        settled = GoalSelector.FOLLOW_DISTANCE + crowd.WALK_AWAY_SPEED / FollowController.SPEED_GAIN
+        gap = gap_to_person(world)
+        speed = (world.poses[-1].x - world.poses[-2001].x) / 10.0
+        print(f"walk-away at {crowd.WALK_AWAY_SPEED} m/s: gap {gap:.2f} m after {world.t:.0f} s "
+              f"(settles at {settled:.2f}), robot's last 10 s at {speed:.2f} m/s")
+        self.assertFalse(world.fallen())
+        self.assertEqual(world.contacts, 0)
+        self.assertLess(gap, settled + 0.3)
+        self.assertGreater(speed, crowd.WALK_AWAY_SPEED - 0.03)
 
     def test_chair_reached_without_touching(self):
         summary, world = rs.run(SCENES["chair"], controller=make_controller(3))

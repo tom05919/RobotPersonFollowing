@@ -48,7 +48,7 @@ OLD_COLUMNS = (15, 18, 19)    # column counts of older firmware, still accepted
 # ultra_state values: what the firmware does to the Jetson's forward speed.
 ULTRA_STATES = ("off", "clear", "slowing", "stopped", "stale")
 STATE_VELOCITY = 14
-SPEED_LIMIT_MM_S = 500    # firmware clamps to these too (DRIVE_SPEED_LIMIT, DRIVE_TURN_LIMIT)
+SPEED_LIMIT_MM_S = 1000   # firmware clamps to these too (DRIVE_SPEED_LIMIT, DRIVE_TURN_LIMIT)
 TURN_LIMIT_DPS = 120
 BAUD = 230400
 CH340 = (0x1A86, (0x7522, 0x7523))   # the board's USB chip

@@ -3,7 +3,7 @@
 together; sim/test_drive_cmd.py runs the C file against this one."""
 
 DRIVE_TIMEOUT_TICKS = 60           # 0.3 s of 5 ms ticks
-DRIVE_SPEED_LIMIT = 500            # mm/s
+DRIVE_SPEED_LIMIT = 1000           # mm/s
 DRIVE_TURN_LIMIT = 120             # deg/s
 DRIVE_TURN_PUSH_LIMIT = 850        # the spin keys' push
 DRIVE_MM_S_TO_COUNTS = 0.0627      # encoder counts per tick, both wheels, per mm/s

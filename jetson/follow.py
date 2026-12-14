@@ -23,7 +23,8 @@ class FollowController:
     SPEED_GAIN = 0.9        # m/s per metre of gap error
     BRAKE_LOOKAHEAD_S = 0.8 # allow time for the balancing chassis to slow
     RANGE_FILTER_S = 0.35   # smooth the frame-to-frame change in estimated distance
-    MAX_SPEED = 0.5         # m/s, the firmware's limit too
+    MAX_SPEED = 0.5         # m/s, and the navigator's (rmp.py). The stack's copy goes faster
+                            #   only when the follow page's speed control is turned up
     MAX_REVERSE = 0.2       # m/s backing away from someone too close
     MAX_TURN = 120.0        # deg/s, the firmware's limit
     ACCEL = 0.6             # m/s per second: speeds up no faster than this

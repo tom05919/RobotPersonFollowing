@@ -49,6 +49,19 @@ def pass_scene(side=-1):
                  [Route(path, speed=PASS_SPEED, start=2)], room(-4, -3, 4, 3))
 
 
+WALK_AWAY_SPEED = 0.55   # m/s: more than the robot held at its 0.5 m/s limit (0.48), less than
+                         #   it holds at 0.6 (0.58). A slow walk; people stroll at 1.0 to 1.4
+
+
+def walk_away_scene(speed=WALK_AWAY_SPEED, seconds=30):
+    """The target walks straight away down an open hall at a steady pace: can
+    the robot keep up? (The robot, 2026-12-13: asking for its limit in 23 to 43%
+    of frames, with the person 1.3 to 2.5 m ahead.)"""
+    return Scene("walk-away", "the target walks straight away at a steady pace", seconds,
+                 [Route([(1.5, 0.0), (1.5 + speed * seconds, 0.0)], speed=speed, start=1)],
+                 room(-2, -3, 3 + speed * seconds, 3), range_noise=0.05, bearing_noise=math.radians(1))
+
+
 def turn_scene():
     """Reconstruction of the Dec 13 U-turn. The camera loses the target
     behind shelving while the scanner can still see underneath it."""
