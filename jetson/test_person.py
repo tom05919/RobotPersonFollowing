@@ -305,5 +305,127 @@ class TestTracker(unittest.TestCase):
         self.assertGreater(len(est.trail), 10)
 
 
+# The robot, 2026-12-13 (main 7a1877f): they walked behind an office chair and
+# a desk about 2 m off, unseen for 2.3 s. Then a sliver of them showed for
+# 0.8 s, and the box round it gave these ranges (m). The last good range
+# before the gap was 1.5-1.7 m.
+FOLLOWED_AT = 1.6
+UNSEEN_S = 2.3
+SLIVER_RANGES = (3.7, 4.1, 4.9, 4.7, 4.8, 5.1, 5.2, 6.5)
+LOST_S = 20.0
+
+
+def followed_then_unseen(tr, pose, xy=(FOLLOWED_AT, 0.0), followed_s=3.0, unseen_s=UNSEEN_S):
+    """Follow someone standing at xy by their legs, then lose them. Returns the time."""
+    t = 0.0
+    for k in range(round(followed_s / DT)):
+        t = k * DT
+        tr.update(t, pose, sighting_of(pose, xy), legs=[leg(*pose.to_robot(xy))])
+    for _ in range(round(unseen_s / DT) - 1):
+        t += DT
+        tr.update(t, pose, None, legs=[])
+    return t
+
+
+class TestSeenAgain(unittest.TestCase):
+    def test_a_sliver_of_them_seen_again_does_not_run_away(self):
+        """On the robot the filter read the jump from 1.6 to 3.7 m and the
+        rise to 6.5 m as running away: 9 m out when the box went, 66 m out
+        23 s later, and the trail's end (the trail goal) on a point 8.9 m off."""
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        t = followed_then_unseen(tr, pose)
+        seen = []
+        for r in SLIVER_RANGES:
+            t += DT
+            est = tr.update(t, pose, Sighting(0.0, r, 2, 0.9), legs=[])     # back with a new number
+            self.assertTrue(est.seen)
+            seen.append(math.hypot(*est.xy))
+        speed_when_lost = est.speed
+        for _ in range(round(LOST_S / DT)):
+            t += DT
+            est = tr.update(t, pose, None, legs=[])
+        end = math.hypot(*est.xy)
+        trail_end = math.hypot(est.trail[-1][1], est.trail[-1][2])
+        said = (f"seen again at {[round(r, 2) for r in seen]} m, {speed_when_lost:.2f} m/s when lost, "
+                f"trail ends {trail_end:.2f} m out, {end:.1f} m out after {LOST_S:.0f} s unseen")
+        print("\n  " + said)
+        # The first range may be right: someone can walk 2.1 m in 2.4 s. The
+        # rise after it, 2.8 m in 0.7 s, is not walking.
+        self.assertLess(max(seen), SLIVER_RANGES[0] + 0.3, said)
+        self.assertLess(speed_when_lost, 0.3, said)
+        self.assertLess(trail_end, SLIVER_RANGES[0] + 0.3, said)
+        self.assertLess(end, SLIVER_RANGES[0] + 0.5, said)
+
+    def test_the_jump_when_seen_again_is_not_their_speed(self):
+        # Where they went while unseen isn't known, so where they turn up
+        # says nothing about how fast they are going now.
+        for what, sighting, legs in (
+                ("legs", Sighting(0.0, 3.7, 2, 0.9), [leg(3.7, 0.0)]),
+                ("box", Sighting(0.0, 3.7, 2, 0.9), []),
+                ("direction alone", Sighting(math.radians(30.0), None, 2, 0.9), [])):
+            tr, pose = PersonTracker(), Pose2D(0.0)
+            t = followed_then_unseen(tr, pose)
+            est = tr.update(t + DT, pose, sighting, legs=legs)
+            said = f"{what}: {math.hypot(*est.xy):.2f} m at {est.speed:.2f} m/s"
+            print("\n  " + said)
+            self.assertTrue(est.seen, said)
+            self.assertLess(est.speed, 0.05, said)
+        self.assertAlmostEqual(math.degrees(math.atan2(est.xy[1], est.xy[0])), 30.0, delta=3.0)
+
+    def test_the_first_second_seen_again_teaches_no_speed(self):
+        # A slower rise than the robot's, 2 m/s: some of these ranges are
+        # within a runner's reach and are taken. Eight box ranges in 0.8 s
+        # still don't measure a speed (each is good to about 0.7 m out here).
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        t = followed_then_unseen(tr, pose)
+        for r in (3.7, 3.9, 4.2, 4.4, 4.5, 4.7, 4.9, 5.1):
+            t += DT
+            est = tr.update(t, pose, Sighting(0.0, r, 2, 0.9), legs=[])
+        when_lost, speed = math.hypot(*est.xy), est.speed
+        for _ in range(round(LOST_S / DT)):
+            t += DT
+            est = tr.update(t, pose, None, legs=[])
+        said = f"{when_lost:.2f} m at {speed:.2f} m/s when lost, {math.hypot(*est.xy):.1f} m after {LOST_S:.0f} s"
+        print("\n  " + said)
+        self.assertGreater(when_lost, 3.7, said)        # the ranges are taken ...
+        self.assertLess(when_lost, 5.1, said)
+        self.assertLess(speed, 0.05, said)              # ... as where they are, not how fast
+        self.assertAlmostEqual(math.hypot(*est.xy), when_lost, delta=0.1, msg=said)
+
+    def test_a_box_range_out_of_reach_keeps_only_the_bearing(self):
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        for k in range(10):                          # their legs place them at 2 m
+            tr.update(k * DT, pose, sighting_of(pose, (2.0, 0.0)), legs=[leg(2.0, 0.0)])
+        for k in range(10, 21):                      # legs hidden; the box agrees
+            tr.update(k * DT, pose, Sighting(0.0, 2.0, 1, 0.9), legs=[])
+        for k in range(21, 26):                      # 5 m further in 1.2-1.6 s: faster than MAX_SPEED
+            est = tr.update(k * DT, pose, Sighting(math.radians(5.0), 7.0, 1, 0.9), legs=[])
+        said = f"{math.hypot(*est.xy):.2f} m at {math.degrees(math.atan2(est.xy[1], est.xy[0])):.1f} deg"
+        print("\n  " + said)
+        self.assertTrue(est.seen, said)
+        self.assertLess(math.hypot(*est.xy), 2.3, said)
+        self.assertGreater(math.degrees(math.atan2(est.xy[1], est.xy[0])), 3.0, said)
+
+    def test_a_brisk_walker_seen_by_the_box_alone_is_still_followed(self):
+        """The reach is MAX_SPEED, not a walking speed: with 1.5 m/s the box
+        ranges of someone walking off at 1.4 m/s were mostly thrown away and
+        the estimate fell 0.8 m behind, and at 1.8 m/s it never caught up."""
+        for gap in (False, True):
+            for speed in (1.4, 1.8):
+                lags = []
+                for seed in range(20):
+                    rng = np.random.default_rng(seed)
+                    tr, pose = PersonTracker(), Pose2D(0.0)
+                    t = followed_then_unseen(tr, pose, (2.0, 0.0), 1.0, UNSEEN_S if gap else DT)
+                    for k in range(1, 41):               # 4 s walking straight off, legs hidden
+                        r = 2.0 + speed * k * DT
+                        est = tr.update(t + k * DT, pose, Sighting(0.0, r * (1 + rng.normal(0, 0.15)), 1, 0.9),
+                                        legs=[])
+                    lags.append(r - math.hypot(*est.xy))
+                said = f"seen again {gap}, {speed} m/s: {np.mean(lags):.2f} m behind after 4 s"
+                print("\n  " + said)
+                self.assertLess(abs(np.mean(lags)), 0.6, said)
+
+
 if __name__ == "__main__":
     unittest.main()
