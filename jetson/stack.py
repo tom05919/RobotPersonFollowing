@@ -43,7 +43,7 @@ from rmp import DistanceField, Mover, RMPNavigator, limit_speed
 from safety import SafetyGate
 from scan import ScanCleaner
 from search import FrontierSearch
-from world import Command, Goal, wrap_angle
+from world import MAX_SPEED_MPS, Command, Goal, wrap_angle
 
 CONDITIONS = (1, 2, 3, 4, 5)
 LEGS_WAIT_S = 0.12          # a scan's legs wait this long for a camera frame to fuse with
@@ -59,6 +59,9 @@ HOLD_CLEARANCE = 0.20       # m: the hold point keeps this far from walls (body 
 HOLD_SETTLE = 0.10          # m: within this of the hold point, turn on the spot; farther, drive there
 HOLD_TURN_GAIN = 2.0        # rad/s per rad off the look direction, holding at a search spot
 FOLLOW_TURN_DPS = 60.0      # trial cap: 12 deg during the measured 0.20 s picture-to-command delay
+FOLLOW_SPEED = MAX_SPEED_MPS  # m/s, following someone in sight with the way clear: the firmware's
+                            # limit. Detours and searches keep the navigator's own (rmp max_speed),
+                            # which its weights were tuned at
 DIRECT_CLEARANCE = 0.25     # m from the centre line, including the chassis and a margin
 DETOUR_MARGIN = 0.10        # m extra to leave avoidance, so one noisy cell can't flip modes
 LOSS_MARGIN = 0.10          # m beyond the gap, 0.20 s of picture delay at 0.5 m/s
@@ -505,6 +508,7 @@ class Stack:
             target = Target(math.degrees(math.atan2(y, x)), math.hypot(x, y))
             self.direct.FOLLOW_DISTANCE = self.selector.FOLLOW_DISTANCE
             self.direct.MAX_TURN = FOLLOW_TURN_DPS
+            self.direct.MAX_SPEED = FOLLOW_SPEED
             self.direct.speed = self.nav.speed
             speed, turn = self.direct.update(target, dt)
             self.nav.speed, self.nav.omega = speed, math.radians(turn)

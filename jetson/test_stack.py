@@ -15,6 +15,7 @@ import numpy as np
 import astar
 import fake_scan
 import grid as gridlib
+from follow import FollowController
 from person import Sighting
 from search import FrontierSearch
 from stack import Stack, StackConfig, W5FrontierSearch, make_controller
@@ -175,9 +176,15 @@ class TestStack(unittest.TestCase):
         self.assertEqual(s.goal.kind, "follow")
         self.assertLess(cmd.speed_mps, before.speed_mps)
         self.assertTrue(s.nav.last["holding"])
-        # Control ticks between frames cannot restore the lock.
-        cmd = s.update(1.16, Pose2D(1.16), 0.16)
-        self.assertLess(cmd.speed_mps, 0.05)
+        # Control ticks between frames cannot restore the lock: it brakes on,
+        # as hard as it may, to a stop. (From 0.5 m/s that took one more tick;
+        # from stack.FOLLOW_SPEED it takes two.)
+        again = s.update(1.16, Pose2D(1.16), 0.16)
+        self.assertAlmostEqual(again.speed_mps, max(0.0, cmd.speed_mps - FollowController.BRAKE * 0.16))
+        ticks = math.ceil(again.speed_mps / (FollowController.BRAKE * 0.16))
+        for k in range(2, 2 + ticks):
+            again = s.update(1.0 + 0.16 * k, Pose2D(1.0 + 0.16 * k), 0.16)
+        self.assertEqual(again.speed_mps, 0.0)
 
     def test_loss_just_beyond_gap_does_not_accelerate_on_a_prediction(self):
         s = Stack(config(5))

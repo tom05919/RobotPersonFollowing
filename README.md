@@ -401,7 +401,7 @@ Open the saved `.jsonl` file with `jetson/topdown_replay.py`.
 With following off, **Clear map** starts a fresh grid from the next scan.
 
 The firmware takes `$V,<speed mm/s>,<turn deg/s>#` (forward and left
-positive, up to 500 mm/s and 120 deg/s) in Standard mode, and stops by
+positive, up to 600 mm/s and 120 deg/s) in Standard mode, and stops by
 itself 0.3 s after the last one: send at least every 0.1 s. A Bluetooth key
 press while the Jetson drives latches the robot until the Jetson's commands
 pause for 0.3 s; `python3 tools/drive.py --estop` is a stop button (space)
@@ -420,7 +420,7 @@ stand-in with `jetson/follow.py`.
 | `APP/PID/pid_control.c` | `Balance_PD` (upright), `Velocity_PI` (speed), `Turn_PD` (steering) and their gains |
 | `BSP/Bluetooth/app_bluetooth.c` | `deal_bluetooth` (Bluetooth) and `deal_usb` (cable) collect `$...#` packets, each in its own buffer; `Protocol` parses key packets into movement commands / PID updates |
 | `APP/drive_cmd.c` | The Jetson's `$V,<speed mm/s>,<turn deg/s>#` command: drive state 14, 0.3 s timeout, stop latch, turn-rate loop. No HAL: `make test` runs `test/test_drive_cmd.c` on the Mac; `sim/drive_cmd.py` is its copy |
-| `APP/ultra_guard.c` | The ultrasonic stop: slows the Jetson's forward speed from 45 cm and stops it at 25 cm. No HAL, `make test` covers it; bench test in `docs/2026-12-02-ultrasonic-stop-bench-test.md` |
+| `APP/ultra_guard.c` | The ultrasonic stop: slows the Jetson's forward speed from 49 cm and stops it at 25 cm. No HAL, `make test` covers it; bench test in `docs/2026-12-02-ultrasonic-stop-bench-test.md` |
 | `BSP/myenum.h` | Movement states (`enRUN`, `enBACK`, …) and mode list |
 | `APP/mode/app_mode.c` | Mode selection menu and per-mode gains |
 | `BSP/Usart1/bsp_usart.c` | USART1 = the USB-C port (230400 baud; flashing still uses 115200): drive commands in, telemetry out (the Jetson's commands arrive here) |

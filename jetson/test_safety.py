@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from safety import SafetyGate, SearchTimer, Watchdog, lidar_speed_caps   # noqa: E402
-from world import Command, Scan                                          # noqa: E402
+from world import MAX_SPEED_MPS, Command, Scan                           # noqa: E402
 
 
 def wall_ahead(x, width=1.0, n=21):
@@ -53,22 +53,32 @@ class TestWatchdog(unittest.TestCase):
 class TestLidarCaps(unittest.TestCase):
     def test_clear_corridor_is_full_speed(self):
         fwd, rev, fgap, rgap = lidar_speed_caps(np.zeros((0, 2)))
-        self.assertEqual((fwd, rev), (0.5, 0.5))
+        self.assertEqual((fwd, rev), (MAX_SPEED_MPS, MAX_SPEED_MPS))
         self.assertEqual((fgap, rgap), (math.inf, math.inf))
 
     def test_far_wall_is_full_speed(self):
         fwd, _, fgap, _ = lidar_speed_caps(wall_ahead(2.0))
-        self.assertEqual(fwd, 0.5)
+        self.assertEqual(fwd, MAX_SPEED_MPS)
         self.assertAlmostEqual(fgap, 1.9)
 
     def test_close_wall_stops_forward_not_reverse(self):
         fwd, rev, _, _ = lidar_speed_caps(wall_ahead(0.25))      # 0.15 m past the front
         self.assertEqual(fwd, 0.0)
-        self.assertEqual(rev, 0.5)
+        self.assertEqual(rev, MAX_SPEED_MPS)
 
     def test_slows_in_between(self):
-        fwd, _, _, _ = lidar_speed_caps(wall_ahead(0.10 + 0.40))  # gap 0.4: halfway
+        fwd, _, _, _ = lidar_speed_caps(wall_ahead(0.10 + 0.40))  # gap 0.4
         self.assertAlmostEqual(fwd, 0.25)
+
+    def test_slow_down_is_as_gentle_as_at_half_a_metre_a_second(self):
+        """The limit went from 0.5 to 0.6 m/s (2026-12-14). The cap at each gap
+        is what it was (1.25 m/s per m past the stop gap), so it brakes no
+        harder for a wall; the ramp just runs on to the new limit."""
+        for gap, was in ((0.30, 0.125), (0.50, 0.375), (0.59, 0.4875)):
+            self.assertAlmostEqual(lidar_speed_caps(wall_ahead(0.10 + gap))[0], was, msg=gap)
+        self.assertLess(lidar_speed_caps(wall_ahead(0.10 + 0.66))[0], MAX_SPEED_MPS)
+        self.assertEqual(lidar_speed_caps(wall_ahead(0.10 + 0.70))[0], MAX_SPEED_MPS)
+        self.assertEqual(MAX_SPEED_MPS, 0.6)
 
     def test_cap_never_rises_as_it_closes_in(self):
         caps = [lidar_speed_caps(wall_ahead(x))[0] for x in np.arange(1.5, 0.1, -0.02)]
@@ -77,7 +87,7 @@ class TestLidarCaps(unittest.TestCase):
 
     def test_things_beside_the_corridor_dont_count(self):
         side = np.array([[0.3, 0.25], [0.3, -0.25], [0.0, 0.2]])   # a door frame it fits through
-        self.assertEqual(lidar_speed_caps(side)[0], 0.5)
+        self.assertEqual(lidar_speed_caps(side)[0], MAX_SPEED_MPS)
 
     def test_wall_behind_limits_reverse(self):
         _, rev, _, rgap = lidar_speed_caps(wall_ahead(-0.25))
@@ -86,12 +96,12 @@ class TestLidarCaps(unittest.TestCase):
 
     def test_nan_points_ignored(self):
         p = np.array([[np.nan, 0.0], [0.2, np.nan]])
-        self.assertEqual(lidar_speed_caps(p)[0], 0.5)
+        self.assertEqual(lidar_speed_caps(p)[0], MAX_SPEED_MPS)
 
     def test_followed_person_skips_the_slow_down_not_the_stop(self):
         legs = np.array([[0.55, 0.08], [0.55, -0.08]])            # gap 0.45: would slow
-        self.assertLess(lidar_speed_caps(legs)[0], 0.5)
-        self.assertEqual(lidar_speed_caps(legs, keep_out=[(0.6, 0.0)])[0], 0.5)
+        self.assertLess(lidar_speed_caps(legs)[0], MAX_SPEED_MPS)
+        self.assertEqual(lidar_speed_caps(legs, keep_out=[(0.6, 0.0)])[0], MAX_SPEED_MPS)
         close = np.array([[0.25, 0.08], [0.25, -0.08]])           # gap 0.15: stop anyway
         self.assertEqual(lidar_speed_caps(close, keep_out=[(0.3, 0.0)])[0], 0.0)
 

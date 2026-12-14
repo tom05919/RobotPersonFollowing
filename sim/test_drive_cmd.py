@@ -14,7 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "sim"))
-from drive_cmd import DriveCmd, NO_CHANGE, ENTER, EXIT   # noqa: E402
+from drive_cmd import (DRIVE_SPEED_LIMIT, DRIVE_TURN_LIMIT, DriveCmd,   # noqa: E402
+                       NO_CHANGE, ENTER, EXIT)
 
 
 def load_c():
@@ -71,7 +72,7 @@ class TestParity(unittest.TestCase):
         for step in range(20000):
             roll = rng.random()
             if roll < 0.08:
-                s, t = rng.randint(-500, 500), rng.randint(-120, 120)
+                s, t = rng.randint(-DRIVE_SPEED_LIMIT, DRIVE_SPEED_LIMIT), rng.randint(-DRIVE_TURN_LIMIT, DRIVE_TURN_LIMIT)
                 c.DriveCmd_PostVelocity(s, t)
                 py.post_velocity(s, t)
             elif roll < 0.09:

@@ -146,7 +146,7 @@ class TestGoalAndCommand(unittest.TestCase):
             Goal("wander", 0.0, 0.0)
 
     def test_command(self):
-        self.assertEqual(Command(0.9, -200.0).clamped(), Command(0.5, -120.0))
+        self.assertEqual(Command(0.9, -200.0).clamped(), Command(0.6, -120.0))
         self.assertAlmostEqual(Command.from_si(0.2, math.pi / 2).turn_dps, 90.0)
         self.assertEqual(Command.stop(), Command(0.0, 0.0))
 
