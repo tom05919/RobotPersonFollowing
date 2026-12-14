@@ -241,6 +241,23 @@ class TestSimpleSearch(unittest.TestCase):
 
 
 class TestReacquire(unittest.TestCase):
+    def test_lidar_can_aim_the_search_but_cannot_end_it(self):
+        # In the Dec 13 log, 0.4 s of legs alone cancelled a planned route.
+        s = GoalSelector()
+        trail = [(0, 2, 0)]
+        s.update(est(0, 2, 0, trail=trail), Pose(), 0)
+        for t in (0.4, 0.8):
+            s.update(est(t, 2, 0, seen=False, trail=trail), Pose(), t, visual=False)
+        self.assertEqual(s.mode, "predicted")
+        for k in range(9, 35):
+            t = k * DT
+            g = s.update(est(t, 2, -1, trail=trail), Pose(), t, visual=False)
+            self.assertNotEqual(g.kind, "follow")
+        self.assertEqual((g.kind, g.xy), ("trail", (2, 0)))
+        g = s.update(est(4, 2, -1, trail=trail), Pose(x=2), 4, visual=False)
+        self.assertEqual(g.kind, "viewpoint")
+        self.assertAlmostEqual(g.face, -math.pi / 2)
+
     def test_needs_steady_sighting_before_following_again(self):
         s = GoalSelector()
         s.update(est(0.0, 2, 0), Pose(), 0.0)

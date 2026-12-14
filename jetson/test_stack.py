@@ -179,6 +179,36 @@ class TestStack(unittest.TestCase):
         cmd = s.update(1.16, Pose2D(1.16), 0.16)
         self.assertLess(cmd.speed_mps, 0.05)
 
+    def test_legs_under_a_bench_do_not_hold_follow_or_reacquire(self):
+        s = Stack(config(5))
+        run(s, 1.0, person_xy=(2.6, 0))
+        last = s.estimate.xy
+
+        def step(k, visible=False):
+            t = k / 10
+            pose = Pose2D(t)
+            y = min(0.6, (k - 10) * 0.04)
+            s.on_scan(fake_scan.scan(circles=fake_scan.person(2.6, y), t0=t - 0.1),
+                      pose_at=lambda _: pose)
+            box = Sighting(math.atan2(y, 2.6), math.hypot(2.6, y)) if visible else None
+            s.update(t, pose, 0.1, frame=True, target=box)
+
+        for k in range(10, 30):
+            step(k)
+        self.assertTrue(s.estimate.seen)          # the filter still tracks the legs
+        self.assertGreater(s.estimate.xy[1], 0.4)
+        self.assertEqual(s.goal.kind, "trail")
+        self.assertLess(math.dist(s.goal.xy, last), 0.12)
+        self.assertIsNotNone(s.route)
+        self.assertGreater(s.command.speed_mps, 0.1)
+        step(30, visible=True)
+        for k in range(31, 41):
+            step(k)
+            self.assertNotEqual(s.goal.kind, "follow")
+        for k in range(41, 47):
+            step(k, visible=True)
+        self.assertEqual(s.goal.kind, "follow")
+
     def test_loss_just_beyond_gap_does_not_accelerate_on_a_prediction(self):
         s = Stack(config(5))
         s.update(0, Pose2D(0), 0.16, frame=True, target=Sighting(0.0, 1.23))

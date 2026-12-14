@@ -68,6 +68,7 @@ EXTRA = {s.name: s for s in [
              sw.OPEN_ROOM, looks=("Male_Adult_01", "Male_Adult_01")),
 ]}
 EXTRA.update((s.name, s) for s in crowd.scenes())
+EXTRA["u-turn"] = crowd.turn_scene()
 block = EXTRA["crowd-block"]
 EXTRA["slalom"] = replace(block, name="slalom", about="a second obstacle just beyond the post",
                           seconds=17, parts=block.parts + sw.chair(2.9, -0.28))

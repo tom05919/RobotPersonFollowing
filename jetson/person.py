@@ -363,7 +363,8 @@ class PersonTracker:
             return None
         if used:
             self.seen_at = t
-            self._add_trail(t)
+            if target is not None:       # search retraces camera-confirmed positions only
+                self._add_trail(t)
         seen = self._seen(t)
         if seen:
             self.hidden_by = "none"
