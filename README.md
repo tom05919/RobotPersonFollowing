@@ -373,7 +373,7 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
 | `jetson/odometry.py` | `Odometry`: pose (x, y, heading, pitch) from the telemetry's encoders and turn gyro; `pose_at(t)` for deskewing scans |
 | `jetson/square_test.py` | Drives a 2 m square by odometry; how far from the start it really ends is the odometry's error (`--sim` for the sim) |
-| `jetson/follow_person.py` | Click a person in the browser to follow them. The page's Top speed slider sets the fastest Follow drives, up to the code's limit; the firmware clamps at its own. The default is direct following. `--controller stack --condition 2-5` runs the stack. `--record` saves each session to `runs/`, `--record-world` the top-down view every frame. The frame log in `logs/` times each step (`ms_*` columns); `send_age_ms` estimates picture age when the stack sends a command. YOLO runs as one fp16 CUDA graph (`--no-graph` for Ultralytics' own way). The tracker's camera-motion step, the LiDAR scan and the page's picture each run in a thread beside the loop, and the app asks the kernel to keep the CPU clock up (`cpu_clock.py`) |
+| `jetson/follow_person.py` | Click a person in the browser to follow them. The page's Top speed slider sets the fastest Follow drives: it starts at 0.5 m/s and goes up to the code's 1.0 m/s ceiling; the firmware clamps at its own. The default is direct following. `--controller stack --condition 2-5` runs the stack. `--record` saves each session to `runs/`, `--record-world` the top-down view every frame. The frame log in `logs/` times each step (`ms_*` columns); `send_age_ms` estimates picture age when the stack sends a command. YOLO runs as one fp16 CUDA graph (`--no-graph` for Ultralytics' own way). The tracker's camera-motion step, the LiDAR scan and the page's picture each run in a thread beside the loop, and the app asks the kernel to keep the CPU clock up (`cpu_clock.py`) |
 | `jetson/cuda_graph.py` | Runs a network as one CUDA graph: one launch from the CPU instead of one per layer. YOLO's forward pass on the Jetson: 33 ms to 6 ms, same boxes. Used by `follow_person.py` and `appearance.py` |
 | `jetson/cpu_clock.py` | Keeps the CPU clock up for a program's threads without root (a utilization clamp). The Jetson's governor otherwise drops the clock from 1.34 to 0.73 GHz when the loop's work is spread over threads. Used by `follow_person.py` (`docs/2026-12-12-frame-rate.md`) |
 | `jetson/loop_timing.py` | Where each frame's time went, from a follow log: loop rate and each step's ms for Follow off and for driving, and the frames later than the firmware's 0.3 s command timeout (`docs/2026-12-12-frame-rate.md`) |
@@ -402,7 +402,7 @@ Open the saved `.jsonl` file with `jetson/topdown_replay.py`.
 With following off, **Clear map** starts a fresh grid from the next scan.
 
 The firmware takes `$V,<speed mm/s>,<turn deg/s>#` (forward and left
-positive, up to 600 mm/s and 120 deg/s) in Standard mode, and stops by
+positive, up to 1000 mm/s and 120 deg/s) in Standard mode, and stops by
 itself 0.3 s after the last one: send at least every 0.1 s. A Bluetooth key
 press while the Jetson drives latches the robot until the Jetson's commands
 pause for 0.3 s; `python3 tools/drive.py --estop` is a stop button (space)
@@ -421,7 +421,7 @@ stand-in with `jetson/follow.py`.
 | `APP/PID/pid_control.c` | `Balance_PD` (upright), `Velocity_PI` (speed), `Turn_PD` (steering) and their gains |
 | `BSP/Bluetooth/app_bluetooth.c` | `deal_bluetooth` (Bluetooth) and `deal_usb` (cable) collect `$...#` packets, each in its own buffer; `Protocol` parses key packets into movement commands / PID updates |
 | `APP/drive_cmd.c` | The Jetson's `$V,<speed mm/s>,<turn deg/s>#` command: drive state 14, 0.3 s timeout, stop latch, turn-rate loop. No HAL: `make test` runs `test/test_drive_cmd.c` on the Mac; `sim/drive_cmd.py` is its copy |
-| `APP/ultra_guard.c` | The ultrasonic stop: slows the Jetson's forward speed from 49 cm and stops it at 25 cm. No HAL, `make test` covers it; bench test in `docs/2026-12-02-ultrasonic-stop-bench-test.md` |
+| `APP/ultra_guard.c` | The ultrasonic stop: slows the Jetson's forward speed from 65 cm and stops it at 25 cm. No HAL, `make test` covers it; bench test in `docs/2026-12-02-ultrasonic-stop-bench-test.md` |
 | `BSP/myenum.h` | Movement states (`enRUN`, `enBACK`, …) and mode list |
 | `APP/mode/app_mode.c` | Mode selection menu and per-mode gains |
 | `BSP/Usart1/bsp_usart.c` | USART1 = the USB-C port (230400 baud; flashing still uses 115200): drive commands in, telemetry out (the Jetson's commands arrive here) |

@@ -74,7 +74,9 @@ class TestStackInScenes(unittest.TestCase):
         # At the 0.5 m/s limit it held 0.48 and they drew away 7 cm every
         # second: 3.8 m ahead after 30 s. The gap it settles at is the follow
         # distance plus their speed over FollowController.SPEED_GAIN.
+        # (The page's speed control, turned up from where it starts.)
         ctrl = make_controller(5)
+        ctrl.stack.set_speed_limit(0.6)
         world, _ = crowd.drive(crowd.walk_away_scene(), 0, ctrl)
         settled = GoalSelector.FOLLOW_DISTANCE + crowd.WALK_AWAY_SPEED / FollowController.SPEED_GAIN
         gap = gap_to_person(world)

@@ -756,9 +756,6 @@ class TestStackFollower(unittest.TestCase):
             self.frame([PERSON])
 
     def test_speed_control_caps_the_stack(self):
-        low, high = self.app.status()["speed_limit_range"]
-        self.assertEqual(high, follow_person.FOLLOW_SPEED)
-        self.assertEqual(self.app.status()["speed_limit"], high)
         self.app.set_speed(0.3)
         self.follow()
         for _ in range(20):
@@ -767,6 +764,29 @@ class TestStackFollower(unittest.TestCase):
         print(f"stack limited to 0.3 m/s, person 2.3 m away: top speed sent {max(speeds):.2f} m/s")
         self.assertEqual(self.app.stack.nav.last, {"direct": True})
         self.assertAlmostEqual(max(speeds), 0.3)
+
+    def top_speed_sent(self):
+        self.follow()
+        for _ in range(30):
+            self.frame([PERSON])
+        self.assertEqual(self.app.stack.nav.last, {"direct": True})
+        return max(s for s, _ in self.robot.sent)
+
+    def test_speed_control_untouched_is_the_old_limit(self):
+        low, high = self.app.status()["speed_limit_range"]
+        print(f"speed control with the stack: {low} to {high} m/s, starts at {self.app.status()['speed_limit']}")
+        self.assertEqual(high, follow_person.MAX_SPEED_MPS)
+        self.assertEqual(self.app.status()["speed_limit"], follow_person.FollowController.MAX_SPEED)
+        top = self.top_speed_sent()
+        print(f"untouched, person 2.3 m away: top speed sent {top:.2f} m/s")
+        self.assertAlmostEqual(top, follow_person.FollowController.MAX_SPEED)
+
+    def test_speed_control_turned_up_goes_past_the_old_limit(self):
+        self.assertEqual(self.app.set_speed(0.8), {"speed_limit": 0.8})
+        top = self.top_speed_sent()
+        print(f"turned up to 0.8 m/s, person 2.3 m away: top speed sent {top:.2f} m/s")
+        self.assertGreater(top, follow_person.FollowController.MAX_SPEED + 0.05)
+        self.assertLessEqual(top, 0.8)
 
     def test_a_turn_is_handed_to_the_stack_once(self):
         taken = []

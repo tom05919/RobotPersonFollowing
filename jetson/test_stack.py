@@ -21,7 +21,7 @@ from search import FrontierSearch
 import stack
 from stack import Stack, StackConfig, W5FrontierSearch, make_controller
 from test_search import person
-from world import Grid, Pose2D
+from world import MAX_SPEED_MPS, Grid, Pose2D
 
 
 def config(condition, **kw):
@@ -76,10 +76,16 @@ class TestStack(unittest.TestCase):
         own = s.nav.p.max_speed
         s.set_speed_limit(0.3)
         self.assertEqual((s.nav.p.max_speed, s.detour_params.max_speed), (0.3, 0.3))
-        s.set_speed_limit(stack.FOLLOW_SPEED)
+        s.set_speed_limit(0.8)
         self.assertEqual((s.nav.p.max_speed, s.detour_params.max_speed), (own, own))
+        self.assertEqual(s.speed_limit, 0.8)
         s.set_speed_limit(9.0)
-        self.assertEqual(s.speed_limit, stack.FOLLOW_SPEED)
+        self.assertEqual(s.speed_limit, MAX_SPEED_MPS)
+
+    def test_speed_limit_starts_where_it_always_was(self):
+        # Until someone moves the page's speed control, nothing is faster than before.
+        self.assertEqual(Stack(config(5)).speed_limit, FollowController.MAX_SPEED)
+        self.assertEqual(FollowController.MAX_SPEED, 0.5)
 
     def test_leg_range_beats_box_range(self):
         # The box says 2.4 m; the legs say 2.0 m (plus the legs' radius).
@@ -204,7 +210,7 @@ class TestStack(unittest.TestCase):
         self.assertTrue(s.nav.last["holding"])
         # Control ticks between frames cannot restore the lock: it brakes on,
         # as hard as it may, to a stop. (From 0.5 m/s that took one more tick;
-        # from stack.FOLLOW_SPEED it takes two.)
+        # with the speed control turned up it takes more.)
         again = s.update(1.16, Pose2D(1.16), 0.16)
         self.assertAlmostEqual(again.speed_mps, max(0.0, cmd.speed_mps - FollowController.BRAKE * 0.16))
         ticks = math.ceil(again.speed_mps / (FollowController.BRAKE * 0.16))

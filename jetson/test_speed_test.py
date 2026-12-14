@@ -64,11 +64,14 @@ class TestVerdict(unittest.TestCase):
             self.assertIn(word, run.problems()[0])
 
     def test_stop_limit_is_where_the_lidar_gate_starts_to_slow(self):
-        # A robot that needs more than this to stop from full speed is still
-        # moving when it reaches something the gate first slowed it for.
-        slow_gap = inspect.signature(safety.lidar_speed_caps).parameters["slow_gap"].default
-        print(f"lidar slow_gap {slow_gap} m, speed test's stop limit {speed_test.STOP_OK_M} m")
-        self.assertEqual(speed_test.STOP_OK_M, slow_gap)
+        # A robot that needs more than this to stop from the fastest speed tested
+        # is still moving when it reaches something the gate first slowed it for.
+        gate = inspect.signature(safety.lidar_speed_caps).parameters
+        stop_gap, slow_gap, top = (gate[k].default for k in ("stop_gap", "slow_gap", "max_speed"))
+        slows_from = stop_gap + max(speed_test.SPEEDS) * (slow_gap - stop_gap) / top
+        print(f"the lidar gate slows {max(speed_test.SPEEDS)} m/s from a gap of {slows_from:.2f} m; "
+              f"speed test's stop limit {speed_test.STOP_OK_M} m")
+        self.assertAlmostEqual(speed_test.STOP_OK_M, slows_from)
 
     def test_firmware_that_clamped_the_command_is_named(self):
         run = replace(GOOD, cmd_mm_s=500, speed=0.48)

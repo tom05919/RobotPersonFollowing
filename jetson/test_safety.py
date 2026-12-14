@@ -71,14 +71,16 @@ class TestLidarCaps(unittest.TestCase):
         self.assertAlmostEqual(fwd, 0.25)
 
     def test_slow_down_is_as_gentle_as_at_half_a_metre_a_second(self):
-        """The limit went from 0.5 to 0.6 m/s (2026-12-14). The cap at each gap
-        is what it was (1.25 m/s per m past the stop gap), so it brakes no
-        harder for a wall; the ramp just runs on to the new limit."""
-        for gap, was in ((0.30, 0.125), (0.50, 0.375), (0.59, 0.4875)):
+        """The ceiling went from 0.5 to 1.0 m/s for speed trials (2026-12-14).
+        The cap at each gap is what it was (1.25 m/s per m past the stop gap),
+        so it brakes no harder for a wall and a robot kept to 0.5 m/s is
+        slowed exactly where it was; the ramp just runs on to the new ceiling."""
+        for gap, was in ((0.30, 0.125), (0.50, 0.375), (0.59, 0.4875), (0.60, 0.5)):
             self.assertAlmostEqual(lidar_speed_caps(wall_ahead(0.10 + gap))[0], was, msg=gap)
-        self.assertLess(lidar_speed_caps(wall_ahead(0.10 + 0.66))[0], MAX_SPEED_MPS)
-        self.assertEqual(lidar_speed_caps(wall_ahead(0.10 + 0.70))[0], MAX_SPEED_MPS)
-        self.assertEqual(MAX_SPEED_MPS, 0.6)
+        self.assertAlmostEqual(lidar_speed_caps(wall_ahead(0.10 + 0.84))[0], 0.8)
+        self.assertLess(lidar_speed_caps(wall_ahead(0.10 + 0.98))[0], MAX_SPEED_MPS)
+        self.assertEqual(lidar_speed_caps(wall_ahead(0.10 + 1.02))[0], MAX_SPEED_MPS)
+        self.assertEqual(MAX_SPEED_MPS, 1.0)
 
     def test_cap_never_rises_as_it_closes_in(self):
         caps = [lidar_speed_caps(wall_ahead(x))[0] for x in np.arange(1.5, 0.1, -0.02)]

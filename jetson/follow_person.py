@@ -22,10 +22,10 @@ the page stops polling /status. With Follow off nothing is sent (the firmware
 holds still 0.3 s after the last command).
 
 The page's "Top speed" slider (POST /speed) sets the fastest Follow asks for,
-from SPEED_LIMIT_MIN up to what the code allows: stack.FOLLOW_SPEED with the
-stack, FollowController.MAX_SPEED without. It starts at the top after every
-restart. The robot's firmware has its own limit (DRIVE_SPEED_LIMIT) and
-clamps anything above it.
+from SPEED_LIMIT_MIN up to what the code allows: world.MAX_SPEED_MPS with the
+stack, FollowController.MAX_SPEED without. It starts at
+FollowController.MAX_SPEED after every restart. The robot's firmware has its
+own limit (DRIVE_SPEED_LIMIT) and clamps anything above it.
 
 Two controllers:
     --controller direct     today's FollowController on the camera's box (default)
@@ -75,10 +75,10 @@ from record_run import tracked_boxes
 from rmp import limit_speed
 from run_files import FrameSaver, RunWriter
 from goals import GoalSelector
-from stack import FOLLOW_SPEED, Stack, StackConfig
+from stack import Stack, StackConfig
 from appearance import OSNet
 from target_lock import TargetLock, whole_people
-from world import Command, Pose2D, wrap_angle
+from world import MAX_SPEED_MPS, Command, Pose2D, wrap_angle
 
 HERE = Path(__file__).resolve().parent
 MODELS = HERE.parent / "models"            # ~/carlab/models on the Jetson
@@ -275,8 +275,8 @@ class Follower:
                 gate_limits={"scan": 0.35, "telemetry": 0.10}))
         self.feed = topdown.Feed(record_to=getattr(args, "topdown_log", None))
         # The page's speed control: the fastest Follow asks for.
-        self.speed_limit_max = FOLLOW_SPEED if self.stack is not None else FollowController.MAX_SPEED
-        self.speed_limit = self.speed_limit_max
+        self.speed_limit_max = MAX_SPEED_MPS if self.stack is not None else FollowController.MAX_SPEED
+        self.speed_limit = FollowController.MAX_SPEED
 
     # --- robot link -----------------------------------------------------
 

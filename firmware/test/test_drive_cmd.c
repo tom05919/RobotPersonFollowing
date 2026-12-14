@@ -42,7 +42,7 @@ static void test_parse_clamps(void)
 	int s = 0, t = 0;
 	CHECK(DriveCmd_Parse("$V,99999,-999#", &s, &t) == 1);
 	CHECK(s == DRIVE_SPEED_LIMIT && t == -DRIVE_TURN_LIMIT);
-	CHECK(DRIVE_SPEED_LIMIT == 600);                         /* 500 until 2026-12-14 */
+	CHECK(DRIVE_SPEED_LIMIT == 1000);                        /* the ceiling for speed trials; 500 until 2026-12-14 */
 	CHECK(DriveCmd_Parse("$V,-9999999999,9999999999#", &s, &t) == 1);   /* no overflow */
 	CHECK(s == -DRIVE_SPEED_LIMIT && t == DRIVE_TURN_LIMIT);
 }

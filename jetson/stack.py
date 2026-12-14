@@ -59,9 +59,6 @@ HOLD_CLEARANCE = 0.20       # m: the hold point keeps this far from walls (body 
 HOLD_SETTLE = 0.10          # m: within this of the hold point, turn on the spot; farther, drive there
 HOLD_TURN_GAIN = 2.0        # rad/s per rad off the look direction, holding at a search spot
 FOLLOW_TURN_DPS = 60.0      # trial cap: 12 deg during the measured 0.20 s picture-to-command delay
-FOLLOW_SPEED = MAX_SPEED_MPS  # m/s, following someone in sight with the way clear: the firmware's
-                            # limit. Detours and searches keep the navigator's own (rmp max_speed),
-                            # which its weights were tuned at
 DIRECT_CLEARANCE = 0.25     # m from the centre line, including the chassis and a margin
 DETOUR_MARGIN = 0.10        # m extra to leave avoidance, so one noisy cell can't flip modes
 LOSS_MARGIN = 0.10          # m beyond the gap, 0.20 s of picture delay at 0.5 m/s
@@ -202,15 +199,16 @@ class Stack:
                                      damp_weight=0.15)
         self.direct = FollowController()
         self.detour_speed = self.nav.p.max_speed    # the navigator's own, whatever speed_limit is
-        self.speed_limit = FOLLOW_SPEED
+        self.speed_limit = FollowController.MAX_SPEED
         self.gate = None
         self.reset()
 
     def set_speed_limit(self, mps):
         """The fastest the stack asks for from now on, m/s (the follow page's
-        speed control). Following someone in sight goes up to FOLLOW_SPEED;
-        the navigator never above its own speed."""
-        self.speed_limit = min(mps, FOLLOW_SPEED)
+        speed control). Following someone in sight with the way clear goes up
+        to the firmware's limit; detours, trail and search goals never above
+        the navigator's own speed, which its weights were tuned at."""
+        self.speed_limit = min(mps, MAX_SPEED_MPS)
         self.direct.MAX_SPEED = min(mps, FollowController.MAX_SPEED)    # condition 1
         for params in (self.nav.p, self.detour_params):
             params.max_speed = min(mps, self.detour_speed)
