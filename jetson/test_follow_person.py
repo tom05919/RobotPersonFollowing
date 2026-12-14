@@ -138,6 +138,14 @@ class TestFollower(unittest.TestCase):
             self.app.set_speed(float("nan"))
         self.assertEqual(self.app.status()["speed_limit"], low)
 
+    def test_speed_control_moves_in_hundredths(self):
+        # 0.05 m/s steps were too coarse to find where the robot stops coping.
+        self.assertEqual(self.app.set_speed(0.37), {"speed_limit": 0.37})
+        page = follow_person.PAGE.read_text()
+        slider = page[page.index('id="speed"') - 40:page.index('id="speed"') + 60]
+        print(f"the page's slider: {slider.strip()}")
+        self.assertIn('step="0.01"', slider)
+
     def test_speed_control_over_http(self):
         server = follow_person.ThreadingHTTPServer(("127.0.0.1", 0), follow_person.make_handler(self.app))
         threading.Thread(target=server.serve_forever, daemon=True).start()

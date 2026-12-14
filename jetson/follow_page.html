@@ -18,7 +18,7 @@
   #status { font-family: ui-monospace, monospace; font-size: 13px; text-align: center; }
   #msg { color: #f0b400; min-height: 1.4em; }
   #speed-box { display: flex; gap: 8px; align-items: center; }
-  #speed { width: 140px; }
+  #speed { width: min(280px, 60vw); }    /* 0.01 m/s a step: room to land on one */
   #speed-value { font-family: ui-monospace, monospace; font-size: 13px; min-width: 4.5em; }
   #views { display: flex; gap: 8px; align-items: center; justify-content: center; flex-wrap: wrap;
            max-width: 100%; }
@@ -36,7 +36,7 @@
   <button id="stop">Stop (space)</button>
   <button id="clear">Clear selection</button>
   <label id="speed-box" title="The fastest Follow drives. The robot's firmware has its own limit.">Top speed
-    <input type="range" id="speed" step="0.05" disabled>
+    <input type="range" id="speed" step="0.01" disabled>
     <span id="speed-value">-</span>
   </label>
   <span id="msg">Click a person to select them.</span>
