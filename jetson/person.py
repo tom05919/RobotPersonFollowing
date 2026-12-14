@@ -52,7 +52,8 @@ GATE = 9.21              # chi-square, 2 dof, 99%: a reading this unlikely isn't
 RESET_GATE = 50.0        # ... unless the camera says it is: past this, start again from the reading
 FUSE_BEARING = math.radians(4.0)   # camera bearing to leg cluster: within this ...
 FUSE_HALF_WIDTH = 0.30   # m, ... plus the angle this subtends (the box centre is their torso)
-FUSE_RANGE_FACTOR = 2.0  # with a box range, a cluster more than this many times nearer or further isn't them
+FUSE_RANGE_FACTOR = 1.5  # with a box range, a cluster more than this many times nearer or further isn't them
+                         # (was 2: on 2026-12-14 a table edge 1.45x nearer, in front of them, gave their range)
 WALL_FUSE_SIGMAS = 1.0   # a cluster on mapped wall gives their range only within this many box-range
                          # sigmas: on 2026-12-14 a table edge 1.3 m in front of them did, while the
                          # table hid their legs from the LiDAR

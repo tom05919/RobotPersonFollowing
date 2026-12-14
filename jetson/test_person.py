@@ -88,15 +88,19 @@ class Walk:
 class TestTracker(unittest.TestCase):
     def test_range_from_legs_within_10cm(self):
         # The pass check: 0.5 to 4 m, camera bearing + leg range, walls behind.
+        # A box range more than 1.5x off (FUSE_RANGE_FACTOR) leaves their
+        # legs out of that frame: with 15% box noise, now and then.
         rng = np.random.default_rng(1)
         for d in (0.5, 1.0, 2.0, 3.0, 4.0):
             tr = PersonTracker()
             pose = Pose2D(0.0)
+            from_legs = 0
             for k in range(20):
                 xy = (d, 0.3 * math.sin(k * 0.2))
                 est = tr.update(k * DT, pose, sighting_of(pose, xy, 0.15, rng),
                                 legs=legs_seen(pose, [xy], room(6.0), seed=k))
-                self.assertEqual(tr.detection.range_source, "legs")
+                from_legs += tr.detection.range_source == "legs"
+            self.assertGreaterEqual(from_legs, 18, d)
             self.assertLess(math.hypot(est.xy[0] - xy[0], est.xy[1] - xy[1]), 0.10, d)
 
     def test_furniture_in_front_of_them_does_not_give_their_range(self):
@@ -115,6 +119,17 @@ class TestTracker(unittest.TestCase):
             est = tr.update(k * DT, pose, seen, legs=[], wall_legs=[edge])
             self.assertNotEqual(tr.detection.range_source, "legs", k)
         self.assertGreater(math.hypot(*est.xy), 2.8)
+
+    def test_a_cluster_well_in_front_of_the_camera_range_is_not_them(self):
+        # The same table edge counted as open floor (its centre on no mapped
+        # cell). Logged at 210.42 s: the camera 3.55 m, the edge 2.24 m. (At
+        # 210.24 s it was 3.40 m against 2.35 m, 1.45x: only the learned box
+        # scale, 1.04 then, took it past 1.5x.)
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        seen = Sighting(0.2, 3.55, 1, 0.9)
+        edge = leg(2.24 * math.cos(0.2), 2.24 * math.sin(0.2))
+        tr.update(0.0, pose, seen, legs=[edge])
+        self.assertEqual(tr.detection.range_source, "box")
 
     def test_their_legs_on_a_mapped_wall_still_give_their_range(self):
         # Standing against a wall long enough to be mapped into it: the
