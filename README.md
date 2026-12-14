@@ -367,6 +367,7 @@ Jetson Orin Nano Super (JetPack 7.2) on the robot. From the Mac: `ssh jetson`
 | `jetson/link.py` | `RobotLink`: send `drive(m/s, deg/s)` over the USB cable, read telemetry (`latest`). Also the telemetry column list |
 | `jetson/follow.py` | Follow controller: person's bearing + distance -> speed + turn rate |
 | `jetson/step_test.py` | Speed/turn steps, asked vs measured, after a gyro-sign check (`--sim` for the sim) |
+| `jetson/speed_test.py` | Holds 0.5, 0.55 and 0.6 m/s for 5 s each: how near the speed loop's integral, the pick-up cut-out and the stopping distance are to their limits. For after a new speed limit is flashed (`--sim` for the sim) |
 | `jetson/safety.py` | `SafetyGate`: last check before a command is sent; stops on stale telemetry, scans or camera, LiDAR stop zone, search time limit |
 | `jetson/ultra_bench.py` | Bench test for the firmware's ultrasonic stop: streams one `$V` command and prints the ultrasonic reading and stop state |
 | `jetson/live_seg.py` | Live YOLO segmentation to a browser, or `--window` on the Jetson's monitor |
