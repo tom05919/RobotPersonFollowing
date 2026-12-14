@@ -245,7 +245,7 @@ class TestStack(unittest.TestCase):
         s.selector.searcher = Fixed()
         s.update(0.0, Pose2D(0.0), 0.16, frame=True, target=Sighting(-0.7, 0.8))
         last = s.estimate.xy
-        heading, looked_from_here = 0.0, 0
+        heading, turned = 0.0, 0.0
         for k in range(1, 100):
             t = k * 0.16
             pose = Pose2D(t, heading=heading)
@@ -255,8 +255,9 @@ class TestStack(unittest.TestCase):
             if s.goal.xy != (0.0, 0.0):
                 break
             self.assertEqual(cmd.speed_mps, 0.0)
-            heading, looked_from_here = s.goal.face, looked_from_here + 1      # it turns to each look
-        self.assertGreater(looked_from_here * 0.16, 6 * s.selector.LOOK_DWELL_S)
+            step = math.radians(cmd.turn_dps) * 0.16      # it turns as commanded
+            heading, turned = heading + step, turned + abs(step)
+        self.assertGreaterEqual(turned, 2 * math.pi - 0.1)   # all the way round before it drives
         self.assertEqual((s.goal.kind, s.goal.xy), ("viewpoint", (2.0, 0.0)))
         for k in range(k + 1, k + 8):
             t = k * 0.16

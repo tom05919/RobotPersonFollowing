@@ -163,11 +163,12 @@ class GoalSelector:
     ARRIVE_RADIUS = 0.3        # m: a goal counts as reached inside this
     LOOK_ANGLE = math.radians(90)   # simple search looks this far each side ...
     NEAR_LOOK_ANGLE = math.radians(35)   # keep the last bearing inside the nominal 100 deg camera view
-    ROUND_LOOK_ANGLE = math.radians(120)  # lost up close: then on round, at this and half a turn, so
-                                          # the 100 deg view has passed over the whole circle
     SIDE_MIN_ANGLE = math.radians(10)     # their last bearing this far off the heading tells which
                                           # edge of the picture they left by (robot, 2026-12-13)
     LOOK_DWELL_S = 1.0              # ... holding each look this long
+    SPIN_LEAD = math.radians(90)    # lost up close: after the first look, turn round in one go. The
+                                    # look leads the heading by this, so the stack turns at its 60 deg/s
+                                    # cap (HOLD_TURN_GAIN 2 x 1.57 rad) and stops for whoever it sees
     LOOK_TIMEOUT_S = 3.0            # ... and skipping a look it can't turn to in this long
     # A look at LiDAR legs ends when the camera has answered for them. Their
     # bearing counts once it is NEAR_LOOK_ANGLE inside the picture (15 deg
@@ -205,6 +206,7 @@ class GoalSelector:
         self.look_start = None     # when the current look was asked for
         self.looks_done = False
         self.look_here = False     # lost within the gap: look all the way round before any search
+        self.spin = None           # (last heading, turned so far) while turning round
         self.pass_look = None
         self.pairs = []
         self.pair_stamp = -math.inf
@@ -350,8 +352,18 @@ class GoalSelector:
         self.look_side = -1 if _wrap(face - robot.heading) <= -self.SIDE_MIN_ANGLE else 1
         self.look_here = True
         self.pass_look = _PassLook(self.last_visual if self.last_visual is not None else t, est.xy)
-        self.looks, self.seen_since, self.last_point = None, None, None
+        self.looks, self.seen_since, self.last_point, self.spin = None, None, None, None
         self._set(VIEWPOINT, t)
+
+    def _spin(self, robot, x, y):
+        """Turn round once from where the first look ended, toward look_side."""
+        last, turned = self.spin
+        turned += self.look_side * _wrap(robot.heading - last)
+        self.spin = (robot.heading, turned)
+        if turned >= 2 * math.pi:
+            self.looks_done = True
+            return Goal(VIEWPOINT, x, y, robot.heading)
+        return Goal(VIEWPOINT, x, y, _wrap(robot.heading + self.look_side * self.SPIN_LEAD))
 
     def _simple_search(self, est, robot, t):
         """Stage 3: go to the last-seen point, face their way, look +-90 deg."""
@@ -371,8 +383,7 @@ class GoalSelector:
             return Goal(VIEWPOINT, lx, ly, face)
         if self.looks is None:
             if self.look_here:
-                near, on = self.look_side * self.NEAR_LOOK_ANGLE, self.look_side * self.ROUND_LOOK_ANGLE
-                turns = (near, on, math.pi, -on, -near)      # one way round, never doubling back
+                turns = ()          # then one continuous turn round (_spin)
             else:
                 # A fresh leg track can suggest which way to look at the corner.
                 if est.seen:
@@ -381,6 +392,8 @@ class GoalSelector:
                 turns = (self.LOOK_ANGLE, -self.LOOK_ANGLE)
             self.looks = [face] + [_wrap(face + a) for a in turns]
             self.look_since, self.look_start = None, t
+        if self.spin is not None:
+            return self._spin(robot, lx, ly)
         if self.look_since is None and abs(_wrap(robot.heading - self.looks[0])) < math.radians(15):
             self.look_since = t
         looked = self.look_since is not None and t - self.look_since >= self.LOOK_DWELL_S
@@ -397,6 +410,9 @@ class GoalSelector:
             if len(self.looks) > 1:
                 self.looks.pop(0)
                 self.look_since, self.look_start = None, t
+            elif self.look_here:
+                self.spin = (robot.heading, 0.0)
+                return self._spin(robot, lx, ly)
             else:
                 self.looks_done = True
         return Goal(VIEWPOINT, lx, ly, self.looks[0])
@@ -433,7 +449,7 @@ class GoalSelector:
                      or (visual and t - self.seen_since >= self.REACQUIRE_S)):
             if self.mode != FOLLOW:
                 self.pass_look = None
-                self.lost_at, self.looks, self.looks_done = None, None, False
+                self.lost_at, self.looks, self.looks_done, self.spin = None, None, False, None
                 self.look_here, self.last_point = False, None
             self._set(FOLLOW, t)
             self._remember_lost(est, t)        # kept fresh while seen

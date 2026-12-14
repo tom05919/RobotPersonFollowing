@@ -148,20 +148,29 @@ class TestHidden(unittest.TestCase):
 
 def close_loss(est_xy, seconds, **selector):
     """Lose them up close with the robot at the origin facing +x, then turn
-    (instantly) to each look the selector asks for. Returns the selector, the
-    goals cycle by cycle, and the looks in order (degrees, repeats dropped)."""
+    to each look the selector asks for as the stack does: at 2 rad/s per rad
+    off it (HOLD_TURN_GAIN), at most 60 deg/s (FOLLOW_TURN_DPS), in 20 ms
+    steps. Returns the selector, the goals step by step, and the headings
+    (rad) after each step."""
     s = GoalSelector(**selector)
     robot = Pose()
     s.lose_nearby(est(0, *est_xy), robot, 0)
-    goals, looks = [], []
-    for k in range(round(seconds / DT)):
-        t = k * DT
+    goals, headings = [], []
+    for k in range(round(seconds / 0.02)):
+        t = k * 0.02
         g = s.update(est(t, *est_xy, seen=False), robot, t, grid=object())
-        robot.heading = g.face
+        if g.face is not None and g.xy == (robot.x, robot.y):
+            turn = max(-math.radians(60), min(math.radians(60), 2.0 * wrap_angle(g.face - robot.heading)))
+            robot.heading = wrap_angle(robot.heading + turn * 0.02)
         goals.append(g)
-        if not looks or looks[-1] != round(math.degrees(g.face)):
-            looks.append(round(math.degrees(g.face)))
-    return s, goals, looks
+        headings.append(robot.heading)
+    return s, goals, headings
+
+
+def spin_start(goals, headings):
+    """Step where the turn after the first look starts: the goal leads the heading."""
+    return next(i for i, (g, h) in enumerate(zip(goals, headings))
+                if abs(wrap_angle(g.face - h)) > math.radians(45))
 
 
 class TestCloseLoss(unittest.TestCase):
@@ -199,15 +208,18 @@ class TestCloseLoss(unittest.TestCase):
         s.update(hidden, robot, 3.6, visual=False)
         for k in range(36, 48):
             s.observe_pairs(k / 10, [post, (0, -0.5), (0, 1.0)])
-        # Both remaining pairs are now stationary. Continue the full sweep.
-        self.assertAlmostEqual(s.update(hidden, robot, 4.7, visual=False).face,
-                               math.pi / 2 + s.NEAR_LOOK_ANGLE)
+        # Both remaining pairs are now stationary. The full turn goes on round.
+        face = s.update(hidden, robot, 4.7, visual=False).face
+        self.assertAlmostEqual(wrap_angle(face - (math.pi / 2 + s.SPIN_LEAD)), 0.0)
 
-    def test_first_looks_keep_the_last_bearing_in_the_camera(self):
-        s, goals, looks = close_loss((1.23, 0), 2.0)
-        self.assertEqual(len(looks), 2)
-        self.assertLess(max(map(abs, looks)), 50)
-        self.assertGreater(max(map(abs, looks)), 0)
+    def test_first_look_holds_their_last_bearing_before_turning_round(self):
+        for bearing in (0.0, math.radians(20), math.radians(-40)):
+            s, goals, headings = close_loss((math.cos(bearing), math.sin(bearing)), 3.0)
+            i = spin_start(goals, headings)
+            for g in goals[:i]:
+                self.assertAlmostEqual(g.face, bearing)
+            held = [k for k in range(i) if abs(wrap_angle(headings[k] - bearing)) < math.radians(15)]
+            self.assertGreaterEqual((i - held[0]) * 0.02, GoalSelector.LOOK_DWELL_S - 0.02)
 
     def test_only_unique_moving_pairs_can_redirect_a_close_search(self):
         s = GoalSelector()
@@ -232,32 +244,43 @@ class TestCloseLoss(unittest.TestCase):
         robot.heading = math.atan2(0.5, -0.2)
         self.assertAlmostEqual(look(0.7, (-0.2, 0.5)), robot.heading)
         look(1.1)
-        self.assertGreater(look(2.1, (-0.2, 0.5)), robot.heading)  # resumed sweep
+        self.assertGreater(wrap_angle(look(2.1, (-0.2, 0.5)) - robot.heading), 0)  # turning on round
         self.assertEqual(s.update(hidden, robot, 30.1, visual=False).kind, "stop")
 
-    def test_looks_first_to_the_side_their_box_left(self):
+    def test_turns_round_toward_the_side_their_box_left(self):
         for side in (1, -1):
             bearing = side * math.radians(20)
-            s, goals, looks = close_loss((math.cos(bearing), math.sin(bearing)), 2.0)
-            self.assertEqual(looks, [side * 20, side * 55], f"side {side}")
+            s, goals, headings = close_loss((math.cos(bearing), math.sin(bearing)), 3.0)
+            i = spin_start(goals, headings)
+            self.assertGreater(side * wrap_angle(headings[i + 10] - headings[i]), 0, f"side {side}")
 
-    def test_looks_all_the_way_round_without_driving(self):
-        s, goals, looks = close_loss((1.0, 0), 12.0)
-        for g in goals:
-            self.assertEqual((g.kind, g.xy), ("viewpoint", (0.0, 0.0)))
-        half_view = geometry.HFOV_DEG / 2
-        for bearing in range(-180, 180, 5):
-            off = min(abs((bearing - look + 180) % 360 - 180) for look in looks)
-            self.assertLessEqual(off, half_view, f"{bearing} deg never in the picture: looks {looks}")
-        self.assertTrue(s.looks_done)
+    def test_turns_all_the_way_round_without_stopping_or_driving(self):
+        # One continuous turn at the 60 deg/s cap: every direction spends
+        # at least 0.5 s (several frames, enough for the lock) well inside
+        # the picture, and the whole turn takes about 6 s, not the 12 s of
+        # six held looks.
+        for side, bearing in ((1, 0.3), (-1, -0.3)):
+            s, goals, headings = close_loss((math.cos(bearing), math.sin(bearing)), 12.0)
+            for g in goals:
+                self.assertEqual((g.kind, g.xy), ("viewpoint", (0.0, 0.0)))
+            i = spin_start(goals, headings)
+            done = next(k for k in range(i, len(goals)) if s.looks_done and k > i
+                        and abs(wrap_angle(goals[k].face - headings[k])) < 1e-6)
+            self.assertLessEqual((done - i) * 0.02, 2 * math.pi / math.radians(60) + 0.5)
+            for b in range(-180, 180, 5):
+                inside = sum(abs(wrap_angle(math.radians(b) - h)) <= GoalSelector.NEAR_LOOK_ANGLE
+                             for h in headings[:done])
+                self.assertGreaterEqual(inside * 0.02, 0.5, f"side {side}: {b} deg")
+            self.assertTrue(s.looks_done)
 
     def test_hands_over_to_the_frontier_search_after_the_full_turn(self):
         class Fixed:
             def choose(self, grid, est_, robot, t, lost):
                 return (5.0, 1.0, 0.3)
-        s, goals, looks = close_loss((1.0, 0), 12.0, searcher=Fixed())
+        s, goals, headings = close_loss((1.0, 0), 12.0, searcher=Fixed())
         away = next(i for i, g in enumerate(goals) if g.xy != (0.0, 0.0))
-        self.assertEqual(len({round(math.degrees(g.face)) for g in goals[:away]}), 6)
+        turned = sum(abs(wrap_angle(b - a)) for a, b in zip(headings[:away], headings[1:away]))
+        self.assertGreaterEqual(turned, 2 * math.pi - 0.05)
         for g in goals[away:]:
             self.assertEqual((g.kind, g.x, g.y, g.face), ("viewpoint", 5.0, 1.0, 0.3))
 
@@ -265,20 +288,36 @@ class TestCloseLoss(unittest.TestCase):
         class Fixed:
             def choose(self, grid, est_, robot, t, lost):
                 return (5.0, 1.0, 0.3)
-        s, goals, looks = close_loss((1.0, 0), 12.0, searcher=Fixed())
+        s, goals, headings = close_loss((1.0, 0), 12.0, searcher=Fixed())
         robot = Pose(x=1.0, y=0.2)
         g = s.update(est(12.0, 1.0, 2.2), robot, 12.0, grid=object())
         self.assertEqual((g.kind, g.xy), ("viewpoint", (1.0, 0.2)))
         self.assertAlmostEqual(g.face, math.pi / 2)
 
     def test_turns_one_way_round(self):
-        # No doubling back over what it has already seen: each look is less
-        # than half a turn on from the last, the same way every time.
+        # No doubling back over what it has already seen.
         for side in (1, -1):
             bearing = side * math.radians(20)
-            s, goals, looks = close_loss((math.cos(bearing), math.sin(bearing)), 12.0)
-            steps = [(b - a + 180) % 360 - 180 for a, b in zip(looks, looks[1:])]
-            self.assertTrue(all(side * step > 0 for step in steps), f"side {side}: looks {looks}")
+            s, goals, headings = close_loss((math.cos(bearing), math.sin(bearing)), 12.0)
+            i = spin_start(goals, headings)
+            steps = [wrap_angle(b - a) for a, b in zip(headings[i:], headings[i + 1:])]
+            self.assertTrue(all(side * step >= -1e-9 for step in steps), f"side {side}")
+
+    def test_the_turn_finds_them_wherever_they_stand(self):
+        # Their legs gone (blind wedge, or out of range), they stand still
+        # somewhere round the robot. Frames at 16 and 6.25 Hz, 20% of their
+        # boxes missed, the lock taking six of them: the turn passes over
+        # them and it follows them again.
+        for fps in (16, 6.25):
+            for b, xy in ring(range(-180, 180, 30)):
+                missed = []
+                for seed in range(10):
+                    s, _ = leg_look(fps, lambda t: None, lambda t: (*xy, True),
+                                    lock_frames=GoalSelector.OTHER_FRAMES, miss=0.2, seed=seed, seconds=10)
+                    if s.mode != "follow":
+                        missed.append(seed)
+                with self.subTest(fps=fps, at=b):
+                    self.assertEqual(missed, [])
 
 
 TURN = math.radians(60)        # rad/s: the stack's turn cap while it looks round (FOLLOW_TURN_DPS)
