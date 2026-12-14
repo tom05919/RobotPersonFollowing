@@ -185,7 +185,7 @@ class GoalSelector:
     TRAIL_SPAN = 0.4           # m of trail that gives their heading at loss
     TRAIL_JUMP_SPEED = 2.5     # m/s: a trail step faster than this is a bad estimate, not walking
     TURN_DISAGREE = math.radians(45)  # trail vs filter heading: past this, trust the trail
-    SEARCH_LIMIT_S = 30.0      # from losing them to giving up
+    SEARCH_LIMIT_S = 90.0      # from losing them to giving up (30 s stopped too soon on the robot, 2026-12-14)
 
     def __init__(self, searcher=None):
         """searcher: optional object with choose(grid, est, robot, t, lost) ->

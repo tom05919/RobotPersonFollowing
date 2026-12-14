@@ -142,7 +142,8 @@ class TestHidden(unittest.TestCase):
         robot = Pose(x=2.0, y=0.0, heading=0.0)
         g = s.update(est(2.0, 2.9, 0, vx=0.4, **hidden), robot, 2.0)
         self.assertEqual(g.kind, "viewpoint")
-        g = s.update(est(31.0, 9, 0, vx=0.4, **hidden), robot, 31.0)
+        end = 1.0 + s.SEARCH_LIMIT_S
+        g = s.update(est(end, 9, 0, vx=0.4, **hidden), robot, end)
         self.assertEqual(g.kind, "stop")
 
 
@@ -212,6 +213,13 @@ class TestCloseLoss(unittest.TestCase):
         face = s.update(hidden, robot, 4.7, visual=False).face
         self.assertAlmostEqual(wrap_angle(face - (math.pi / 2 + s.SPIN_LEAD)), 0.0)
 
+    def test_searches_for_a_minute_and_a_half(self):
+        # On the robot (2026-12-14) every search stopped at 30 s: too soon.
+        s, goals, _ = close_loss((1.0, 0.0), 89.9)
+        self.assertNotEqual(goals[-1].kind, "stop")
+        robot = Pose()
+        self.assertEqual(s.update(est(90.1, 1.0, 0.0, seen=False), robot, 90.1, grid=object()).kind, "stop")
+
     def test_first_look_holds_their_last_bearing_before_turning_round(self):
         for bearing in (0.0, math.radians(20), math.radians(-40)):
             s, goals, headings = close_loss((math.cos(bearing), math.sin(bearing)), 3.0)
@@ -245,7 +253,7 @@ class TestCloseLoss(unittest.TestCase):
         self.assertAlmostEqual(look(0.7, (-0.2, 0.5)), robot.heading)
         look(1.1)
         self.assertGreater(wrap_angle(look(2.1, (-0.2, 0.5)) - robot.heading), 0)  # turning on round
-        self.assertEqual(s.update(hidden, robot, 30.1, visual=False).kind, "stop")
+        self.assertEqual(s.update(hidden, robot, s.SEARCH_LIMIT_S + 0.1, visual=False).kind, "stop")
 
     def test_turns_round_toward_the_side_their_box_left(self):
         for side in (1, -1):
