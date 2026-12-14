@@ -41,9 +41,9 @@ static void test_parse_clamps(void)
 {
 	int s = 0, t = 0;
 	CHECK(DriveCmd_Parse("$V,99999,-999#", &s, &t) == 1);
-	CHECK(s == 500 && t == -120);
+	CHECK(s == 1000 && t == -120);
 	CHECK(DriveCmd_Parse("$V,-9999999999,9999999999#", &s, &t) == 1);   /* no overflow */
-	CHECK(s == -500 && t == 120);
+	CHECK(s == -1000 && t == 120);
 }
 
 static void test_enter_on_first_packet(void)

@@ -16,7 +16,7 @@
 #include <stdint.h>
 
 #define DRIVE_TIMEOUT_TICKS   60      /* 0.3 s of 5 ms ticks */
-#define DRIVE_SPEED_LIMIT     500     /* mm/s */
+#define DRIVE_SPEED_LIMIT     1000    /* mm/s (500 until 2026-12-14) */
 #define DRIVE_TURN_LIMIT      120     /* deg/s */
 #define DRIVE_TURN_PUSH_LIMIT 850     /* the spin keys' push (Turn_Target 50 x Turn_Kp/100) */
 #define DRIVE_MM_S_TO_COUNTS  0.0627f /* encoder counts per 5 ms tick, both wheels, per mm/s */
