@@ -99,6 +99,34 @@ class TestTracker(unittest.TestCase):
                 self.assertEqual(tr.detection.range_source, "legs")
             self.assertLess(math.hypot(est.xy[0] - xy[0], est.xy[1] - xy[1]), 0.10, d)
 
+    def test_furniture_in_front_of_them_does_not_give_their_range(self):
+        """Robot, 2026-12-14: they walked round the far side of a table. Their
+        legs were hidden behind it, and a leg-like cluster on the mapped table
+        edge 1.3 m in front of them, on the camera's bearing, gave their range.
+        The estimate went onto the table edge and the search went there."""
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        for k in range(20):                          # followed in the open: legs and box agree
+            xy = (2.4, 0.8 + 0.05 * k)
+            tr.update(k * DT, pose, sighting_of(pose, xy), legs=legs_seen(pose, [xy], seed=k))
+        for k in range(20, 26):                      # behind the table: walking on, 3.3 m away
+            xy = (2.4 - 0.1 * (k - 20), 2.2 + 0.05 * (k - 20))
+            seen = sighting_of(pose, xy)
+            edge = leg(2.2 * math.cos(seen.bearing), 2.2 * math.sin(seen.bearing))
+            est = tr.update(k * DT, pose, seen, legs=[], wall_legs=[edge])
+            self.assertNotEqual(tr.detection.range_source, "legs", k)
+        self.assertGreater(math.hypot(*est.xy), 2.8)
+
+    def test_their_legs_on_a_mapped_wall_still_give_their_range(self):
+        # Standing against a wall long enough to be mapped into it: the
+        # cluster there agrees with the camera, so it is them.
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        xy = (2.0, 0.5)
+        for k in range(15):
+            rx, ry = pose.to_robot(xy)
+            tr.update(k * DT, pose, sighting_of(pose, (xy[0] * 1.1, xy[1] * 1.1)), legs=[],
+                      wall_legs=[leg(rx, ry)])
+            self.assertEqual(tr.detection.range_source, "legs")
+
     def test_a_biased_box_range_is_learned_from_their_legs(self):
         """On the robot the camera's box range read about 0.45 m short (its
         tilt and field of view are placeholders), so frames without their legs

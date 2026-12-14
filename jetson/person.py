@@ -53,6 +53,9 @@ RESET_GATE = 50.0        # ... unless the camera says it is: past this, start ag
 FUSE_BEARING = math.radians(4.0)   # camera bearing to leg cluster: within this ...
 FUSE_HALF_WIDTH = 0.30   # m, ... plus the angle this subtends (the box centre is their torso)
 FUSE_RANGE_FACTOR = 2.0  # with a box range, a cluster more than this many times nearer or further isn't them
+WALL_FUSE_SIGMAS = 1.0   # a cluster on mapped wall gives their range only within this many box-range
+                         # sigmas: on 2026-12-14 a table edge 1.3 m in front of them did, while the
+                         # table hid their legs from the LiDAR
 LEGS_ONLY_SIGMA = 0.5    # m: follow legs alone only while the estimate is this sure
 LEGS_ONLY_RATIO = 4.0    # ... and the best cluster is this much likelier than the next
 # Seen again. On the robot (2026-12-13) they walked behind a desk at 1.6 m and
@@ -301,7 +304,11 @@ class PersonTracker:
         others = [self.scaled(s) for s in others]
 
         if target is not None:
-            pieces = free + list(wall_legs or ())
+            walls = list(wall_legs or ())
+            if target.box_range is not None:
+                sigma = BOX_RANGE_SIGMA + BOX_RANGE_PER_M * target.box_range
+                walls = [c for c in walls if abs(c.range - target.box_range) <= WALL_FUSE_SIGMAS * sigma]
+            pieces = free + walls
             det, i = fuse(t, target, pieces)
             self.detection = det
             legs_recent = self.legs_at is not None and t - self.legs_at <= LEGS_HOLD_S
