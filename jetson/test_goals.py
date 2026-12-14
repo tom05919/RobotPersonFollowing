@@ -9,8 +9,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import geometry  # noqa: E402
+import random  # noqa: E402
 from goals import GoalSelector  # noqa: E402
-from world import PersonEstimate, Pose2D  # noqa: E402
+from person import Sighting  # noqa: E402
+from world import PersonEstimate, Pose2D, wrap_angle  # noqa: E402
 
 DT = 0.1
 
@@ -277,6 +279,206 @@ class TestCloseLoss(unittest.TestCase):
             s, goals, looks = close_loss((math.cos(bearing), math.sin(bearing)), 12.0)
             steps = [(b - a + 180) % 360 - 180 for a, b in zip(looks, looks[1:])]
             self.assertTrue(all(side * step > 0 for step in steps), f"side {side}: looks {looks}")
+
+
+TURN = math.radians(60)        # rad/s: the stack's turn cap while it looks round (FOLLOW_TURN_DPS)
+VIEW = math.radians(50)        # half of the nominal 100 deg picture (geometry.HFOV_DEG)
+STEP = 0.02                    # s per control step (50 Hz)
+LOSS = (0.3, 0.32)             # their box left the picture's left edge (47 deg), 0.44 m away
+
+
+def leg_look(fps, legs, person, lock_frames=None, miss=0.0, seed=0, frames=True, seconds=5.0):
+    """A close loss searched with a camera, as on the robot.
+
+    The robot turns toward each goal at the stack's 60 deg/s cap. Scans
+    come at 10 Hz with the leg pair legs(t) (an (x, y) or None). Frames
+    come at fps: person(t) is None (nobody there) or (x, y, is_target).
+    A person inside the 100 deg picture gets a box, missed with
+    probability miss (YOLO). The target's box counts as them once
+    TargetLock has seen lock_frames of their boxes (None: never, a
+    bystander); from then the tracker has them. Returns the selector and
+    the steps as (t, goal, heading, legs_in_view, box): legs_in_view is
+    None without a frame, else whether a look at legs had them inside
+    the picture in this frame; box says a bystander's box was in it.
+    """
+    rng = random.Random(seed)
+    s = GoalSelector()
+    robot = Pose()
+    s.lose_nearby(est(0, *LOSS), robot, 0)
+    boxes, seen, steps = 0, False, []
+    next_scan = next_frame = 0.0
+    for k in range(round(seconds / STEP)):
+        t = k * STEP
+        if t >= next_scan - 1e-9:
+            xy = legs(t)
+            s.observe_pairs(t, [xy] if xy is not None else [])
+            next_scan += 0.1
+        in_view, visual, box = None, False, False
+        who = person(t)
+        if frames and t >= next_frame - 1e-9:
+            next_frame += 1 / fps
+            xy = legs(t)
+            in_view = (s.pass_look is not None and s.pass_look.aim() is not None and xy is not None
+                       and abs(wrap_angle(math.atan2(xy[1] - robot.y, xy[0] - robot.x) - robot.heading))
+                       <= GoalSelector.NEAR_LOOK_ANGLE)
+            others = []
+            if who is not None:
+                bearing = wrap_angle(math.atan2(who[1] - robot.y, who[0] - robot.x) - robot.heading)
+                if abs(bearing) <= VIEW and rng.random() >= miss:
+                    if who[2]:
+                        boxes += 1
+                        seen = seen or (lock_frames is not None and boxes >= lock_frames)
+                    if who[2] and seen:
+                        visual = True
+                    else:
+                        others.append(Sighting(bearing))
+                        box = not who[2]
+            s.observe_frame(t, robot, others, Sighting(bearing) if visual else None)
+        e = est(t, who[0], who[1]) if seen else est(t, *LOSS, seen=False)
+        g = s.update(e, robot, t, grid=object(), visual=visual)
+        turn = wrap_angle(g.face - robot.heading) if g.face is not None else 0.0
+        robot.heading = wrap_angle(robot.heading + max(-TURN * STEP, min(TURN * STEP, turn)))
+        robot.t = t
+        steps.append((t, g, robot.heading, in_view, box))
+    return s, steps
+
+
+def walker(spot, speed=1.38):
+    """Their legs after the box left: walking on from LOSS to spot at the
+    Dec 14 aisle pace (sim/crowd.py aisle_pass), then standing there."""
+    def legs(t):
+        f = min(1.0, speed * t / math.dist(LOSS, spot))
+        return (LOSS[0] + f * (spot[0] - LOSS[0]), LOSS[1] + f * (spot[1] - LOSS[1]))
+    return legs
+
+
+def new_pair(spot):
+    """A pair first seen 0.5 s after the loss, standing at spot: their legs
+    out of the blind wedge, or a post or a chair seen for the first time."""
+    return lambda t: spot if t >= 0.5 else None
+
+
+def ring(bearings, r=1.5):
+    return [(round(math.degrees(b)), (r * math.cos(b), r * math.sin(b))) for b in map(math.radians, bearings)]
+
+
+# Where they end up: on round the side they left by (as far as behind),
+# and the Dec 14 aisle walk. A new pair anywhere the first look didn't
+# already cover (next_face skips 40 deg either side of it).
+WALKS = [(f"walk to {b}", walker(xy)) for b, xy in ring(range(60, 181, 30))]
+WALKS.append(("aisle walk", walker((-1.95, -0.8))))
+PAIRS = [(f"pair at {b}", new_pair(xy)) for b, xy in ring(range(-180, 151, 30))
+         if abs(wrap_angle(math.radians(b) - math.atan2(LOSS[1], LOSS[0]))) > math.radians(40)]
+
+
+def answered(steps, legs):
+    """(start, end): end is when the goal turned away from the legs (by more
+    than 20 deg: the turn's next look is 35 deg on, and a scan lags a walker
+    by a few degrees) after they were in the picture; start is the first
+    frame of the run of frames with them in the picture up to then."""
+    start = None
+    for t, g, _, in_view, _ in steps:
+        if in_view is False:
+            start = None
+        elif in_view and start is None:
+            start = t
+        xy = legs(t)
+        if (start is not None and xy is not None and g.face is not None
+                and abs(wrap_angle(g.face - math.atan2(xy[1], xy[0]))) > math.radians(20)):
+            return start, t
+    return start, None
+
+
+def by_their_boxes(steps, start, fps):
+    """The latest a look at a bystander may end: two frames (on 20 ms
+    control steps) after the camera has had OTHER_FRAMES of their boxes,
+    the first OTHER_S before."""
+    boxes = [t for t, _, _, _, box in steps if box and t >= start]
+    n = GoalSelector.OTHER_FRAMES
+    if len(boxes) < n:
+        return math.inf
+    return max(boxes[n - 1], boxes[0] + GoalSelector.OTHER_S) + 2 / fps + STEP
+
+
+class TestLegLookCamera(unittest.TestCase):
+    """The camera decides a leg look. In the sim (2026-12-14) a moving pair
+    held the camera on a bystander for 2 s, then on a post and a chair for
+    about 5 s, while the target stood behind the robot. Turned to the legs,
+    the camera tells at once whether anyone is there, and TargetLock within
+    a few frames whether it is them. YOLO misses boxes and the lock needs
+    several looks, so both answers take a few frames, not one.
+
+    A first look also ends at LOOK_TIMEOUT_S (3 s), which a turn of more
+    than about 160 deg at 60 deg/s can reach before the camera answers;
+    the turn's next look, 35 deg on, still has the spot in the picture.
+    So only the extra looks are checked for not ending too early."""
+
+    def cases(self, who):
+        for fps in (16, 6.25):
+            for name, legs in WALKS + PAIRS:
+                person = {None: lambda t: None,
+                          False: lambda t, legs=legs: (*legs(t), False) if legs(t) else None,
+                          True: lambda t, legs=legs: (*legs(t), True) if legs(t) else None}[who]
+                yield fps, name, legs, person
+
+    def test_a_look_at_legs_with_nobody_there_ends_soon_after_they_are_in_view(self):
+        for fps, name, legs, person in self.cases(None):
+            with self.subTest(fps=fps, legs=name):
+                _, steps = leg_look(fps, legs, person)
+                start, end = answered(steps, legs)
+                self.assertIsNotNone(end)
+                self.assertLessEqual(end - start, GoalSelector.EMPTY_S + 2 / fps)
+                if name.startswith("pair"):
+                    self.assertGreaterEqual(end - start, GoalSelector.EMPTY_S - 1e-9)   # a few frames, not one
+
+    def test_a_bystander_at_the_legs_ends_the_look_once_the_lock_had_time(self):
+        for fps, name, legs, person in self.cases(False):
+            with self.subTest(fps=fps, legs=name):
+                _, steps = leg_look(fps, legs, person)
+                start, end = answered(steps, legs)
+                self.assertIsNotNone(end)
+                self.assertLessEqual(end, by_their_boxes(steps, start, fps))
+                if name.startswith("pair"):
+                    self.assertGreaterEqual(end - start, GoalSelector.OTHER_S - 1e-9)
+
+    def test_the_target_at_the_legs_is_kept_while_the_lock_decides(self):
+        # The lock takes as many of their boxes as the look waits for
+        # (TargetLock accepts a score of 0.63 in six looks).
+        for fps, name, legs, person in self.cases(True):
+            with self.subTest(fps=fps, legs=name):
+                s, _ = leg_look(fps, legs, person, lock_frames=GoalSelector.OTHER_FRAMES, seconds=8)
+                self.assertEqual(s.mode, "follow")
+
+    def test_missed_boxes_rarely_drop_the_target(self):
+        # A pessimistic 20% of their boxes missed, independently. Count the
+        # runs where the camera turned away and lost them.
+        for fps, name, legs, person in self.cases(True):
+            dropped = sum(leg_look(fps, legs, person, lock_frames=GoalSelector.OTHER_FRAMES,
+                                   miss=0.2, seed=seed, seconds=8)[0].mode != "follow" for seed in range(50))
+            with self.subTest(fps=fps, legs=name):
+                self.assertLessEqual(dropped, 1)      # 2% of runs
+
+    def test_missed_boxes_on_a_bystander_still_end_the_look(self):
+        for fps, name, legs, person in self.cases(False):
+            for seed in range(20):
+                _, steps = leg_look(fps, legs, person, miss=0.2, seed=seed)
+                start, end = answered(steps, legs)
+                with self.subTest(fps=fps, legs=name, seed=seed):
+                    self.assertIsNotNone(end)
+                    self.assertLessEqual(end, by_their_boxes(steps, start, fps))
+
+    def test_without_frames_a_leg_look_keeps_its_dwell_and_timeout(self):
+        # No camera (a stalled frame loop): the old dwell and timeout decide.
+        for name, legs in PAIRS:
+            with self.subTest(legs=name):
+                _, steps = leg_look(16, legs, lambda t: None, frames=False)
+                spot = math.atan2(legs(1)[1], legs(1)[0])
+                issued = next(t for t, g, *_ in steps if abs(wrap_angle(g.face - spot)) < 1e-6)
+                reached = next(t for t, _, h, *_ in steps
+                               if t >= issued and abs(wrap_angle(h - spot)) < math.radians(15))
+                end = next(t for t, g, *_ in steps if t > issued and abs(wrap_angle(g.face - spot)) > 1e-6)
+                self.assertAlmostEqual(end, min(reached + GoalSelector.LOOK_DWELL_S,
+                                                issued + GoalSelector.LOOK_TIMEOUT_S), delta=STEP + 1e-9)
 
 
 class TestSimpleSearch(unittest.TestCase):

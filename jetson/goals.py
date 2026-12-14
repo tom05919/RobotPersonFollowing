@@ -88,6 +88,8 @@ class _PassLook:
         self.origin = self.xy = xy
         self.moving = False
         self.checked = []
+        self.pair = None        # the pair an extra look is aimed at
+        self.view = []          # (t, someone there) for each frame with the legs in the picture
 
     def observe(self, stamp, pairs):
         dt = stamp - self.stamp
@@ -111,6 +113,13 @@ class _PassLook:
             return None
         return math.atan2(dy, dx)
 
+    def aim(self):
+        """Where the legs being looked at are: the pair of an extra look, or
+        the walker the first look follows. None while no look is at legs."""
+        if self.pair is not None:
+            return self.pair.xy
+        return self.xy if self.moving and not self.checked else None
+
     def next_face(self, tracks, robot, t, face):
         # Check at most two other directions before the uninterrupted sweep.
         self.checked.append(face)
@@ -131,8 +140,12 @@ class _PassLook:
             # Prefer recent movers, including someone who just stopped.
             # Leave persistently static returns to the normal sweep.
             if not p.stationary():
-                options.append((p.moved_at is None, distance, angle))
-        return min(options)[2] if options else None
+                options.append((p.moved_at is None, distance, angle, p))
+        if not options:
+            return None
+        _, _, angle, self.pair = min(options, key=lambda o: o[:2])
+        self.view = []
+        return angle
 
 
 class GoalSelector:
@@ -156,6 +169,18 @@ class GoalSelector:
                                           # edge of the picture they left by (robot, 2026-12-13)
     LOOK_DWELL_S = 1.0              # ... holding each look this long
     LOOK_TIMEOUT_S = 3.0            # ... and skipping a look it can't turn to in this long
+    # A look at LiDAR legs ends when the camera has answered for them. Their
+    # bearing counts once it is NEAR_LOOK_ANGLE inside the picture (15 deg
+    # in from the nominal edge: boxes there are cut off, and the picture
+    # lags the turn by up to 12 deg at 6 Hz).
+    EMPTY_FRAMES = 4                # nobody there in this many frames in a row ...
+    EMPTY_S = 0.3                   # ... over this long: YOLO misses a box now and then
+    OTHER_FRAMES = 6                # someone there in this many frames, and the lock didn't take them ...
+    OTHER_S = 0.5                   # ... over at least this long. The lock learns only from frames
+                                    # with their box: in six it takes a new number scoring 0.63
+                                    # (TargetLock EVIDENCE 0.6, ACCEPT 0.6), at once if 0.75
+    PERSON_HALF_WIDTH = 0.3         # m: a box this far either side of the legs is at them ...
+    BEARING_SLACK = math.radians(8)  # ... plus this for the unmeasured camera-to-LiDAR offset
     TRAIL_SPAN = 0.4           # m of trail that gives their heading at loss
     TRAIL_JUMP_SPEED = 2.5     # m/s: a trail step faster than this is a bad estimate, not walking
     TURN_DISAGREE = math.radians(45)  # trail vs filter heading: past this, trust the trail
@@ -267,6 +292,40 @@ class GoalSelector:
         if self.pass_look is not None:
             self.pass_look.observe(stamp, current)
 
+    def observe_frame(self, t, robot, others, target=None):
+        """A camera frame: others are the boxes (Sightings, robot frame) the
+        lock did not take as them; target is theirs, or None."""
+        pl = self.pass_look
+        if pl is None or self.looks is None:
+            return
+        if target is not None:
+            pl.view = []        # found: update() turns to them, the legs need no answer
+            return
+        xy = pl.aim()
+        if xy is None:
+            return
+        dx, dy = xy[0] - robot.x, xy[1] - robot.y
+        bearing = _wrap(math.atan2(dy, dx) - robot.heading)
+        if abs(bearing) > self.NEAR_LOOK_ANGLE:
+            pl.view = []        # the camera must see them continuously
+            return
+        width = math.atan2(self.PERSON_HALF_WIDTH, max(math.hypot(dx, dy), 0.3)) + self.BEARING_SLACK
+        pl.view.append((t, any(abs(_wrap(o.bearing - bearing)) <= width for o in others)))
+
+    def _legs_answered(self, t):
+        """The camera has looked at the legs: nobody there, or someone the
+        lock didn't take as them."""
+        view = self.pass_look.view
+        empty = 0
+        for when, someone in reversed(view):
+            if someone:
+                break
+            empty, since = empty + 1, when
+        if empty >= self.EMPTY_FRAMES and t - since >= self.EMPTY_S:
+            return True
+        someone = [when for when, there in view if there]
+        return len(someone) >= self.OTHER_FRAMES and t - someone[0] >= self.OTHER_S
+
     def lose_nearby(self, est, robot, t):
         """Their box left the picture up close. Look ahead along their last
         motion, then check fresh pairs before the full turn.
@@ -325,6 +384,8 @@ class GoalSelector:
         if self.look_since is None and abs(_wrap(robot.heading - self.looks[0])) < math.radians(15):
             self.look_since = t
         looked = self.look_since is not None and t - self.look_since >= self.LOOK_DWELL_S
+        if self.pass_look is not None and self._legs_answered(t):
+            looked = True
         if looked or t - self.look_start >= self.LOOK_TIMEOUT_S:
             if self.pass_look is not None:
                 other = self.pass_look.next_face(self.pairs, robot, t, self.looks[0])

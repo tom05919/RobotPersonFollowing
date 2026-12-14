@@ -408,6 +408,9 @@ class Stack:
         self.estimate = est
 
         visual = frame and target is not None and self.tracker.seen_at == t
+        if frame and self.cfg.condition >= 4:
+            # The camera answers a look at LiDAR legs: is anyone there?
+            self.selector.observe_frame(t, pose, others, target)
         goal = self.selector.update(est, pose, t, self.grid, visual=visual)
         if goal is not None and goal.kind == "viewpoint" and self.cfg.condition < 4:
             goal = Goal("stop", pose.x, pose.y)          # no search in conditions 2-3
