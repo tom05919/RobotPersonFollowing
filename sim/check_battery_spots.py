@@ -14,7 +14,7 @@ the robot stands at in the sim, as it should be on the robot (see
 docs/2026-12-09-battery-placement.md).
 
 Printed per case: worst tilt after the shove, how full the speed loop's
-integral gets while driving (it clamps at 8000, which caps the speed; W10),
+integral gets while driving (it clamps at INTEGRAL_LIMIT, which caps the speed; W10),
 and the share of ticks at the PWM limit. The sim can't show fast shakes
 (AGENTS.md), so this only ranks the spots; the robot test decides.
 """
@@ -89,7 +89,7 @@ def run(spot, jetson_z, lidar, torque, test, mid_angle=0, seed=0):
             robot.firmware.receive(b"$V,500,0#" if t < 9 else b"$V,-500,0#")
         row = robot.tick()
         tilt.append(robot.pitch_deg())
-        integral.append(abs(robot.firmware.encoder_integral) / 8000 * 100)
+        integral.append(abs(robot.firmware.encoder_integral) / bs.INTEGRAL_LIMIT * 100)
         pwm.append(abs(row["motor_left"]))
         reading.append(row["angle_x100"] / 100)
         if abs(tilt[-1]) > 35:

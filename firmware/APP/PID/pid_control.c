@@ -111,8 +111,11 @@ int Velocity_PI(int encoder_left,int encoder_right)
 		Encoder_bias += Encoder_Least*0.16;	                              //一阶低通滤波器，减缓速度变化 //First order low-pass filter to slow down speed changes
 		Encoder_Integral +=Encoder_bias;                                  //积分出位移 积分时间：5ms //Integral offset time: 5ms
 		Encoder_Integral=Encoder_Integral+Movement;                       //接收遥控器数据，控制前进后退 //Receive remote control data and control forward and backward movement
-		if(Encoder_Integral>8000)  	Encoder_Integral=8000;             //积分限幅 //Integral limit
-		if(Encoder_Integral<-8000)	  Encoder_Integral=-8000;            //积分限幅	 //Integral limit
+		// Clamp 10000 (was 8000). Holding a speed takes about Velocity_Kp/Velocity_Ki = 200 x the
+		// encoder sum here, so 8000 was full at 0.60-0.65 m/s and the robot surged above that
+		// (follow logs of 2026-12-14; docs/2026-12-14-how-fast.md). Below 8000 nothing changes.
+		if(Encoder_Integral>10000)  	Encoder_Integral=10000;           //积分限幅 //Integral limit
+		if(Encoder_Integral<-10000)	  Encoder_Integral=-10000;          //积分限幅	 //Integral limit
 		velocity=-Encoder_bias*Velocity_Kp/100-Encoder_Integral*Velocity_Ki/100;     //速度控制	//Speed control
 		
 		if(Turn_Off(Angle_Balance,battery)==1) Encoder_Integral=0;//电机关闭后清除积分 //Clear points after motor shutdown

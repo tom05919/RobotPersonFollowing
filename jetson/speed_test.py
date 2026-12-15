@@ -46,7 +46,7 @@ SETTLE_S = 2.0              # s of zero command after braking
 VELOCITY_KP = 130.0         # PWM per count of the low-passed encoder sum (Velocity_Kp / 100)
 VELOCITY_KI = 0.65          # PWM per count of Encoder_Integral (Velocity_Ki / 100)
 ENCODER_FILTER = 0.84       # its low-pass keeps this much of the last tick's value
-INTEGRAL_CLAMP = 8000
+INTEGRAL_CLAMP = 10000      # 8000 until 2026-12-14
 MOTOR_PWM_LIMIT = 2600      # PWM_Limit() in app_control.c
 # What passes (docs/2026-12-14-how-fast.md)
 INTEGRAL_OK = 0.90          # of the clamp. 0.5 m/s ran at 0.84 on 2026-12-13

@@ -49,6 +49,7 @@ MOTOR_IGNORE_PULSE = 1300          # dead-zone compensation, PWM_Ignore() (app_m
 PWM_MAX = 2600                     # PWM_Limit() in app_control.c
 ANGLE_MAX = 40                     # Turn_Off(): motors off beyond +/-40 deg (app_mode.c, app_motor.c)
 MID_ANGLE = 0                      # Set_Mid_Angle() for Normal mode
+INTEGRAL_LIMIT = 10000             # Encoder_Integral clamp, Velocity_PI() (8000 until 2026-12-14)
 
 # Normal-mode gains: Set_PID() and Set_control_speed() in APP/mode/app_mode.c
 BALANCE_KP, BALANCE_KD = 27000, 150
@@ -104,7 +105,7 @@ class Firmware:
         self.encoder_bias += encoder_least * 0.16
         self.encoder_integral += self.encoder_bias   # integrate to get position
         self.encoder_integral += movement            # driving = moving the target
-        self.encoder_integral = max(-8000, min(8000, self.encoder_integral))
+        self.encoder_integral = max(-INTEGRAL_LIMIT, min(INTEGRAL_LIMIT, self.encoder_integral))
         velocity = (-self.encoder_bias * VELOCITY_KP / 100
                     - self.encoder_integral * VELOCITY_KI / 100)
         if self.motors_off(angle):
