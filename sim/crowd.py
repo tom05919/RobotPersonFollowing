@@ -94,6 +94,18 @@ def clutter_pass(side=1, stop=False):
     return replace(scene, name="clutter-" + scene.name, parts=scene.parts + parts)
 
 
+def can_scene(side=-1, can_height=0.45, near=False):
+    """Robot, 2026-12-14: a trash can 0.3 m across set 0.5 m in front of the
+    robot, on the line to the target 1.6 m away. It hides their legs from the
+    LiDAR and their lower body from the camera. They then walk off forward
+    and to one side."""
+    start = 1.15 if near else 1.6               # near: their feet at the picture's bottom edge
+    path = [(start, 0.0), (2.8, side * 1.2), (5.5, side * 1.5)]
+    parts = room(-2, -3.5, 8, 3.5) + [pillar(0.5 if near else 0.55, 0.0, radius=0.15, height=can_height)]
+    return Scene("trash-can-near" if near else "trash-can", "a trash can between the robot and the target", 20,
+                 [Route(path, speed=0.8, start=4)], parts)
+
+
 def turn_scene():
     """Reconstruction of the Dec 13 U-turn. The camera loses the target
     behind shelving while the scanner can still see underneath it."""

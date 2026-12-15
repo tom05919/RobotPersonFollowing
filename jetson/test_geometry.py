@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from geometry import (PERSON_HEIGHT_M, _depth_from_height, bearing_deg, closer_than,  # noqa: E402
-                      distance_m, implied_pitch, pick_track)
+                      distance_m, implied_pitch, min_distance_m, pick_track)
 
 W, H = 1280, 720
 HFOV = 100.0
@@ -170,6 +170,41 @@ class TestDistance(unittest.TestCase):
 
     def test_empty_box_is_unknown(self):
         self.assertIsNone(distance_m((500, 300, 700, 300), W, H, HFOV, 0.40, 0.0))
+
+
+def seen_box(d, head_m=1.7, width_m=0.45, cam_height_m=0.40, pitch_deg=10.0):
+    """Clipped pixel box of a person head_m tall and width_m wide, d m straight ahead."""
+    def row(h):
+        return H / 2 + F * math.tan(math.atan2(cam_height_m - h, d) + math.radians(pitch_deg))
+    half = F * (width_m / 2) / d
+    return (max(0.0, W / 2 - half), max(0.0, row(head_m)), min(float(W), W / 2 + half), min(float(H), row(0.0)))
+
+
+class TestMinDistance(unittest.TestCase):
+    """How near the person in a box can be, from what's in the picture: their
+    head's height in view, and the box's width. On the robot (2026-12-14) a
+    trash can 0.5 m away hid the legs of someone 1.3 m away; with their feet
+    below the picture there was no distance, and the can's 0.5 m was taken."""
+
+    def test_never_nearer_than_they_are(self):
+        # Heads from a seated 1.0 m to 1.9 m, widths from side-on to arms out,
+        # the camera's tilt 5 deg off what the app assumes (the robot leans).
+        for d in (0.6, 0.8, 1.0, 1.15, 1.3, 1.6, 2.0, 3.0, 4.5, 6.0):
+            for head in (1.0, 1.2, 1.5, 1.7, 1.9):
+                for width in (0.22, 0.3, 0.45, 0.6):
+                    for tilt in (-5.0, 0.0, 5.0):
+                        b = min_distance_m(seen_box(d, head, width, pitch_deg=10.0 + tilt), W, H, HFOV, 0.40, 10.0)
+                        with self.subTest(d=d, head=head, width=width, tilt=tilt):
+                            if b is not None:
+                                self.assertLessEqual(b, d + 1e-9)
+
+    def test_someone_beyond_a_can_rules_the_can_out(self):
+        for d in (1.15, 1.3, 1.6):
+            with self.subTest(d=d):
+                self.assertGreater(min_distance_m(seen_box(d), W, H, HFOV, 0.40, 10.0), 0.55)
+
+    def test_no_bound_from_a_box_cut_on_every_side(self):
+        self.assertIsNone(min_distance_m((0.0, 0.0, float(W), float(H)), W, H, HFOV, 0.40, 10.0))
 
 
 class TestCloserThan(unittest.TestCase):

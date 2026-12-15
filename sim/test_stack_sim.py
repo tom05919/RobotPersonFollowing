@@ -71,7 +71,9 @@ class TestStackInScenes(unittest.TestCase):
         self.assertFalse(world.fallen())
         self.assertEqual(world.contacts, 0)
         self.assertLess(gap_to_person(world), 2.5)
-        self.assertGreater(sum(truth[0][1] for _, _, truth in world.frames), 0.9 * len(world.frames))
+        # A detour may turn the camera off them (Tom, 2026-12-14): 86% of
+        # frames have them in view here, against 90% when it kept facing them.
+        self.assertGreater(sum(truth[0][1] for _, _, truth in world.frames), 0.8 * len(world.frames))
 
     @patch("sim_world.CAMERA_FPS", crowd.FPS)
     def test_close_pass_is_found_again_without_driving(self):

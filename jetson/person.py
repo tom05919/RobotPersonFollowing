@@ -80,6 +80,7 @@ class Sighting:
     box_range: Optional[float] = None   # m from geometry.distance_m(), None if unknown
     track_id: Optional[int] = None
     likeness: Optional[float] = None    # TargetLock.likeness(), 0..1
+    min_range: Optional[float] = None   # m: nearer than this the box can't be them (geometry.min_distance_m)
 
 
 def fuse(t, sighting, candidates):
@@ -96,6 +97,8 @@ def fuse(t, sighting, candidates):
     """
     best, best_cost = None, math.inf
     for i, c in enumerate(candidates or ()):
+        if sighting.min_range is not None and c.range < sighting.min_range:
+            continue                            # in front of them: what hides their legs
         gap = abs(wrap_angle(c.bearing - sighting.bearing))
         limit = FUSE_BEARING + math.atan2(FUSE_HALF_WIDTH, max(c.range, 0.1))
         if gap > limit:

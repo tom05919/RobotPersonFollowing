@@ -131,6 +131,18 @@ class TestTracker(unittest.TestCase):
         tr.update(0.0, pose, seen, legs=[edge])
         self.assertEqual(tr.detection.range_source, "box")
 
+    def test_a_cluster_nearer_than_the_camera_allows_is_not_them(self):
+        """Robot, 2026-12-14: a trash can 0.55 m away on their bearing, their
+        legs hidden behind it, their feet below the picture (no box range)."""
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        xy = (1.3, 0.0)
+        for k in range(15):
+            tr.update(k * DT, pose, sighting_of(pose, xy), legs=legs_seen(pose, [xy], seed=k))
+        can = leg(0.55, 0.0)
+        for k in range(15, 30):
+            est = tr.update(k * DT, pose, Sighting(0.0, None, 1, 0.9, min_range=0.75), legs=[can])
+            self.assertGreater(math.hypot(*est.xy), 1.0, k)
+
     def test_their_legs_on_a_mapped_wall_still_give_their_range(self):
         # Standing against a wall long enough to be mapped into it: the
         # cluster there agrees with the camera, so it is them.

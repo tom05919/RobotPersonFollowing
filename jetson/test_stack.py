@@ -160,7 +160,7 @@ class TestStack(unittest.TestCase):
         s.others = [(0.5, 0.10)]
         s._navigate(pose, 0.16)
         self.assertTrue(any(y < -0.2 for x, y in s.route))
-        self.assertEqual(s.nav.last["face"][1], s.detour_params.detour_face_weight)
+        self.assertEqual(s.nav.last["face"][1], s.nav.p.face_far_weight)   # facing them waits for the route's end
         self.assertTrue((s.field.dist == before).all())
         # Stay on the detour at the boundary. Once clear, drop the plan
         # and resume from the gate's speed without a jump.
@@ -176,12 +176,12 @@ class TestStack(unittest.TestCase):
 
     def test_detour_weights_vary_smoothly_with_control_interval(self):
         s = Stack(config(5))
-        self.assertEqual(s._detour_weights(0.02), s.nav.p)
-        self.assertEqual(s._detour_weights(0.10), s.detour_params)
-        self.assertEqual(s._detour_weights(0.20), s.detour_params)
+        self.assertEqual(s._detour_weights(0.02), replace(s.nav.p, detour_face_weight=0.0))
+        self.assertEqual(s._detour_weights(0.10), replace(s.detour_params, detour_face_weight=0.0))
+        self.assertEqual(s._detour_weights(0.20), replace(s.detour_params, detour_face_weight=0.0))
         mid = s._detour_weights(0.06)
         self.assertAlmostEqual(mid.obs_weight, 3)
-        self.assertAlmostEqual(mid.detour_face_weight, 0.3125)
+        self.assertEqual(mid.detour_face_weight, 0.0)       # a detour may turn the camera off them
         self.assertAlmostEqual(mid.damp_weight, 0.085)
         self.assertEqual(mid.ped_weight, s.nav.p.ped_weight)
 
@@ -369,6 +369,21 @@ class TestStack(unittest.TestCase):
         self.assertIsNotNone(start)
         self.assertIsNotNone(end)
         self.assertLessEqual(end - start, s.selector.EMPTY_S + 2 / 16 + 0.02)
+
+    def test_a_box_missing_because_a_detour_turned_away_is_not_a_blink(self):
+        """Rendered sim and robot, 2026-12-14: going round a can between the
+        robot and them turned the camera off them; holding for the missing box
+        turned it back, again and again. On a detour (or within DETOUR_KEEP_S
+        of one) with them out of the picture, a missing box doesn't hold."""
+        s = Stack(config(5))
+        run(s, 1.0)                                   # following them 2 m ahead
+        t = 1.0
+        s._has_box = False
+        s._detour_at = t
+        self.assertFalse(s._holding(Pose2D(t, heading=math.radians(60))))     # route turned it away
+        self.assertTrue(s._holding(Pose2D(t, heading=math.radians(10))))      # in the picture: a blink
+        s._detour_at = t - 1.5
+        self.assertTrue(s._holding(Pose2D(t, heading=math.radians(60))))      # no detour lately
 
     def test_pairs_on_occupied_cells_can_aim_the_camera_after_a_close_loss(self):
         s = Stack(config(5))

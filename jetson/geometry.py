@@ -108,6 +108,36 @@ def distance_m(box, frame_w, frame_h, hfov_deg, cam_height_m, pitch_deg):
     return min(from_feet, from_height) * to_range
 
 
+HEAD_MIN_M = 1.0          # the lowest head top the near bound allows for: a seated adult, a child
+WIDTH_MIN_M = 0.22        # the narrowest a person is in the picture: side-on, arms in
+MIN_TILT_MARGIN_DEG = 5.0 # the robot leans; this much more tilt only loosens the bound
+
+
+def min_distance_m(box, frame_w, frame_h, hfov_deg, cam_height_m, pitch_deg):
+    """The nearest the person in box (x1, y1, x2, y2) can be, in metres, or None.
+
+    With the top of their box in the picture, their head is at least HEAD_MIN_M
+    up, so it can't be nearer than where that height would sit at the box top.
+    With both sides of the box in the picture, they are at least WIDTH_MIN_M
+    wide, so they can't be nearer than where that width would fill the box.
+    Either holds whatever hides their legs; a box cut short anywhere only gives
+    a looser bound. On the robot (2026-12-14) a trash can 0.5 m away hid the
+    legs of someone 1.3 m away, and its 0.5 m was taken as theirs.
+    """
+    x1, y1, x2, y2 = box
+    f = _focal_px(frame_w, hfov_deg)
+    bounds = []
+    if y1 > EDGE_MARGIN_PX:
+        above = math.atan((frame_h / 2 - y1) / f) + math.radians(pitch_deg + MIN_TILT_MARGIN_DEG)
+        if 0 < above < math.pi / 2:
+            bounds.append((HEAD_MIN_M - cam_height_m) / math.tan(above))
+    if x1 > EDGE_MARGIN_PX and x2 < frame_w - EDGE_MARGIN_PX and x2 > x1:
+        spread = math.atan((x2 - frame_w / 2) / f) - math.atan((x1 - frame_w / 2) / f)
+        if 0 < spread < math.pi:
+            bounds.append((WIDTH_MIN_M / 2) / math.tan(spread / 2))
+    return max(bounds) if bounds else None
+
+
 def closer_than(box, frame_w, frame_h, hfov_deg, cam_height_m, pitch_deg):
     """For a person whose feet are below the picture: the most they can be away,
     in metres (range, as distance_m()); None if their feet are in view.

@@ -160,6 +160,17 @@ class TestFreeSpace(unittest.TestCase):
         self.assertGreater(min(field.dist(p.x, p.y) for p, _ in log) - BODY, -0.01)
         self.assertGreater(pose.y, 2.5)          # well on along the route (the old rule: 1.3 m by 8 s)
 
+    def test_goes_round_a_can_between_it_and_the_person(self):
+        """Robot, 2026-12-14: a trash can 0.4 m ahead, on the line to the person
+        2.2 m away. Keeping them in the camera held it there, turning back and
+        forth; the route round the can needs it to turn well away from them."""
+        field = CircleField([(0.55, 0.0, 0.15)])
+        route = [(0.0, 0.0), (0.15, -0.5), (0.8, -0.6), (1.0, 0.0)]
+        pose, log = drive(RMPNavigator(), Goal('follow', 1.0, 0.0), seconds=6.0, route=route,
+                          field=field, person_fn=lambda t: person_at(2.2, 0.0))
+        self.assertGreater(min(field.dist(p.x, p.y) for p, _ in log) - BODY, 0.0)
+        self.assertGreater(pose.x, 0.75)                 # past the can
+
     def test_stop_brakes_within_limits(self):
         nav = RMPNavigator()
         drive(nav, Goal('follow', 5.0, 0.0), seconds=2.0)
