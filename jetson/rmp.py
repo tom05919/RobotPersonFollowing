@@ -409,7 +409,9 @@ class RMPNavigator:
         omega = float(n @ new_pd) / P.L
 
         # A goal far behind: turn to it rather than reverse the whole way.
-        to_goal = g_pt - axle
+        # Turn along the route: the goal itself may be across a wall, and
+        # turning at it there steered into the wall (robot, 2026-12-14).
+        to_goal = c - axle
         bearing = _wrap(math.atan2(to_goal[1], to_goal[0]) - h)
         if abs(bearing) > math.pi / 2 and remaining > P.reverse_range:
             wanted_v = max(wanted_v, 0.0)

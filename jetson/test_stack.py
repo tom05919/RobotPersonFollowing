@@ -21,7 +21,7 @@ from search import FrontierSearch
 import stack
 from stack import Stack, StackConfig, W5FrontierSearch, make_controller
 from test_search import person
-from world import MAX_SPEED_MPS, Grid, Pose2D
+from world import MAX_SPEED_MPS, Grid, Pose2D, wrap_angle
 
 
 def config(condition, **kw):
@@ -160,7 +160,7 @@ class TestStack(unittest.TestCase):
         s.others = [(0.5, 0.10)]
         s._navigate(pose, 0.16)
         self.assertTrue(any(y < -0.2 for x, y in s.route))
-        self.assertEqual(s.nav.last["face"][1], s.detour_params.detour_face_weight)
+        self.assertEqual(s.nav.last["face"][1], s.nav.p.face_far_weight)   # facing them waits for the route's end
         self.assertTrue((s.field.dist == before).all())
         # Stay on the detour at the boundary. Once clear, drop the plan
         # and resume from the gate's speed without a jump.
@@ -176,12 +176,12 @@ class TestStack(unittest.TestCase):
 
     def test_detour_weights_vary_smoothly_with_control_interval(self):
         s = Stack(config(5))
-        self.assertEqual(s._detour_weights(0.02), s.nav.p)
-        self.assertEqual(s._detour_weights(0.10), s.detour_params)
-        self.assertEqual(s._detour_weights(0.20), s.detour_params)
+        self.assertEqual(s._detour_weights(0.02), replace(s.nav.p, detour_face_weight=0.0))
+        self.assertEqual(s._detour_weights(0.10), replace(s.detour_params, detour_face_weight=0.0))
+        self.assertEqual(s._detour_weights(0.20), replace(s.detour_params, detour_face_weight=0.0))
         mid = s._detour_weights(0.06)
         self.assertAlmostEqual(mid.obs_weight, 3)
-        self.assertAlmostEqual(mid.detour_face_weight, 0.3125)
+        self.assertEqual(mid.detour_face_weight, 0.0)       # a detour may turn the camera off them
         self.assertAlmostEqual(mid.damp_weight, 0.085)
         self.assertEqual(mid.ped_weight, s.nav.p.ped_weight)
 
@@ -284,7 +284,7 @@ class TestStack(unittest.TestCase):
         s.selector.searcher = Fixed()
         s.update(0.0, Pose2D(0.0), 0.16, frame=True, target=Sighting(-0.7, 0.8))
         last = s.estimate.xy
-        heading, looked_from_here = 0.0, 0
+        heading, turned = 0.0, 0.0
         for k in range(1, 100):
             t = k * 0.16
             pose = Pose2D(t, heading=heading)
@@ -294,8 +294,9 @@ class TestStack(unittest.TestCase):
             if s.goal.xy != (0.0, 0.0):
                 break
             self.assertEqual(cmd.speed_mps, 0.0)
-            heading, looked_from_here = s.goal.face, looked_from_here + 1      # it turns to each look
-        self.assertGreater(looked_from_here * 0.16, 6 * s.selector.LOOK_DWELL_S)
+            step = math.radians(cmd.turn_dps) * 0.16      # it turns as commanded
+            heading, turned = heading + step, turned + abs(step)
+        self.assertGreaterEqual(turned, 2 * math.pi - 0.1)   # all the way round before it drives
         self.assertEqual((s.goal.kind, s.goal.xy), ("viewpoint", (2.0, 0.0)))
         for k in range(k + 1, k + 8):
             t = k * 0.16
@@ -307,6 +308,98 @@ class TestStack(unittest.TestCase):
         # Still nothing but the camera may move their estimate.
         self.assertEqual(s.estimate.xy, last)
         self.assertTrue(s.selector.look_here)
+
+    def test_moving_legs_only_steer_the_look_after_a_close_pass(self):
+        for side in (1, -1):
+            s = Stack(config(5))
+            s.update(0, Pose2D(0), 0.1, frame=True, target=Sighting(0.0, 0.5))
+            last = s.estimate.xy
+            for k, x in enumerate((0.4, 0.2, 0, -0.2, -0.4, -0.6), 1):
+                t = k / 10
+                pose = Pose2D(t)
+                circles = fake_scan.person(x, side * 0.34, heading=math.atan2(side * 0.34, x))
+                circles += fake_scan.person(-1.8, -side)
+                s.on_scan(fake_scan.scan(circles=circles, t0=t - 0.1), pose_at=lambda _: pose)
+                cmd = s.update(t, pose, 0.1, frame=True)
+                self.assertEqual(s.estimate.xy, last)
+                self.assertEqual((s.goal.kind, s.goal.xy), ("viewpoint", (0.0, 0.0)))
+                self.assertEqual(cmd.speed_mps, 0.0)
+                self.assertLessEqual(abs(cmd.turn_dps), 60.0)
+            self.assertGreater(side * s.goal.face, math.pi / 2)
+            self.assertGreater(side * cmd.turn_dps, 0)
+            # The target reappears elsewhere. Look there immediately, wait
+            # for steady visual evidence before returning to Follow.
+            cmd = s.update(0.7, Pose2D(0.7), 0.1, frame=True, target=Sighting(-side * 0.6, 1.8))
+            self.assertLess(side * cmd.turn_dps, 0)
+            self.assertEqual(cmd.speed_mps, 0.0)
+            self.assertEqual(s.goal.kind, "viewpoint")
+
+    def test_frames_answer_a_look_at_legs(self):
+        # Lost at the picture's left edge; their legs walk on to (0, 1.2) and
+        # stand. The robot turns by its own commands, frames come at 16 Hz.
+        # With nobody's box at the legs, the look ends a few frames after
+        # they are in the picture, not after the 1 s dwell.
+        def legs(t):
+            a, b = (0.3, 0.32), (0.0, 1.2)
+            f = min(1.0, 1.38 * t / math.dist(a, b))
+            return (a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]))
+
+        s = Stack(config(5))
+        s.update(0, Pose2D(0), 0.02, frame=True, target=Sighting(math.atan2(0.32, 0.3), 0.44))
+        heading, start, end, next_frame = 0.0, None, None, 0.0
+        for k in range(1, 200):
+            t = k * 0.02
+            pose = Pose2D(t, 0.0, 0.0, heading)
+            if k % 5 == 0:
+                x, y = pose.to_robot(legs(t))
+                s.on_scan(fake_scan.scan(circles=fake_scan.person(x, y), t0=t - 0.1), pose_at=lambda _: pose)
+            frame = t >= next_frame
+            if frame:
+                next_frame += 1 / 16
+            cmd = s.update(t, pose, 0.02, frame=frame, others=[])
+            heading += math.radians(cmd.turn_dps) * 0.02
+            bearing = math.atan2(legs(t)[1], legs(t)[0])
+            pl = s.selector.pass_look
+            if (start is None and frame and pl is not None and pl.aim() is not None
+                    and abs(wrap_angle(bearing - pose.heading)) <= s.selector.NEAR_LOOK_ANGLE):
+                start = t
+            if start is not None and abs(wrap_angle(s.goal.face - bearing)) > math.radians(20):
+                end = t
+                break
+        self.assertIsNotNone(start)
+        self.assertIsNotNone(end)
+        self.assertLessEqual(end - start, s.selector.EMPTY_S + 2 / 16 + 0.02)
+
+    def test_a_box_missing_because_a_detour_turned_away_is_not_a_blink(self):
+        """Rendered sim and robot, 2026-12-14: going round a can between the
+        robot and them turned the camera off them; holding for the missing box
+        turned it back, again and again. On a detour (or within DETOUR_KEEP_S
+        of one) with them out of the picture, a missing box doesn't hold."""
+        s = Stack(config(5))
+        run(s, 1.0)                                   # following them 2 m ahead
+        t = 1.0
+        s._has_box = False
+        s._detour_at = t
+        self.assertFalse(s._holding(Pose2D(t, heading=math.radians(60))))     # route turned it away
+        self.assertTrue(s._holding(Pose2D(t, heading=math.radians(10))))      # in the picture: a blink
+        s._detour_at = t - 1.5
+        self.assertTrue(s._holding(Pose2D(t, heading=math.radians(60))))      # no detour lately
+
+    def test_pairs_on_occupied_cells_can_aim_the_camera_after_a_close_loss(self):
+        s = Stack(config(5))
+        s.update(0, Pose2D(0), 0.1, frame=True, target=Sighting(0, 0.6))
+        last = s.estimate.xy
+        with mock.patch.object(s, "_on_wall", return_value=True):
+            for k in range(1, 4):
+                t = k / 10
+                x, y = 0.6, 0.16 * k
+                circles = fake_scan.person(x, y, heading=math.atan2(y, x))
+                s.on_scan(fake_scan.scan(circles=circles, t0=t - 0.1), pose_at=Pose2D)
+                self.assertFalse(s._pending_legs[1])
+                self.assertTrue(s._pending_legs[2])
+                cmd = s.update(t, Pose2D(t), 0.1, frame=True)
+                self.assertEqual((cmd.speed_mps, s.estimate.xy), (0, last))
+        self.assertGreater(s.goal.face, 0.4)
 
     def test_close_loss_never_drives_after_a_prediction_or_other_legs(self):
         s = Stack(config(5))

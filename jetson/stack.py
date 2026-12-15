@@ -46,6 +46,8 @@ from search import FrontierSearch
 from world import MAX_SPEED_MPS, Command, Goal, wrap_angle
 
 CONDITIONS = (1, 2, 3, 4, 5)
+DETOUR_KEEP_S = 1.0         # s after a detour that a missing box is the route's doing, not a loss
+OUT_OF_VIEW = math.radians(40)  # their estimate this far off the heading: out of the 100 deg picture
 LEGS_WAIT_S = 0.12          # a scan's legs wait this long for a camera frame to fuse with
 POSE_HISTORY_S = 0.5        # pose samples kept for deskewing and tilt-filtering a scan
 WALL_CHECK_CELLS = 3        # a leg candidate within this many cells (15 cm) of a wall cell is the wall
@@ -251,6 +253,7 @@ class Stack:
         self._plan_t = -math.inf
         self._plan_goal = None
         self._detouring = False
+        self._detour_at = -math.inf     # last time the follow goal needed a route round something
         self._held_spot = None          # the trail point or search spot the robot is holding at
         self._hold_at = None            # ... and where it holds
         if self.selector.searcher is not None:
@@ -395,6 +398,11 @@ class Stack:
         legs, wall_legs = None, ()
         pending = self._pending_legs
         if pending is not None and (frame or t - pending[0] > LEGS_WAIT_S):
+            # Remember motion before a loss, including pairs beside walls.
+            # Search bearings are separate from fusion and obstacle avoidance.
+            if self.cfg.condition >= 4 and 0 <= t - pending[0] <= 0.2:
+                pairs = [xy for xy, c in pending[1] + pending[2] if c.legs == 2]
+                self.selector.observe_pairs(pending[0], pairs)
             legs = [_to_robot(pose, xy, c) for xy, c in pending[1]]
             wall_legs = [_to_robot(pose, xy, c) for xy, c in pending[2]]
             self._pending_legs = None
@@ -415,6 +423,9 @@ class Stack:
         self.estimate = est
 
         visual = frame and target is not None and self.tracker.seen_at == t
+        if frame and self.cfg.condition >= 4:
+            # The camera answers a look at LiDAR legs: is anyone there?
+            self.selector.observe_frame(t, pose, others, target)
         goal = self.selector.update(est, pose, t, self.grid, visual=visual)
         if goal is not None and goal.kind == "viewpoint" and self.cfg.condition < 4:
             goal = Goal("stop", pose.x, pose.y)          # no search in conditions 2-3
@@ -444,7 +455,18 @@ class Stack:
         # after its full turn the goal may be a search viewpoint to drive to.
         here = g.xy == (pose.x, pose.y)
         return (self.selector.look_here and here) or (
-            g.kind == "follow" and (not self._has_box or here))
+            g.kind == "follow" and (here or (not self._has_box and not self._turned_off_them(pose))))
+
+    def _turned_off_them(self, pose):
+        """On a detour (or just off one) whose route turned the camera off them:
+        their box is missing because of where the robot looks, not a blink.
+        Holding then turned the robot back to them and round a can it never
+        got (rendered sim and robot, 2026-12-14)."""
+        est = self.estimate
+        if est is None or pose.t - self._detour_at > DETOUR_KEEP_S:
+            return False
+        x, y = pose.to_robot(est.xy)
+        return abs(math.atan2(y, x)) > OUT_OF_VIEW
 
     def _clear_path(self, pose):
         """Check the approach to the requested gap. Other people are kept
@@ -482,7 +504,12 @@ class Stack:
         # The 50 Hz loop did better with the original blend. At 10 Hz
         # and below the robot holds each correction longer. Interpolate
         # between the tested rates to avoid an abrupt switch.
-        fast, slow = self.nav.p, self.detour_params
+        # Facing them is left to the end of the route: round something in the
+        # way the route can lead well off their bearing, and keeping them in
+        # the picture held the robot against a can between it and them
+        # (rendered sim and robot, 2026-12-14; Tom chose to let a detour
+        # turn the camera off them).
+        fast, slow = replace(self.nav.p, detour_face_weight=0.0), replace(self.detour_params, detour_face_weight=0.0)
         if dt <= 0.02:
             return fast
         if dt >= 0.10:
@@ -494,7 +521,7 @@ class Stack:
 
         return replace(fast, obs_weight=blend(fast.obs_weight, slow.obs_weight),
                        ped_weight=blend(fast.ped_weight, slow.ped_weight),
-                       detour_face_weight=blend(fast.detour_face_weight, slow.detour_face_weight),
+                       detour_face_weight=0.0,
                        damp_weight=blend(fast.damp_weight, slow.damp_weight))
 
     def _navigate(self, pose, dt):
@@ -503,6 +530,8 @@ class Stack:
         holding = self._holding(pose)
         visible = goal is not None and goal.kind == "follow" and est.seen and not holding
         self._detouring = visible and not self._clear_path(pose)
+        if self._detouring:
+            self._detour_at = pose.t
         direct = visible and not self._detouring
         if (self.uses_map and self.grid is not None and goal is not None
                 and goal.kind != "stop" and not holding and not direct):
@@ -558,8 +587,8 @@ class Stack:
             bearing = abs(math.degrees(math.atan2(y, x)))
             gap = math.hypot(x, y) - self.selector.FOLLOW_DISTANCE
             cap = min(self.nav.p.max_speed, FollowController.SPEED_GAIN * max(0.0, gap))
-            if bearing >= FollowController.BEARING_STOP:
-                cap = 0.0
+            if bearing >= FollowController.BEARING_STOP and not self._detouring:
+                cap = 0.0                  # a detour's route may lead well away from their bearing
             if cmd.speed_mps > cap:
                 self.nav.speed = limit_speed(previous, cap, dt, self.nav.p.accel, self.nav.p.brake)
             turn = max(-FOLLOW_TURN_DPS, min(FOLLOW_TURN_DPS, cmd.turn_dps))

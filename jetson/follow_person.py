@@ -497,7 +497,7 @@ class Follower:
                 self.follow = False
             self.shown = ([(self.target.track_id, box, True)] if box is not None else []) + [
                 (p[0], p[1], False) for p in whole_people(people) if p[0] not in self.target.members]
-            bearing = distance = target = None
+            bearing = distance = target = nearest = None
             held = False
             lean = self._lean(tilt_deg, dt)
             if box is not None:
@@ -510,6 +510,8 @@ class Follower:
                                                pitch - lean)
                 closer = geometry.closer_than(box, frame_w, frame_h, a.hfov, a.cam_height,
                                               pitch - lean)
+                nearest = geometry.min_distance_m(self.target.carrier or box, frame_w, frame_h, a.hfov,
+                                                  a.cam_height, pitch - lean)
                 age = now - self.last_distance_at
                 kept = None if self.last_distance is None else self.last_distance - self.driven
                 if closer is not None:
@@ -539,7 +541,7 @@ class Follower:
 
             t3 = time.perf_counter()
             if self.stack is not None:
-                command = self._stack_step(now, dt, box, distance, people, frame_w, taken)
+                command = self._stack_step(now, dt, box, distance, people, frame_w, taken, nearest)
                 self.timing["ms_stack"] = 1000 * (time.perf_counter() - t3)
             else:
                 if not self.follow:
@@ -602,7 +604,7 @@ class Follower:
             return 0.0
         return wrap_angle(self.pose(now).heading - then.heading)
 
-    def _stack_step(self, now, dt, box, distance, people, frame_w, taken=None):
+    def _stack_step(self, now, dt, box, distance, people, frame_w, taken=None, nearest=None):
         """One frame through the stack (caller holds the lock). Returns the
         command sent, or None.
 
@@ -618,7 +620,7 @@ class Follower:
             # The direction to the box carrying them, not to the union of
             # their parts, which can take in someone stepping out from behind.
             target = Sighting(self._robot_bearing(self.target.carrier or box, distance, frame_w) - turned,
-                              distance, self.target.track_id, None)
+                              distance, self.target.track_id, None, min_range=nearest)
         others = []
         for tid, obox, _ in whole_people(people):
             if tid in self.target.members:

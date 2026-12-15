@@ -88,16 +88,71 @@ class Walk:
 class TestTracker(unittest.TestCase):
     def test_range_from_legs_within_10cm(self):
         # The pass check: 0.5 to 4 m, camera bearing + leg range, walls behind.
+        # A box range more than 1.5x off (FUSE_RANGE_FACTOR) leaves their
+        # legs out of that frame: with 15% box noise, now and then.
         rng = np.random.default_rng(1)
         for d in (0.5, 1.0, 2.0, 3.0, 4.0):
             tr = PersonTracker()
             pose = Pose2D(0.0)
+            from_legs = 0
             for k in range(20):
                 xy = (d, 0.3 * math.sin(k * 0.2))
                 est = tr.update(k * DT, pose, sighting_of(pose, xy, 0.15, rng),
                                 legs=legs_seen(pose, [xy], room(6.0), seed=k))
-                self.assertEqual(tr.detection.range_source, "legs")
+                from_legs += tr.detection.range_source == "legs"
+            self.assertGreaterEqual(from_legs, 18, d)
             self.assertLess(math.hypot(est.xy[0] - xy[0], est.xy[1] - xy[1]), 0.10, d)
+
+    def test_furniture_in_front_of_them_does_not_give_their_range(self):
+        """Robot, 2026-12-14: they walked round the far side of a table. Their
+        legs were hidden behind it, and a leg-like cluster on the mapped table
+        edge 1.3 m in front of them, on the camera's bearing, gave their range.
+        The estimate went onto the table edge and the search went there."""
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        for k in range(20):                          # followed in the open: legs and box agree
+            xy = (2.4, 0.8 + 0.05 * k)
+            tr.update(k * DT, pose, sighting_of(pose, xy), legs=legs_seen(pose, [xy], seed=k))
+        for k in range(20, 26):                      # behind the table: walking on, 3.3 m away
+            xy = (2.4 - 0.1 * (k - 20), 2.2 + 0.05 * (k - 20))
+            seen = sighting_of(pose, xy)
+            edge = leg(2.2 * math.cos(seen.bearing), 2.2 * math.sin(seen.bearing))
+            est = tr.update(k * DT, pose, seen, legs=[], wall_legs=[edge])
+            self.assertNotEqual(tr.detection.range_source, "legs", k)
+        self.assertGreater(math.hypot(*est.xy), 2.8)
+
+    def test_a_cluster_well_in_front_of_the_camera_range_is_not_them(self):
+        # The same table edge counted as open floor (its centre on no mapped
+        # cell). Logged at 210.42 s: the camera 3.55 m, the edge 2.24 m. (At
+        # 210.24 s it was 3.40 m against 2.35 m, 1.45x: only the learned box
+        # scale, 1.04 then, took it past 1.5x.)
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        seen = Sighting(0.2, 3.55, 1, 0.9)
+        edge = leg(2.24 * math.cos(0.2), 2.24 * math.sin(0.2))
+        tr.update(0.0, pose, seen, legs=[edge])
+        self.assertEqual(tr.detection.range_source, "box")
+
+    def test_a_cluster_nearer_than_the_camera_allows_is_not_them(self):
+        """Robot, 2026-12-14: a trash can 0.55 m away on their bearing, their
+        legs hidden behind it, their feet below the picture (no box range)."""
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        xy = (1.3, 0.0)
+        for k in range(15):
+            tr.update(k * DT, pose, sighting_of(pose, xy), legs=legs_seen(pose, [xy], seed=k))
+        can = leg(0.55, 0.0)
+        for k in range(15, 30):
+            est = tr.update(k * DT, pose, Sighting(0.0, None, 1, 0.9, min_range=0.75), legs=[can])
+            self.assertGreater(math.hypot(*est.xy), 1.0, k)
+
+    def test_their_legs_on_a_mapped_wall_still_give_their_range(self):
+        # Standing against a wall long enough to be mapped into it: the
+        # cluster there agrees with the camera, so it is them.
+        tr, pose = PersonTracker(), Pose2D(0.0)
+        xy = (2.0, 0.5)
+        for k in range(15):
+            rx, ry = pose.to_robot(xy)
+            tr.update(k * DT, pose, sighting_of(pose, (xy[0] * 1.1, xy[1] * 1.1)), legs=[],
+                      wall_legs=[leg(rx, ry)])
+            self.assertEqual(tr.detection.range_source, "legs")
 
     def test_a_biased_box_range_is_learned_from_their_legs(self):
         """On the robot the camera's box range read about 0.45 m short (its

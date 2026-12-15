@@ -138,6 +138,7 @@ class TargetLock:
         self.track_id = None          # tracker number carrying them now
         self.box = None               # their box the last time they were seen (with their parts)
         self.carrier = None           # ... the one box carrying them then
+        self.look_area = 0.0          # size of the last carrier with an OSNet look
         self.seen_at = None
         self.members = set()          # tracker numbers that were part of them this frame
         self.click = None             # their look when clicked
@@ -166,6 +167,7 @@ class TargetLock:
         self.track_id, self.box, look = person
         self.carrier, self.seen_at, self.members = self.box, now, {self.track_id}
         if look is not None:
+            self.look_area = area(self.carrier)
             self.click = np.asarray(look, dtype=np.float64)
         self.evidence[self.track_id] = (1.0, now)
         self.trusted = True               # the click says whose box it is
@@ -213,6 +215,12 @@ class TargetLock:
         before = {k: v[0] for k, v in self.evidence.items()}
         for p in whole:
             s = scores[id(p)]
+            # A number can slide onto a bystander as the target goes behind
+            # furniture. In the rendered aisle pass the unscored box shrank
+            # to 24% of its last clear area. Require a new look below 1/3.
+            if p[0] == self.track_id and s is None and 3 * area(p[1]) < self.look_area:
+                self.trusted = False
+                self.evidence.pop(p[0], None)
             old = self.evidence.get(p[0], (0.0, now))[0]
             self.evidence[p[0]] = (old if s is None else EVIDENCE * old + (1 - EVIDENCE) * s, now)
         self.evidence = {k: v for k, v in self.evidence.items() if now - v[1] <= FORGET_S}
@@ -270,6 +278,8 @@ class TargetLock:
         """chosen is them this frame: their box, parts, the others' evidence, learning."""
         parts = self._parts(chosen, people)
         self.track_id, self.seen_at, self.carrier = chosen[0], now, chosen[1]
+        if chosen[2] is not None:
+            self.look_area = area(self.carrier)
         self.box = union([p[1] for p in parts])
         self.members = {p[0] for p in parts}
         for p in whole:                    # two boxes can't both be them: the rest scored 0
