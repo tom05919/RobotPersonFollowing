@@ -227,6 +227,9 @@ the truth.
   `~/.venvs/carlab-sim/bin/python sim/run_app.py --dec14 clutter-aisle-left clutter-aisle-right clutter-stop-left clutter-stop-right`.
   The extra obstacles are synthetic. Even with the people removed, the
   leg detector sees several pairs near the robot.
+- To check for a wrong turn when the walker stops, doubles back or another
+  person crosses behind them, run
+  `~/.venvs/carlab-sim/bin/python sim/run_app.py --dec14 halt-left halt-right reverse-left reverse-right pass-cross-left pass-cross-right`.
 - Run `python3 sim/close_pass.py > passes.csv` to compare the current stack
   (`ty`) with a rear-first turn in place. Five seeds per scene, 15 Hz, 80 ms delay.
   `recovery_s` runs from the first missing frame of a loss lasting at least

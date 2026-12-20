@@ -174,6 +174,63 @@ def spin_start(goals, headings):
                 if abs(wrap_angle(g.face - h)) > math.radians(45))
 
 
+class TestPassDirection(unittest.TestCase):
+    def lost(self, angles=(5, 15, 26), headings=(0, 0, 0), ids=(7, 7, 7)):
+        s = GoalSelector()
+        for i, (angle, heading, tid) in enumerate(zip(angles, headings, ids)):
+            p = Pose(heading=math.radians(heading))
+            s.observe_frame(0.1 * i, p, [], Sighting(math.radians(angle), track_id=tid))
+        s.lose_nearby(est(0.3, 0.5, 0), p, 0.3)
+        s.update(est(0.3, 0.5, 0, seen=False), p, 0.3, visual=False)
+        return s
+
+    def test_rejected_carrier_only_turns_and_expires(self):
+        s = self.lost()
+        for i in range(1, 8):
+            t = 0.3 + 0.09 * i
+            s.observe_frame(t, Pose(), [Sighting(math.radians(39), track_id=7)])
+            g = s.update(est(t, 0.5, 0, seen=False), Pose(), t, visual=False)
+            self.assertEqual((g.kind, g.xy), ("viewpoint", (0, 0)))
+            self.assertAlmostEqual(math.degrees(g.face), 39 if i < 7 else 90)
+            self.assertIsNone(s.last_visual)
+
+    def test_broken_track_does_not_pick_up_the_number_again(self):
+        for others in ([], [Sighting(0.6, track_id=8)], [Sighting(-0.6, track_id=7)]):
+            s = self.lost()
+            s.observe_frame(0.31, Pose(), others)
+            s.observe_frame(0.4, Pose(), [Sighting(0.6, track_id=7)])
+            self.assertIsNone(s.pass_look.box_id)
+            self.assertEqual(s.look_side, 1)
+
+    def test_robot_turn_and_changed_id_are_not_passes(self):
+        self.assertEqual(self.lost(headings=(0, -10, -21)).pass_look.side, 0)
+        self.assertEqual(self.lost(ids=(7, 8, 8)).pass_look.side, 0)
+        self.assertEqual(self.lost(angles=(3, 10, 17)).pass_look.side, 0)
+        self.assertEqual(self.lost(angles=(-5, -15, -26), headings=(-165, -170, -175)).pass_look.side, -1)
+
+    def test_other_pairs_cannot_reverse_a_pass_when_the_box_disappears(self):
+        s = self.lost()
+        s.observe_frame(0.4, Pose(), [])
+        for t in (3.2, 3.31):
+            s.observe_pairs(t, [(0.6, -0.4)])
+        g = s.update(est(3.31, 0.5, 0, seen=False), Pose(), 3.31, visual=False)
+        self.assertGreater(g.face, 0)
+        self.assertIsNotNone(s.spin)
+
+    def test_three_opposite_scans_can_reverse_a_pass_but_three_ticks_cannot(self):
+        s = self.lost()
+        hidden = est(0.4, 0.5, 0, seen=False)
+        s.observe_pairs(0.4, [(0.5, -0.03)])
+        s.observe_pairs(0.5, [(0.5, -0.18)])
+        for t in (0.5, 0.52, 0.54):
+            self.assertGreaterEqual(s.update(hidden, Pose(), t, visual=False).face, 0)
+        s.observe_pairs(0.6, [(0.5, -0.30)])
+        self.assertGreaterEqual(s.update(hidden, Pose(), 0.6, visual=False).face, 0)
+        s.observe_pairs(0.7, [(0.5, -0.42)])
+        self.assertLess(s.update(hidden, Pose(), 0.7, visual=False).face, 0)
+        self.assertEqual(s.look_side, -1)
+
+
 class TestCloseLoss(unittest.TestCase):
     """Their box left the picture inside the gap. On the robot (2026-12-13) he
     walked past its right side 0.4 m away: it looked left, then right, each 35

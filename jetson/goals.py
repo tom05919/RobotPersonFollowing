@@ -82,14 +82,47 @@ class _PassLook:
     MAX_GAP = 0.35      # s, maximum age of a bearing
     MAX_AGE = 3.5       # s for the first look, about a half turn at 60 deg/s
     LEAD_S = 0.5        # s of motion for the initial bearing only, trial value
+    BOX_S = 0.6         # s from loss: track 1903 survived this long on Dec 14
+    EDGE = math.radians(20)    # trial values for the last confirmed box
+    SWEEP = math.radians(12)
 
     def __init__(self, t, xy):
         self.start = self.stamp = t
         self.origin = self.xy = xy
         self.moving = False
+        self.side = 0
+        self.box_id = self.box_t = self.box_face = None
+        self.walker = None
+        self.opposite = 0
+        self.opposite_stamp = None
         self.checked = []
         self.pair = None        # the pair an extra look is aimed at
         self.view = []          # (t, someone there) for each frame with the legs in the picture
+
+    def exit_side(self, history, t):
+        # Require motion in odometry. A turn of the robot alone can push a
+        # stationary person's box right out of the picture.
+        if len(history) < 3:
+            return
+        when, tid, face, angle = history[-1]
+        side = 1 if angle > 0 else -1
+        if (t - when <= 0.2 and abs(angle) >= self.EDGE
+                and side * _wrap(face - history[0][2]) >= self.SWEEP):
+            self.side = side
+            self.box_id, self.box_t, self.box_face = tid, when, face
+
+    def observe_box(self, t, robot, others, lost):
+        # A clipped box can outlive the appearance lock. Only extend an
+        # unbroken track on the same side, and never give it to the filter.
+        if self.box_id is None or t - lost > self.BOX_S or t - self.box_t > 0.2:
+            return
+        for o in others:
+            if o.track_id == self.box_id and self.side * o.bearing >= self.EDGE:
+                face = _wrap(robot.heading + o.bearing)
+                if abs(_wrap(face - self.box_face)) <= math.radians(30):
+                    self.box_t, self.box_face = t, face
+                    return
+        self.box_id = None
 
     def observe(self, stamp, pairs):
         dt = stamp - self.stamp
@@ -99,7 +132,11 @@ class _PassLook:
         reach = (0.20 if self.moving else 0.35) + MAX_SPEED * dt
         near = [p for p in pairs if not p.stationary() and math.dist(p.xy, self.xy) <= reach]
         if len(near) != 1 or near[0].moved_at is None:
+            self.opposite = 0
             return
+        if self.walker is not near[0] or dt > 0.2:
+            self.opposite = 0
+        self.walker = near[0]
         self.xy, self.stamp = near[0].xy, stamp
         self.moving = True
 
@@ -113,6 +150,30 @@ class _PassLook:
             return None
         return math.atan2(dy, dx)
 
+    def direction(self, robot, t):
+        hint = self.face(robot, t)
+        if not self.side:
+            return hint
+        if hint is not None and self.side * _wrap(hint - robot.heading) < 0:
+            # Three distinct scans of the same moving pair can overturn the exit.
+            if self.stamp != self.opposite_stamp:
+                self.opposite_stamp = self.stamp
+                self.opposite += 1
+            if self.opposite >= 3:
+                self.side = 0
+                return hint
+            # Pause briefly while the same pair crosses the centre.
+            return robot.heading
+        else:
+            self.opposite = 0
+        if self.box_t == t:
+            return self.box_face
+        if hint is not None:
+            return hint
+        # Keep turning through an empty view instead of slowing to centre
+        # the last scan after it has gone stale.
+        return _wrap(robot.heading + self.side * GoalSelector.SPIN_LEAD)
+
     def aim(self):
         """Where the legs being looked at are: the pair of an extra look, or
         the walker the first look follows. None while no look is at legs."""
@@ -121,6 +182,8 @@ class _PassLook:
         return self.xy if self.moving and not self.checked else None
 
     def next_face(self, tracks, robot, t, face):
+        if self.side:
+            return None   # keep sweeping past unrelated pairs on a clear exit
         # Check at most two other directions before the uninterrupted sweep.
         self.checked.append(face)
         if len(self.checked) > 2:
@@ -208,6 +271,7 @@ class GoalSelector:
         self.look_here = False     # lost within the gap: look all the way round before any search
         self.spin = None           # (last heading, turned so far) while turning round
         self.pass_look = None
+        self.boxes = []            # recent confirmed bearings in odometry
         self.pairs = []
         self.pair_stamp = -math.inf
         self.look_side = 1         # ... turning this way: +1 left, -1 right
@@ -297,7 +361,14 @@ class GoalSelector:
     def observe_frame(self, t, robot, others, target=None):
         """A camera frame: others are the boxes (Sightings, robot frame) the
         lock did not take as them; target is theirs, or None."""
+        if target is not None:
+            tid = target.track_id
+            self.boxes = [b for b in self.boxes if b[1] == tid and t - b[0] <= 0.4]
+            if tid is not None:
+                self.boxes.append((t, tid, _wrap(robot.heading + target.bearing), target.bearing))
         pl = self.pass_look
+        if pl is not None and target is None:
+            pl.observe_box(t, robot, others, self.lost_at[0])
         if pl is None or self.looks is None:
             return
         if target is not None:
@@ -348,10 +419,14 @@ class GoalSelector:
             dy = y + vy * _PassLook.LEAD_S - robot.y
             if math.hypot(dx, dy) > 1e-3:
                 face = math.atan2(dy, dx)
+        self.pass_look = _PassLook(self.last_visual if self.last_visual is not None else t, est.xy)
+        self.pass_look.exit_side(self.boxes, t)
+        side = self.pass_look.side
+        if side and side * _wrap(face - robot.heading) < self.NEAR_LOOK_ANGLE:
+            face = _wrap(robot.heading + side * self.NEAR_LOOK_ANGLE)
         self.lost_at = (t, robot.x, robot.y, face)
         self.look_side = -1 if _wrap(face - robot.heading) <= -self.SIDE_MIN_ANGLE else 1
         self.look_here = True
-        self.pass_look = _PassLook(self.last_visual if self.last_visual is not None else t, est.xy)
         self.looks, self.seen_since, self.last_point, self.spin = None, None, None, None
         self._set(VIEWPOINT, t)
 
@@ -374,8 +449,12 @@ class GoalSelector:
         # Issue the predicted look first. Subsequent scans can redirect it
         # without continuously resetting the dwell and timeout clocks.
         if self.pass_look is not None and self.looks is not None:
-            hint = self.pass_look.face(robot, t)
+            pl = self.pass_look
+            side = pl.side
+            hint = pl.direction(robot, t)
             if hint is not None:
+                if side and not pl.side:
+                    self.look_side = -side
                 self._redirect(hint)
                 if abs(_wrap(robot.heading - hint)) >= math.radians(15):
                     self.look_since = None

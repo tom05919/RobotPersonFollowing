@@ -54,9 +54,10 @@ class TestClosePass(unittest.TestCase):
     def test_pass_and_jump_recover_without_driving(self):
         for scene, seed in (("pass-right", 0), ("pass-left", 0), ("jump", 2)):
             with self.subTest(scene=scene):
-                # Keep the PR 30 comparison independent of the Dec 14 leg
-                # search. Both historical policies inherit today's stack.
-                with patch("goals._PassLook.LEAD_S", 0.0), patch("goals.GoalSelector.observe_pairs"):
+                # Both PR 30 policies predate the leg search and exit turn.
+                # Keep the current policy below unpatched.
+                with patch("goals._PassLook.LEAD_S", 0.0), patch("goals.GoalSelector.observe_pairs"), \
+                        patch("goals._PassLook.exit_side"):
                     old, new = (close_pass.trial((scene, seed, p, 15, 0.08)) for p in ("ty", "stationary"))
                 if scene != "jump":
                     current = close_pass.trial((scene, seed, "ty", 15, 0.08))

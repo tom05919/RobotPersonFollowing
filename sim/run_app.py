@@ -72,6 +72,7 @@ EXTRA["u-turn"] = crowd.turn_scene()
 EXTRA["trash-can"] = crowd.can_scene()
 EXTRA["trash-can-near"] = crowd.can_scene(near=True)
 for side in (-1, 1):
+    EXTRA.update((s.name, s) for s in crowd.pass_variants(side))
     for make_scene in (crowd.aisle_pass, crowd.clutter_pass):
         for stop in (False, True):
             scene = make_scene(side, stop)

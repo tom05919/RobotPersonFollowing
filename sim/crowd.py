@@ -94,6 +94,23 @@ def clutter_pass(side=1, stop=False):
     return replace(scene, name="clutter-" + scene.name, parts=scene.parts + parts)
 
 
+def pass_variants(side):
+    """Change what happens just as the target leaves the camera in the aisle."""
+    scene = aisle_pass(side, stop=True)
+    target, *others = scene.people
+    suffix = "-left" if side > 0 else "-right"
+    approach = target.points[:5] + [(0.1, side * 0.26)]
+    for name, path in (("halt", approach), ("reverse", approach + approach[-2::-1])):
+        route = Route(path, speed=target.speed, start=target.start)
+        yield replace(scene, name=name + suffix, about=name + " beside the robot",
+                      people=[route, *others])
+    # Cross just after the target goes by. A different walker can still be
+    # moving near the last fix when the camera turns back toward the aisle.
+    crossing = Route([(-0.55, -1.4 * side), (-0.55, 0.94 * side)], speed=0.9, start=3.65)
+    yield replace(scene, name="pass-cross" + suffix, about="a bystander crosses behind the target",
+                  people=[target, crossing, *others[1:]])
+
+
 def can_scene(side=-1, can_height=0.45, near=False):
     """Robot, 2026-12-14: a trash can 0.3 m across set 0.5 m in front of the
     robot, on the line to the target 1.6 m away. It hides their legs from the
