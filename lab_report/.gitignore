@@ -1,0 +1,18 @@
+# Real robot camera footage and stills: they show bystanders, so they stay
+# on this Mac and out of the public repo. The sim media, plots and CAD renders
+# are fine to share.
+media/07_robot_tests/1202_jetson_annotated_camera.jpg
+media/07_robot_tests/1211_robot_session_*.png
+media/07_robot_tests/1213_robot_uturn_corner_frames.jpg
+media/07_robot_tests/1213_robot_uturn_corner_loss.png
+media/07_robot_tests/1214_robot_close_pass_replay.mp4
+media/07_robot_tests/1214_robot_close_pass_panel.jpg
+media/07_robot_tests/1214_robot_passes.jpg
+media/from_chats/1125_jetson_camera_first_frame*
+media/from_chats/1125_yolo_first_test_bus_image.*
+media/from_chats/1127_follow_web_ui_first.*
+media/from_chats/1202_follow_web_ui_on_robot.*
+media/from_chats/1210_follow_ui_real_with_lidar_panel.*
+media/from_chats/1212_robot_session_frames_*
+media/from_chats/1213_reid_crops_labelled.*
+media/from_chats/1215_robot_camera_demo_crowd.*
