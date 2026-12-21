@@ -1,0 +1,1664 @@
+% =============================================================================
+%  ECE 302 Final Project Report  --  Tom Wang and Ty Lipscomb, Bench 209
+%
+%  HOW THIS FILE IS SET UP
+%
+%  1. One file. Paste it into Overleaf as main.tex and it compiles with
+%     pdfLaTeX. The diagrams and charts are drawn in TikZ.
+%  2. Figures. Upload the figures/ folder next to main.tex. A figure whose
+%     file is missing shows a red placeholder box with the file name instead
+%     of stopping the compile.
+%  3. Links. Every video and file link lives in the "LINK REGISTRY" just
+%     below. URLs must not contain % or #.
+%  4. Section numbers match the course format: 1 title block, 2 outcome
+%     summary, 3 Design, 4 Implementation, 5 Evaluation, 6 Reflection,
+%     7 Linked project files.
+%  5. Lines starting "% src:" say which repo document a number came from.
+%     Paths are in tom05919/RobotPersonFollowing at origin/main 09c9ee2
+%     unless a branch is named.
+% =============================================================================
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,array,longtable}
+\usepackage[table]{xcolor}
+\usepackage{siunitx}
+\usepackage{enumitem}
+\usepackage{caption,subcaption}
+\usepackage[section]{placeins}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[colorlinks=true,urlcolor=linkblue,linkcolor=black,citecolor=black]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+
+% ----- colours ---------------------------------------------------------------
+\definecolor{linkblue}{HTML}{1A4FA0}
+\definecolor{todo}{HTML}{B3261E}
+\definecolor{pass}{HTML}{1B6E3C}
+\definecolor{csense}{HTML}{E4EEF9}
+\definecolor{cproc}{HTML}{FCEBD6}
+\definecolor{cact}{HTML}{E3F2E1}
+\definecolor{cfeed}{HTML}{EEEEEE}
+\definecolor{cpower}{HTML}{F9E3E3}
+
+% ----- links -------------------------------------------------------------------
+\def\NoLink{}
+\newcommand{\setlink}[2]{\edef#1{\detokenize{#2}}}
+% \video{\LinkName}{Video: what it shows}   a short descriptive video link
+\newcommand{\video}[2]{%
+  \ifx#1\NoLink
+    \textcolor{todo}{$\blacktriangleright$\,#2 \textbf{[link pending]}}%
+  \else
+    \href{#1}{$\blacktriangleright$\,#2}%
+  \fi}
+% \filelink{\LinkName}{Label}   the same for files and folders
+\newcommand{\filelink}[2]{%
+  \ifx#1\NoLink
+    \textcolor{todo}{#2 \textbf{[link pending]}}%
+  \else
+    \href{#1}{#2}%
+  \fi}
+\newcommand{\evidence}[1]{\par\smallskip\noindent\textbf{Evidence.} #1\par\smallskip}
+
+% =============================================================================
+%  LINK REGISTRY  --  the only place a URL is typed.
+%  Each link must open in a private browser window while signed out
+%  (course notes 5.7.2): share as "anyone with the link can view".
+% =============================================================================
+% --- the project video (Robot-Tracking-V4.mp4, four tests with the live map) ---
+\setlink{\LinkDemoVideo}{https://drive.google.com/file/d/1zPWpB79FAwajbgqTCuIhs01EpV1a_pQ8/view}
+% --- "Balance, track, follow.mov": balancing, turning to face us, following -----
+\setlink{\LinkVidBalance}{https://drive.google.com/file/d/1RjKFkgKxOUG3iBY1HnB6PiGPXbJUcaBk/view}
+% --- "First person identifying.mov": the first person-detection test -----------
+\setlink{\LinkVidIdentify}{https://drive.google.com/file/d/1ehYI4wJeNmRJkJAVTZoAyh2i7LEWFXcD/view}
+% --- Drive folder that holds all three videos ----------------------------------
+\setlink{\LinkVideoFolder}{https://drive.google.com/drive/folders/1WrYk83wCyjY2GnTmKQeS2rBrdkHxZ69S}
+% --- project files --------------------------------------------------------------
+\setlink{\LinkRepo}{https://github.com/tom05919/RobotPersonFollowing}
+% =============================================================================
+
+% ----- title-block fields --------------------------------------------------------
+\newcommand{\ProjectTitle}{A Self-Balancing Robot That Follows One Person and Finds Them Again}
+\newcommand{\CourseLine}{ECE 302 \textperiodcentered{} Final Project Report}
+\newcommand{\GroupLine}{Bench 209}
+\newcommand{\SubmissionDate}{\today}
+
+% ----- figures that may not be uploaded yet -------------------------------------
+\newcommand{\reportgraphic}[2][\linewidth]{%
+  \IfFileExists{#2}{\includegraphics[width=#1]{#2}}{%
+    \fbox{\parbox[c][0.32\linewidth][c]{\dimexpr#1-2\fboxsep-2\fboxrule\relax}{%
+      \centering\small\textcolor{todo}{Figure not uploaded yet:}\\
+      \texttt{\detokenize{#2}}}}}}
+% one practice space: picture with its name underneath
+\newcommand{\scenefig}[1]{\begin{minipage}[t]{0.24\linewidth}\centering
+  \reportgraphic{figures/scene_#1.jpg}\\[1pt]
+  {\footnotesize\texttt{#1}}\end{minipage}}
+
+% ----- page style ------------------------------------------------------------------
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small ECE 302 Final Project Report}
+\rhead{\small Wang \& Lipscomb}
+\cfoot{\small\thepage}
+\setlength{\headheight}{14pt}
+\titleformat{\section}{\Large\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries}{\thesubsubsection}{0.6em}{}
+\setlist{itemsep=2pt,topsep=4pt}
+% let figures and tables share pages with text instead of taking a page each
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.75}
+\setcounter{topnumber}{3}\setcounter{bottomnumber}{2}\setcounter{totalnumber}{5}
+\captionsetup{font=small,labelfont=bf}
+\sisetup{detect-all}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\status}[2]{\textcolor{#1}{\textbf{#2}}}
+% Shaded heading band that starts a group of rows in the outcome table.
+\newcommand{\outcomegroup}[1]{%
+  \rowcolor{black!12}[0pt][0pt]\multicolumn{4}{@{}l@{}}{\rule[-0.9ex]{0pt}{3.2ex}\hspace{5pt}\textbf{#1}}\\
+  \addlinespace[4pt]}
+
+% ----- TikZ styles shared by the diagrams ----------------------------------------
+\tikzset{
+  >=Latex,
+  blk/.style={draw, rounded corners=2pt, align=center, minimum height=10mm,
+              text width=27mm, inner sep=3pt},
+  lbl/.style={font=\scriptsize, align=center, inner sep=1.5pt},
+}
+
+\begin{document}
+
+% =============================================================================
+%  1  TITLE BLOCK
+% =============================================================================
+\thispagestyle{plain}
+\begin{center}
+  {\small\scshape \CourseLine}\\[6pt]
+  {\LARGE\bfseries \ProjectTitle\par}\vspace{10pt}
+  \begin{tabular}{c@{\hspace{3em}}c}
+    \textbf{Tom Wang} & \textbf{Ty Lipscomb}\\
+    NetID \texttt{tw6600} & NetID \texttt{tl1997}
+  \end{tabular}\\[8pt]
+  {\small \GroupLine{} \quad\textperiodcentered\quad Submitted \SubmissionDate}
+\end{center}
+\vspace{2pt}\hrule\vspace{10pt}
+
+% =============================================================================
+%  2  FINAL OUTCOME SUMMARY
+% =============================================================================
+\setcounter{section}{1}
+\section{Final Outcome Summary}
+\label{sec:summary}
+
+We built a two-wheeled self-balancing robot that carries a camera, a 2D LiDAR
+and a Jetson computer. You choose a person by clicking on them in the camera
+view. The robot then follows that person across a flat indoor floor, steers
+around things in its way, and goes looking for them when they leave its sight.
+
+\begin{center}
+\fbox{\parbox{0.92\linewidth}{\centering
+\textbf{Project video:}\quad
+\video{\LinkDemoVideo}{Video: project demo, four tests with the live LiDAR map}}}
+\end{center}
+% NOTE (Ty): the uploaded cut is 82 s. The course asks for about three minutes:
+% introduce both team members, explain the project, then show it working.
+
+{\small
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.24\linewidth}
+    >{\raggedright\arraybackslash}p{0.36\linewidth}
+    >{\raggedright\arraybackslash}p{0.09\linewidth}
+    >{\raggedright\arraybackslash}p{0.21\linewidth}@{}}
+\caption{Outcome against each success criterion. The first four were the
+targets in our proposal. We added the next three during the project
+(\cref{sec:objective}).}\label{tab:outcome}\\
+\toprule
+\textbf{Success criterion} & \textbf{Final result} & \textbf{Status} & \textbf{Evidence}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Success criterion} & \textbf{Final result} & \textbf{Status} & \textbf{Evidence}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\outcomegroup{Original targets (from our proposal)}
+Balances on its own while carrying the Jetson, camera and LiDAR
+  & Stands within \SI{0.6}{\degree} and \SI{4}{mm} in its quietest stretch with a \SI{379}{g} payload, and recovered from every push
+  & \status{pass}{Pass}
+  & \video{\LinkVidBalance}{Video: balance, track, follow}; \cref{fig:balance} \\[3pt]
+Follows one chosen person on a flat indoor floor for at least \SI{60}{s}
+  & One logged run of \SI{293}{s} driving, about \SI{72}{m}, with the person in view \SI{80}{\percent} of the time
+  & \status{pass}{Pass}
+  & \video{\LinkDemoVideo}{Video: demo, test 01}; \cref{tab:robotrun} \\[3pt]
+Vision updates at least 10 times per second
+  & \SI{15.4}{Hz} loop while driving (\SI{6.5}{Hz} before our speed-up work)
+  & \status{pass}{Pass}
+  & \Cref{tab:stages,fig:yolo} \\[3pt]
+Stops safely when commands stop arriving
+  & The firmware stops the robot and keeps it balancing after \SI{0.3}{s} without a command. This stopped the robot 12 times while driving in one run, when our search code stalled
+  & \status{pass}{Pass}
+  & \Cref{fig:steptest,tab:debug}; 30\,270 host-test checks \\
+\addlinespace[8pt]
+\outcomegroup{Goals we added during the project}
+Stays on the chosen person when other people are in view
+  & On hand-labelled frames from three recorded sessions it stayed on the right person in 28, followed the wrong person in 0, and let go in 8. On the robot there were nine losses in one run, and every re-find was the right person
+  & \status{pass}{Pass}
+  & \video{\LinkDemoVideo}{Video: demo, test 03} \\[3pt]
+Goes around obstacles using the LiDAR map and A*
+  & In simulation the chair space passed 10 of 10, and the twin never came closer than \SI{8}{cm} to an obstacle. On the robot we showed it going around a cardboard barrier and a desk, but we have no counted trials
+  & \status{pass}{Pass}
+  & \video{\LinkDemoVideo}{Video: demo, tests 01 and 02}; \cref{tab:ablation} \\[3pt]
+Finds the person again after losing sight
+  & On the robot it re-found the person after \SI{23}{s} out of sight around a desk, and about \SI{4}{s} after each of two close losses. In simulation it re-found the person after 68 of 74 losses, with a median of \SI{6.6}{s}
+  & \status{pass}{Pass}
+  & \video{\LinkDemoVideo}{Video: demo, tests 02 and 04} \\
+\end{longtable}}
+% src: balance 0.6 deg / 4 mm, 379 g      docs/2026-12-01-balance-sim-to-real.md
+% src: 293 s, 72 m, 80 %, nine losses     docs/2026-12-13-afternoon-run.md
+% src: 15.4 Hz / 6.45 Hz                  docs/2026-12-12-frame-rate.md, 2026-12-13-afternoon-run.md
+% src: 30270 checks                       firmware `make -s test` at 09c9ee2
+% src: 39 timeout stops                   docs/2026-12-13-afternoon-run.md (39 gaps of 0.39 to 0.50 s)
+% src: 28 right / 0 wrong / 8 lost of 39  docs/superpowers/specs/2026-12-11-osnet-look-design.md, target_lock.py band fit
+% src: 23 s, 4 s                          captions in the demo video; 2026-12-13-afternoon-run.md
+% src: sim numbers                        data/sim_eval_09c9ee2.txt (re-run of sim/evaluate.py)
+
+% =============================================================================
+%  3  DESIGN
+% =============================================================================
+\section{Design}
+\label{sec:design}
+
+\subsection{Objective and success criteria}
+\label{sec:objective}
+
+Our objective was to build a small, two-wheeled robot that follows one person
+indoors without having the person do anything special (holding a marker, for
+example). Our measurable targets were having the robot balance upright,
+updating vision roughly 10 times per second, and having it follow our person
+for at least \SI{60}{s}.
+
+These goals weren't particularly hard to hit, so we ended up wanting to make
+our robot more robust in a real room. We now wanted it to stay on the chosen
+person even when different people enter the frame, route around obstacles in
+the space, and find the person after losing them around a corner, for example.
+
+\subsection{System overview}
+\label{sec:overview}
+
+Our robot has two processors that share the work. The STM32 on the robot's own
+board runs the balance loop every \SI{5}{ms} from the IMU and wheel encoders
+and drives the two motors. The Jetson reads the camera and the LiDAR, decides
+where to go, and sends the STM32 only forward speed and turn rate. The STM32
+sends back a line of telemetry every \SI{5}{ms}, which the Jetson uses for
+odometry. A web page served by the Jetson is the user interface. It shows the
+camera view with a box on each person, a top-down map, and \textsf{Follow} and
+\textsf{Stop} buttons. See \cref{fig:system} for the hardware overview.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+  big/.style={blk, text width=40mm}]
+  \node[blk, fill=csense] (cam)   at (0, 4.6)   {USB camera\\720p, 30 frames/s};
+  \node[blk, fill=csense] (lidar) at (0, 3.2)   {LD19 2D LiDAR\\\ang{360}, \SI{10}{Hz}, \SI{12}{m}};
+  \node[big, fill=cproc, minimum height=27mm] (jet) at (6.3, 3.9)
+        {\textbf{Jetson Orin Nano Super}\\[2pt]person detection, identity\\LiDAR map, A*, steering\\lost-person search\\web page server};
+  \node[blk, fill=cfeed]  (web)   at (12.5, 3.9) {Laptop or phone\\camera view, map,\\Follow / Stop};
+  \node[blk, fill=csense] (imu)   at (0, 0.75)  {MPU6050 IMU\\\SI{200}{Hz}};
+  \node[blk, fill=csense] (enc)   at (0, -0.5)  {Wheel encoders\\1320 counts/turn};
+  \node[blk, fill=csense] (us)    at (0, -1.75) {Ultrasonic ranger,\\battery voltage};
+  \node[big, fill=cproc, minimum height=32mm] (stm) at (6.3, -0.5)
+        {\textbf{STM32F103RCT6}\\(Yahboom board)\\[2pt]\SI{5}{ms} balance loop\\drive command, \SI{0.3}{s} timeout\\telemetry};
+  \node[blk, fill=cact]   (drv)   at (12.5, 0.45) {On-board H-bridge\\\SI{25}{kHz} PWM};
+  \node[blk, fill=cact]   (mot)   at (12.5, -1.3) {2 $\times$ MD520 gear\\motor, 1:30,\\\SI{67}{mm} wheels};
+
+  \draw[->] (cam.east)   -- node[lbl,above]{USB video}  (cam.east -| jet.west);
+  \draw[->] (lidar.east) -- node[lbl,above]{USB serial} (lidar.east -| jet.west);
+  \draw[<->] (jet.east)  -- node[lbl,above]{Wi-Fi} node[lbl,below]{HTTP} (web.west);
+  \draw[->] (imu.east)   -- node[lbl,above]{I\textsuperscript{2}C} (imu.east -| stm.west);
+  \draw[->] (enc.east)   -- node[lbl,above]{quadrature} (enc.east -| stm.west);
+  \draw[->] (us.east)    -- node[lbl,above]{echo, ADC}  (us.east -| stm.west);
+  \draw[->] (stm.east |- drv.west) -- node[lbl,above]{4 PWM} (drv.west);
+  \draw[->] (drv) -- (mot);
+  \draw[->] ([xshift=-7mm]jet.south) -- node[lbl,left]{speed, turn rate\\(\texttt{\$V} packet)} ([xshift=-7mm]stm.north);
+  \draw[->] ([xshift=7mm]stm.north) -- node[lbl,right]{telemetry\\\SI{200}{Hz}} ([xshift=7mm]jet.south);
+  \draw[->,dashed] (web.south west) -- node[lbl,sloped,above]{BLE stop key} (stm.north east);
+\end{tikzpicture}
+\caption{System block diagram. Blue: sensing. Orange: processing. Green:
+actuation. Grey: user feedback. The link between the Jetson and the STM32 is
+USB serial at 230\,400 baud. The motors move the wheels, and the encoders and
+IMU measure the result, which closes the loop. Power is shown separately in
+\cref{fig:power}.}
+\label{fig:system}
+\end{figure}
+
+\Cref{fig:pipeline} shows what the Jetson does with each camera frame. It is
+one Python program with no ROS. The camera gives the direction to each person;
+the LiDAR gives the range to their legs and the walls of the room. A filter
+keeps the chosen person's position and velocity, and that estimate drives
+either direct steering or, when something is in the way, a planned route.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+  blk/.append style={text width=25mm, minimum height=11mm}]
+  \node[blk, fill=csense] (cam)   at (0, 4.0)    {Camera frame};
+  \node[blk, fill=cproc]  (det)   at (3.3, 4.0)  {Detect and track\\YOLO26n, BoT-SORT};
+  \node[blk, fill=cproc]  (id)    at (6.6, 4.0)  {Identity lock\\OSNet looks};
+  \node[blk, fill=cproc]  (filt)  at (9.9, 4.0)  {Person filter\\position, velocity};
+  \node[blk, fill=cproc]  (goal)  at (13.2, 4.0) {Goal selector\\follow or search};
+  \node[blk, fill=csense] (lid)   at (0, 2.2)    {LiDAR scan};
+  \node[blk, fill=cproc]  (clean) at (3.3, 2.2)  {Scan clean-up\\tilt, skew, mask};
+  \node[blk, fill=cproc]  (legs)  at (6.6, 2.2)  {Leg detector};
+  \node[blk, fill=cproc]  (steer) at (13.2, 2.2) {Steering\\direct, or A* + RMP};
+  \node[blk, fill=csense] (odo)   at (0, 0.4)    {Odometry\\encoders, gyro};
+  \node[blk, fill=cproc]  (grid)  at (6.6, 0.4)  {Occupancy grid\\\SI{5}{cm} cells, \SI{10}{m}};
+  \node[blk, fill=cproc]  (dist)  at (9.9, 0.4)  {Distance field};
+  \node[blk, fill=cact]   (gate)  at (13.2, 0.4) {Safety gate\\then \texttt{\$V} command};
+
+  \draw[->] (cam) -- (det); \draw[->] (det) -- (id); \draw[->] (id) -- (filt);
+  \draw[->] (filt) -- (goal); \draw[->] (goal) -- (steer); \draw[->] (steer) -- (gate);
+  \draw[->] (lid) -- (clean); \draw[->] (clean) -- (legs);
+  \draw[->] (legs.east) -| node[lbl,pos=0.25,above]{range} (filt.south);
+  \draw[->] (clean.south) |- ([yshift=2mm]grid.west);
+  \draw[->] (odo.east) -- node[lbl,above,pos=0.3]{pose} ([yshift=-2mm]grid.west);
+  \draw[->] (grid) -- (dist); \draw[->] (dist) -- (gate);
+  \draw[->] (dist.north east) -- (steer.south west);
+\end{tikzpicture}
+\caption{Software pipeline on the Jetson, run once per camera frame. The
+camera supplies direction and the LiDAR supplies range. The occupancy grid
+also feeds the goal selector, which looks for unexplored edges of the map when
+it is searching (\cref{sec:search}).}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Design decisions, with justifications}
+\label{sec:decisions}
+
+\paragraph{Chassis and balance controller.}
+We built the robot on a Yahboom STM32 balance car in place of the custom frame
+from our proposal. The kit has an STM32F103RCT6 board with an MPU6050 IMU, an
+on-board H-bridge, and two MD520 gear motors (1:30) with encoders that give
+1320 counts per wheel turn. It balanced out of the box, which let us put our
+time into vision and search. We rebuilt Yahboom's balance code with the Arm
+GNU toolchain and added our own modules to it. The motors' datasheet stall
+torque is \SI{0.471}{N.m} at \SI{12}{V}, and we measured a free-wheel top speed
+of 325~rpm at \SI{12.5}{V}, which is \SI{1.14}{m/s} on the \SI{67}{mm} wheels.
+The balance loop uses about \SI{1.7}{ms} of each \SI{5}{ms} tick, so we had
+room to add command handling and telemetry.
+% src: README.md, firmware/APP/app_motor.h, sim/balance_car.xml
+
+\paragraph{Two processors, with balance kept on the microcontroller.}
+Balancing needs a steady \SI{200}{Hz} loop, but vision on the Jetson only runs
+at about \SI{15}{Hz} and its timing changes with the scene. So we kept balance
+and the motor limits on the STM32, and the Jetson only asks for a speed and a
+turn rate. If the Jetson freezes, the robot still stands. The firmware drops
+any command older than \SI{0.3}{s}, and the robot then stops and balances. It
+also clamps speed to \SI{1000}{mm/s} and turn rate to \SI{120}{\degree/s}, and
+it cuts the motors past \SI{40}{\degree} of tilt or below \SI{9.6}{V}.
+% src: firmware/APP/drive_cmd.h, firmware/APP/app_motor.c
+
+\paragraph{Vision computer: Jetson Orin Nano Super.}
+We used the Jetson because it can run the person detector on its GPU
+(\SI{6.4}{ms} per frame after our speed-up work, \cref{fig:yolo}) and it has
+\SI{8}{GB} of memory, which fits the detector, the identity network and the
+map at once. We ran it in its \SI{25}{W} mode. On the bench the board drew
+\SI{7}{W} idle and about \SIrange{9}{10}{W} running the follow loop on
+recorded frames, which is why a small separate battery was enough.
+% src: docs/2026-12-12-frame-rate.md
+
+\paragraph{Link: USB serial at 230\,400 baud.}
+The board's USB-C port already has a CH340K USB-to-serial chip wired to
+USART1, so one cable both flashes the firmware and carries our commands. A
+command is a short text packet, \texttt{\$V,<speed mm/s>,<turn deg/s>\#}.
+Going the other way, the STM32 sends a 20-column telemetry line every
+\SI{5}{ms}, so the Jetson gets wheel counts and gyro rate at \SI{200}{Hz} for
+odometry.
+% src: jetson/link.py, firmware/APP/app_control.c
+
+\paragraph{Camera: ELP-USBFHD01M-L21 with a \SI{2.1}{mm} lens.}
+We used a small USB board camera that mounts in our printed mast, in place of
+the Logitech C270 from the proposal. We read it as $1280\times720$ MJPEG at 30
+frames per second. We fixed the exposure at \SI{6}{ms}, because automatic
+exposure smeared the picture whenever the robot turned.
+% src: jetson/camera.py, docs/2026-12-12-frame-rate.md
+
+\paragraph{LiDAR: LDROBOT LD19.}
+A camera alone tells us the direction to a person but only a rough distance,
+and it can't see the walls behind the robot. Searching for a lost person and
+routing around furniture both need a map, so we added a 2D LiDAR. The LD19
+scans \ang{360} at \SI{10}{Hz}, about 4500 points per second, out to
+\SI{12}{m}. It weighs \SI{47}{g} and draws about \SI{180}{mA} at \SI{5}{V}, so
+a Jetson USB port can power it and it adds little weight above the axle. We
+read it on the Jetson through its CP2102 adapter, since the STM32 board's own
+LiDAR port expects a different sensor's packet format.
+% src: docs/superpowers/specs/2026-11-26-search-and-avoid-roadmap.md, plan spec :122-134
+
+\paragraph{Person detector and identity.}
+We detect people with YOLO26n and track them with BoT-SORT, restricted to the
+person class. A tracker's ID number changes when people cross, so the robot
+keeps its own lock on the person who was clicked. We first tried comparing
+clothing color, but in simulation other people scored 0.78 against our target,
+which is about what the target scored. We switched to OSNet-AIN, a network
+that turns a picture of a person into a list of numbers describing how they
+look. With it, other people scored 0.40 in simulation. On the robot's recorded
+sessions the gap was smaller, with a median of 0.62 for other people and 0.89
+for our person. The lock accepts a match when the similarity (the
+cosine between the two lists) is between 0.62 and 0.85. We fitted that range
+on three sessions that we labelled by hand. We set it up so that it would
+rather let go of the person than follow the wrong one.
+% src: docs/superpowers/specs/2026-12-11-osnet-look-design.md, jetson/target_lock.py
+
+\paragraph{Plain Python instead of ROS.}
+The Jetson runs Ubuntu 24.04, so ROS would have meant ROS~2 Jazzy with a
+transform tree, cost maps and a robot description to maintain. None of that
+adds behavior we needed, and the LD19 only needs a short packet reader. We
+wrote the whole stack in Python and NumPy, which also meant the same code
+could run against the simulator unchanged.
+% src: plan spec :138-141
+
+\paragraph{Steering: direct or planned.}
+When the line to the person is clear by \SI{0.25}{m}, the robot steers
+straight at them using bearing and range. If something blocks that line, it
+plans a route with A* on the occupancy grid and follows it with a local
+controller built from Riemannian motion policies (RMP). We tried running the
+planner all the time, but it made the robot turn away from the person at the
+start of a run (\cref{sec:debugging}).
+% src: jetson/stack.py _navigate, docs/2026-12-12-follow-replay.md
+
+\paragraph{Power: a separate battery for the Jetson.}
+We looked at three ways to power the Jetson: straight from the robot's
+\SI{12}{V} pack, from that pack through a buck-boost converter, or from its
+own battery. Sharing the motor pack risks a brown-out when the motors reverse,
+so we gave the Jetson its own three-cell pack (\SI{10.8}{V}, \SI{3000}{mAh},
+\SI{159}{g} by the seller's listing). Before that we had studied a heavier
+\SI{288}{g} power bank and where it could sit on the robot.
+% src: origin/w10-lidar-mount docs/2026-12-02-lidar-mount-power-speed.md, origin/w17-battery-pack doc
+
+\paragraph{Mechanical: printed case and camera mast on the stock chassis.}
+The Jetson stays on its stock carrier board inside a printed tray and lid, and
+a printed mast holds the camera lens \SI{127}{mm} above the lid. The camera
+tilts on the mast, and we checked that it clears from \SI{-35}{\degree} to
+\SI{+20}{\degree}. We wrote the parts as CadQuery
+scripts, where every dimension is a parameter. The scripts also check that the
+parts fit the vendors' 3D models.
+The Jetson, case, camera and cables added \SI{379}{g} to a \SI{953}{g} robot
+and raised its center of mass, which is what forced the balance retune in
+\cref{sec:debugging}. With the LiDAR and the Jetson battery added, the whole
+robot weighed \SI{1636}{g} on 14 December.
+% src: cad/enclosure.py, README.md, docs/2026-12-01-balance-sim-to-real.md,
+%      lab_report/README.md section 1 (1636 g measured)
+
+\paragraph{Where the following and search ideas came from.}
+We planned the following and search stack on 2 December from two papers. From
+ETH's ``Obstacle-Avoidant Leader Following with a Quadruped Robot''
+(arXiv:2410.00572) we took the constant-velocity filter on the leader, the set
+point next to the leader, the RMP steering, and removing moving people before
+mapping. Their robot follows a radio beacon. Ours has no beacon, so we feed
+the filter with the camera bearing and the LiDAR leg range, and we use a click
+plus appearance for identity. From RPF-Search (arXiv:2503.02188) we took the
+frontier search with reachability, which asks where the person could have
+walked in the time since we lost them. Neither paper uses A*. We added that
+part, and we adapted both ideas to a 2D map on a balancing robot.
+% src: lab_report/README.md section 8; docs/superpowers/specs/2026-12-02-beacon-free-following-and-search-plan.md
+
+\subsection{Schematics}
+\label{sec:schematics}
+
+We didn't build a circuit board. We used the Yahboom board unmodified and
+added off-the-shelf USB devices, so the only wiring we did ourselves is what
+\cref{fig:interconnect} shows. \Cref{tab:pins} lists every microcontroller pin
+the project uses. The schematic of the board itself is Yahboom's, not ours.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  dev/.style={draw, align=center, minimum height=8mm, text width=23mm, inner sep=2pt},
+  pin/.style={font=\tiny\ttfamily, fill=white, inner sep=1pt}]
+  % Jetson row
+  \node[dev, fill=cproc, text width=44mm, minimum height=12mm] (jet) at (0, 6.4)
+        {\textbf{Jetson Orin Nano Super dev kit}\\3 $\times$ USB-A, DC jack};
+  \node[dev, fill=csense] (cam)  at (-6.4, 6.4) {ELP USB camera};
+  \node[dev, fill=csense] (cp)   at (6.4, 6.9)  {CP2102 adapter\\$\rightarrow$ LD19 LiDAR};
+  \node[dev, fill=cpower] (jbat) at (6.4, 5.7)  {Jetson battery\\\SI{10.8}{V}, 3 $\times$ 18650};
+  \node[dev, fill=cfeed]  (ch)   at (0, 4.6)    {CH340K (on board)\\USB-C socket};
+  % MCU
+  \node[draw, fill=cproc, minimum width=32mm, minimum height=62mm, align=center] (mcu) at (0, 0.3)
+        {\textbf{STM32F103RCT6}\\Yahboom board\\(unmodified)};
+  % left devices
+  \node[dev, fill=csense] (imu)  at (-6.4, 2.7)  {MPU6050 IMU};
+  \node[dev, fill=csense] (encl) at (-6.4, 1.5)  {Left encoder};
+  \node[dev, fill=csense] (encr) at (-6.4, 0.3)  {Right encoder};
+  \node[dev, fill=csense] (us)   at (-6.4, -0.9) {Ultrasonic ranger};
+  \node[dev, fill=cpower] (bat)  at (-6.4, -2.1) {Robot battery\\divider $\times 4.03$};
+  % right devices
+  \node[dev, fill=cact]   (hl)   at (6.4, 2.7)   {H-bridge, left motor};
+  \node[dev, fill=cact]   (hr)   at (6.4, 1.5)   {H-bridge, right motor};
+  \node[dev, fill=cfeed]  (ble)  at (6.4, 0.3)   {BLE module};
+  \node[dev, fill=cfeed]  (oled) at (6.4, -0.9)  {OLED display};
+  \node[dev, fill=cfeed]  (ui)   at (6.4, -2.1)  {Key, buzzer, LED};
+
+  \draw (cam.east) -- node[pin]{USB-A, UVC} (jet.west);
+  \draw (jet.east |- cp.west) -- node[pin]{USB-A, 230400 8N1} (cp.west);
+  \draw (jet.east |- jbat.west) -- node[pin]{barrel lead} (jbat.west);
+  \draw (jet.south) -- node[pin]{USB-A to USB-C} (ch.north);
+  \draw (ch.south) -- node[pin]{PA9, PA10 USART1 (230400)} (mcu.north);
+  \foreach \d/\t in {imu/{PB10, PB11 I2C; PA12 INT},
+                     encl/{PA6, PA7 (TIM3)},
+                     encr/{PB6, PB7 (TIM4)},
+                     us/{PA0 TRIG, PA1 ECHO},
+                     bat/{PA5 ADC1\_IN5}}
+    \draw (\d.east) -- node[pin]{\t} (\d.east -| mcu.west);
+  \foreach \d/\t in {hl/{PC6, PC7 (TIM8)},
+                     hr/{PC8, PC9 (TIM8)},
+                     ble/{PC12, PD2 UART5 (9600)},
+                     oled/{PB8, PB9 (I2C)},
+                     ui/{PA8, PA11, PB3}}
+    \draw (\d.west -| mcu.east) -- node[pin]{\t} (\d.west);
+\end{tikzpicture}
+\caption{Interconnect of the electronics as built. Everything below the CH340K
+is on the stock Yahboom board, and everything above it is what we added. All
+three added devices plug into Jetson USB-A ports, and the Jetson has its own
+battery.}
+\label{fig:interconnect}
+\end{figure}
+
+\begin{table}[!htbp]
+\centering\small
+\caption{STM32F103RCT6 pins used by the project, compiled from the CubeMX file
+and the firmware headers.}
+\label{tab:pins}
+\begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Pin} & \textbf{Signal} & \textbf{Use}\\
+\midrule
+PA9, PA10   & USART1 TX, RX        & Jetson commands and telemetry through the CH340K, 230\,400 baud\\
+PA12        & EXTI12               & MPU6050 data-ready interrupt, which triggers the \SI{200}{Hz} control loop\\
+PB10, PB11  & software I\textsuperscript{2}C & MPU6050 SDA, SCL\\
+PA6, PA7    & TIM3 CH1, CH2        & left wheel encoder\\
+PB6, PB7    & TIM4 CH1, CH2        & right wheel encoder\\
+PC6, PC7    & TIM8 CH1, CH2        & left motor H-bridge inputs, \SI{25}{kHz} PWM\\
+PC8, PC9    & TIM8 CH3, CH4        & right motor H-bridge inputs\\
+PA0, PA1    & GPIO, TIM2 CH2       & ultrasonic trigger and echo capture (\SI{1}{\micro s} ticks)\\
+PA5         & ADC1 IN5             & battery voltage through a $\times 4.03$ divider\\
+PC12, PD2   & UART5 TX, RX         & BLE module, 9600 baud (stop key, keyboard drive)\\
+PA8, PA11, PB3 & GPIO              & start key, buzzer, status LED\\
+PB8, PB9    & software I\textsuperscript{2}C & OLED display\\
+PC10, PC11  & USART3               & board's LiDAR port, unused (the LD19 goes to the Jetson)\\
+\bottomrule
+\end{tabularx}
+\end{table}
+% src: firmware/stm32_Balance_Car_HAL.ioc, firmware/Core/Inc/main.h, BSP/Motor/motor.h
+
+% =============================================================================
+%  4  IMPLEMENTATION
+% =============================================================================
+\section{Implementation}
+\label{sec:implementation}
+
+\subsection{Subsystems and their tests}
+\label{sec:subsystems}
+
+We built and checked each subsystem on its own before joining it to the rest.
+Most of the software ran first against a simulated copy of the robot
+(\cref{sec:twin}) and against unit tests. In the version of the code that ran
+on the robot, 516 tests pass for the Jetson code and 61 for the simulator. The
+firmware also has tests that run on a laptop (host tests), and they pass
+30\,270 checks.
+
+\subsubsection{Balance and drive firmware}
+\label{sec:firmware}
+
+We started from the factory balance code, which has an upright PD loop, a
+speed PI loop and a turn loop, all running at \SI{200}{Hz}. We added a
+drive-command module that reads the \texttt{\$V} packet, clamps the speed and
+turn rate, and drops the command if a new one doesn't arrive within
+\SI{0.3}{s}. It also stops the robot and keeps it stopped when the Bluetooth
+stop key arrives. On top of that we added a turn-rate loop on the gyro and the
+\SI{200}{Hz} telemetry line, and we wrote an ultrasonic guard that removes
+forward speed within \SI{250}{mm} of an obstacle.
+
+The command and guard modules also compile on a laptop, where we run them
+against host tests (30\,270 and 40 checks). On the robot we logged telemetry
+while pushing it by hand and while driving at a commanded speed.
+
+With the Jetson on top, the robot stands within \SI{0.6}{\degree} and
+\SI{4}{mm} in its quietest stretch and recovered from every push. When we ask for \SI{0.5}{m/s} it
+holds \SI{0.48}{m/s}. From \SI{0.4}{m/s} or faster it stops in \SI{0.39}{m}
+(median of 20 slow-downs, \SI{0.56}{m} worst). The ultrasonic guard passes its
+host tests, but we never flashed it onto the robot, so it isn't part of the
+system we demonstrated. \Cref{fig:balance} shows frames from our balance
+video.
+% src: docs/2026-12-01-balance-sim-to-real.md, docs/2026-12-14-how-fast.md,
+%      origin/w19-robot-firmware-speed-1000 commit 94a2a54
+
+\begin{figure}[!htbp]
+\centering
+\begin{subfigure}{0.32\linewidth}
+  \reportgraphic{figures/robot_balancing.jpg}
+  \caption{Balancing in place.}
+\end{subfigure}\hfill
+\begin{subfigure}{0.32\linewidth}
+  \reportgraphic{figures/robot_tracking.jpg}
+  \caption{Turning to keep facing us.}
+\end{subfigure}\hfill
+\begin{subfigure}{0.32\linewidth}
+  \reportgraphic{figures/robot_following.jpg}
+  \caption{Following in a straight line.}
+\end{subfigure}
+\caption{Frames from an early test of the robot with the Jetson case and
+camera mast on top. It balances, turns to track us as we move, and then
+follows us in a straight line.}
+\label{fig:balance}
+\end{figure}
+
+\evidence{\video{\LinkVidBalance}{Video: the robot balancing, tracking us as we move, then following in a straight line}}
+
+\subsubsection{Digital twin of the robot}
+\label{sec:twin}
+
+The twin is a MuJoCo model of the chassis (\cref{fig:twin}) driven by a
+line-by-line Python copy of the firmware's balance loop. The copy includes the
+Kalman tilt filter, which matches the C code to \SI{0.0001}{\degree}. A
+simulated link has the same interface as the real serial link, so the Jetson
+software runs against the twin unchanged. We also simulate the LiDAR (450
+points per scan at \SI{10}{Hz}, with \SI{1.5}{cm} of range noise) and render a
+camera picture.
+
+We fitted the motor model to a free-wheel test and the body model to two push
+tests on the bare robot. Then we scored each fit on the log it had not been
+fitted to.
+
+The motor model fits the measured wheel speed to 6~rpm rms
+(\cref{fig:motorfit}). Fitting the body put the center of mass \SI{44}{mm}
+above the axle and the driver's dead zone at 1350 PWM counts. It cut the
+twin's prediction error on \SI{0.3}{s} movements from 3.46 to 0.60 on one push
+log and from 1.21 to 0.48 on the other (in units of each signal's spread). The
+twin doesn't reproduce standing still, though. The real robot sways smoothly
+at \SI{0.8}{Hz} over \SI{2.3}{cm}, while the twin sticks and lurches at
+\SI{0.3}{Hz} over \SI{8.2}{cm}. This difference caused us a problem later (\cref{sec:debugging}).
+The detector behaves the same on the laptop that runs the twin as it does on
+the Jetson. On 324 rendered test pictures both gave the same boxes, with edges
+within 1.4 pixels.
+% src: docs/figures/sim_fit/README.md, sim/balance_sim.py
+
+\begin{figure}[!htbp]
+\centering
+\begin{subfigure}[b]{0.42\linewidth}
+  \centering
+  \reportgraphic{figures/twin_closeup.jpg}
+  \caption{The digital twin standing balanced in MuJoCo.}
+  \label{fig:twin}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.55\linewidth}
+  \centering
+  \reportgraphic{figures/motor_test_1_fit.png}
+  \caption{Motor model fitted to a free-wheel test.}
+  \label{fig:motorfit}
+\end{subfigure}
+\caption{The digital twin and its motor fit. The model in (a) uses the stock
+chassis mesh, so it does not show our printed case and mast. In (b) the top two panels are the
+measured wheel speed and the fitted model for each wheel, and the bottom panel
+is steady speed against PWM, which shows the driver's dead zone. The fit error
+is 6~rpm rms.}
+\label{fig:twinfit}
+\end{figure}
+
+\subsubsection{Link between the Jetson and the STM32, and odometry}
+\label{sec:link}
+
+A thread on the Jetson reads the \SI{200}{Hz} telemetry. We get odometry by
+adding up the encoder counts (wheel radius \SI{33.5}{mm}, track \SI{161}{mm})
+and combining them with the turn gyro, and we re-measure the gyro's rest value
+over the first second. We keep the last \SI{2}{s} of poses so that a camera
+bearing can be placed where the robot was when the picture was taken.
+
+We also wrote a watchdog. It flags telemetry that is older than \SI{0.10}{s},
+a scan older than \SI{0.35}{s}, or a camera frame older than \SI{0.50}{s}.
+If the frame the program is working on is older than \SI{0.30}{s}, it tells
+the robot to stop until a fresh frame arrives. Follow turns itself off if the
+web page hasn't checked in for \SI{3}{s}, if the serial link drops, or if the
+firmware reports the motors off.
+
+We tested the link with a step test on 26 November, the first day the Jetson
+drove the robot (\cref{fig:steptest}). Our first try was on a table, where the
+turn steps were fine but all four speed steps failed and the robot tried to
+drive off the edge. On the floor, 9 of 10 steps passed. Turns on the spot at
+\SI{30}{\degree/s}, \SI{60}{\degree/s} and \SI{120}{\degree/s} each way were
+all within about \SI{1}{\percent}. Asked for \SI{0.20}{m/s} forward and back
+it gave \SI{0.20}{m/s} and \SI{-0.19}{m/s}, and asked for \SI{0.30}{m/s} it
+gave \SI{0.31}{m/s}. The step that failed was driving at \SI{0.30}{m/s} while
+turning at \SI{45}{\degree/s}. It tracked the command for \SI{1}{s} and then
+drifted off it. When the commands stopped, the robot stopped within \SI{0.3}{s}. We also
+wrote a \SI{2}{m} square test for the odometry but have no recorded result
+for it.
+% src: jetson/odometry.py, jetson/safety.py, jetson/step_test.py, jetson/square_test.py,
+%      lab_report/README.md section 6 (test day, logs/step_test_20261126_200816.csv)
+
+\begin{figure}[!htbp]
+\centering
+\reportgraphic[0.62\linewidth]{figures/step_test.png}
+\caption{Our first step test with the Jetson driving the robot on the floor
+(26 November). Top: commanded turn rate and the gyro. Bottom: commanded speed
+and the measured wheel speed.}
+\label{fig:steptest}
+\end{figure}
+
+\subsubsection{LiDAR driver and map}
+\label{sec:map}
+
+Our driver decodes the LD19's 47-byte packets and checks each CRC. We clean
+each scan before using it. When the robot leans, some points hit the floor, so
+we drop those using the measured tilt. The robot also turns while a scan is
+being taken, so we straighten the scan with the gyro heading. Then we drop
+the returns within \SI{0.10}{m} of the LiDAR, which are the robot itself. We
+add each clean scan to an
+occupancy grid, which is a map of \SI{5}{cm} cells covering
+$\SI{10}{m}\times\SI{10}{m}$ that moves along with the robot. Each cell keeps
+a log-odds score of whether something is there, and we update it by tracing
+every LiDAR ray through the grid. We don't write points that belong to tracked
+people into the map as walls. Once per scan we also compute how far every cell
+is from the nearest obstacle (about \SI{2}{ms}). The planner and the safety
+gate both use this distance field.
+
+The map is local and built on wheel odometry. There is no scan matching or
+loop closure, so it is a map of the room around the robot right now and not a
+saved floor plan.
+
+We tested this with unit tests on recorded and synthetic scans, a
+record-and-replay mode for the driver, and the live top-down view on the
+robot. A scan takes \SI{13.7}{ms} to process on the Jetson (\SI{17}{ms} before
+we optimized it). The map pane in our demo video shows the walls and furniture
+of the lab filling in as the robot drives (\cref{fig:demo}).
+% src: jetson/ld19.py, jetson/scan.py, jetson/grid.py, docs/2026-12-12-frame-rate.md
+
+\evidence{\video{\LinkDemoVideo}{Video: demo, with the live LiDAR map in the bottom-right pane}}
+
+\subsubsection{Person perception}
+\label{sec:perception}
+
+Four stages turn a camera frame and a scan into a position and velocity for
+the chosen person.
+\begin{enumerate}[leftmargin=*]
+  \item \emph{Detect and track.} YOLO26n finds people, and BoT-SORT links
+        boxes between frames. \Cref{fig:identify} is from our first test of
+        this.
+  \item \emph{Identity lock.} An OSNet-AIN network gives each box a
+        512-number description of how the person looks. The lock scores each
+        box against stored looks of the chosen person and of everyone else,
+        and it follows the person who was clicked, whatever number the tracker
+        gives them.
+  \item \emph{Legs from the LiDAR.} We split the scan wherever the range
+        jumps. A segment \SIrange{5}{20}{cm} wide counts as a leg, and two
+        legs \SIrange{10}{60}{cm} apart count as a person. These are fixed
+        rules, with no trained network.
+  \item \emph{Fusion and filter.} The camera gives the direction. A leg pair
+        close to that direction gives the range, and without one the range
+        comes from the height of the box. A constant-velocity Kalman filter
+        holds the person's position and velocity in the room.
+\end{enumerate}
+
+\begin{figure}[!htbp]
+\centering
+\reportgraphic[0.5\linewidth]{figures/first_identify.jpg}
+\caption{Our first person-detection test, seen on a desktop monitor. The
+detector marks the person in blue as they walk through the lab.}
+\label{fig:identify}
+\end{figure}
+
+We scored the identity lock on three recorded robot sessions that we labelled
+by hand, by replaying them through the code. The leg detector and filter were
+tested in the practice spaces of \cref{sec:spaces}. On the labelled sessions
+(39 frames with the person in view) the lock stayed on the right person in
+28, never followed the wrong person, and let go of the right person in 8. A looser
+band (0.41 to 0.80) was right more often (31 cases), but it followed the wrong
+person 8 times, so we kept the strict one.
+% src: jetson/target_lock.py, jetson/legs.py, jetson/person.py, osnet-look-design.md
+
+\evidence{\video{\LinkVidIdentify}{Video: our first test identifying a person}
+\quad \video{\LinkDemoVideo}{Video: demo, test 03, where the orange box stays on one person among several}}
+
+\subsubsection{Planning and steering}
+\label{sec:planning}
+
+When the direct line is blocked, we plan a route with A* on the grid. The
+search can step to any of a cell's eight neighbors but can't cut across the
+corner of an obstacle, and it uses the octile distance as its heuristic. We
+made cells cost more near walls and in parts of the map the robot hasn't seen,
+and we closed off every cell within \SI{0.17}{m} of an obstacle. To keep it
+fast, the planner first finds a rough path on \SI{20}{cm} blocks and then does
+the fine search only inside a \SI{0.30}{m} corridor. We re-plan the route
+every \SI{0.3}{s} or when the goal moves \SI{0.3}{m}. A local controller then
+follows the route. It combines a pull toward the route with pushes away from
+walls and people, which we weight as Riemannian motion policies. Last, a
+safety gate limits the speed using the distance field.
+
+To test the planner, we ran 914 random planning problems, and 400 more after
+a second speed-up, and got identical routes before and after we optimized it.
+We tuned the steering weights on detour scenes in the twin at \SI{6.25}{Hz},
+which is about the rate the robot ran on 11 December.
+
+A plan takes \SI{9.5}{ms} (median) on the Jetson, down from \SI{30.1}{ms}.
+Before tuning, a rendered detour past a post and a chair had 13 steering
+reversals and the robot touched an obstacle. After tuning it had 3 reversals
+and \SI{31}{cm} of clearance.
+% src: jetson/astar.py, jetson/rmp.py, docs/2026-12-12-rmp-tuning.md, docs/2026-12-12-frame-rate.md
+
+\evidence{\video{\LinkDemoVideo}{Video: demo, tests 01 and 02, where the planned route bends around the barrier and the desk on the map}}
+
+\subsubsection{Search for a lost person}
+\label{sec:search}
+
+When the camera loses the person, the goal selector steps through the states
+in \cref{fig:search}. It first drives to where the filter predicts the person
+is, and then to the last place the camera confirmed them, facing the way they
+were heading. There it looks along that heading and \ang{90} to each side. If
+that fails, it picks viewpoints on the frontier between the explored and
+unexplored parts of the map. Each viewpoint is scored
+\begin{equation}
+  W = \eta\,(V_g + V_c + V_e + V_p) \;-\; 0.3\,\frac{d_\text{travel}}{\SI{5}{m}},
+  \label{eq:frontier}
+\end{equation}
+where $\eta$ is 1 only if the person could have walked there in the time
+since they were lost (at up to \SI{1.5}{m/s}), $V_g$ is how much unknown area
+the viewpoint would reveal, $V_c$ is its clearance from obstacles, $V_e$
+rewards viewpoints along the path the person would take if they kept their
+last velocity for \SI{6}{s}, and $V_p$ is how consistent it is with the
+previous choice. For the heading we use the filter's velocity. If it disagrees
+with the last \SI{0.4}{m} of the person's trail by more than \ang{45}, we use
+the trail instead. We handle a person lost at close range differently. The
+robot stops, holds its estimate, and turns in place toward the side they left
+on.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+  st/.style={draw, rounded corners=5pt, align=center, minimum height=11mm, text width=24mm, fill=cproc}]
+  \node[st, fill=cact] (f) at (0,0)     {\textbf{Follow}\\set point behind them};
+  \node[st] (p) at (5.4,0)   {\textbf{Predicted}\\drive to the filter's prediction};
+  \node[st] (t) at (10.8,0)  {\textbf{Last-seen point}\\face the way they went};
+  \node[st] (v) at (10.8,-2.4) {\textbf{Viewpoints}\\look around, then map frontiers};
+  \node[st, fill=cfeed] (s) at (5.4,-2.4) {\textbf{Stop}};
+  \draw[->] (f) -- node[lbl,above]{unseen for \SI{0.3}{s}} (p);
+  \draw[->] (p) -- node[lbl,above]{\SIrange{3}{4}{s}, or} node[lbl,below]{estimate unsure} (t);
+  \draw[->] (t) -- node[lbl,right]{arrived} (v);
+  \draw[->] (v) -- node[lbl,above]{nothing found} node[lbl,below]{in \SI{90}{s}} (s);
+  \draw[->] (v.east) -- ++(0.7,0) -- ++(0,3.75) -| (f.north);
+  \draw (p.north) -- ++(0,0.72);
+  \draw (t.north) -- ++(0,0.72);
+  \node[lbl,above] at (2.7,1.38) {camera sees the chosen person for \SI{0.4}{s}};
+\end{tikzpicture}
+\caption{States of the goal selector after the person is lost. The robot only
+goes back to Follow when the camera sees the chosen person. Leg returns from
+the LiDAR alone don't count.}
+\label{fig:search}
+\end{figure}
+
+We tested the search in the twin's practice spaces with and without each
+search stage (\cref{tab:ablation}), and then on the robot. Adding frontier
+search raised the twin's success from 82 to 101 of 110 trials, and the gain is
+entirely in spaces where the person leaves through a door. On the robot, two
+close losses were each recovered in about \SI{4}{s} after a turn of
+\SIrange{100}{117}{\degree}. \Cref{fig:mapreplay} replays one loss from the
+robot's own log.
+% src: jetson/goals.py, jetson/search.py, docs/2026-12-13-afternoon-run.md
+
+\begin{figure}[!htbp]
+\centering
+\reportgraphic{figures/robot_map_replay.png}
+\caption{Replay of the real robot's log from 14 December at three moments:
+following, driving to the end of the person's trail after they are hidden,
+and searching. The cells are the robot's occupancy map of the lab furniture.
+The blue dot and arrow are the robot and the red star is its current goal. The
+magenta line is its estimate of the person's trail, the orange dots are the
+current LiDAR scan, and the green line in the last panel is the planned route.
+Axes are in meters.}
+\label{fig:mapreplay}
+\end{figure}
+
+\evidence{\video{\LinkDemoVideo}{Video: demo, tests 02 and 04, where the robot loses the person, searches, and finds them}}
+
+\subsubsection{Practice spaces in simulation}
+\label{sec:spaces}
+
+We put the twin in rooms with walls, pillars, chairs and walking people. A
+simulated person is two leg cylinders and a torso that walks a route at
+\SIrange{0.4}{0.6}{m/s} (\SI{1.2}{m/s} in the fast spaces), with legs that swing so the
+LiDAR sees a moving gait. \Cref{tab:spaces} lists the eleven spaces we used
+for scoring, and \cref{fig:scenes} shows them. We also made recordings of the
+twin running in these spaces, with the simulated camera and the planner's map
+side by side (\cref{fig:simdash}). The scores for every space are in
+\cref{sec:results}.
+
+A second set of runs renders the camera picture with posed human models and
+feeds it to the real detector and identity network, so the Jetson code gets
+nothing more than it would on the robot (\cref{fig:simrender}). The detector
+found the rendered person in 252 of 252 pictures from \SIrange{1}{6}{m}, 35 of
+36 at \SI{0.75}{m} and 32 of 36 at \SI{0.5}{m}. On the first try these runs
+reproduced a bug we had already seen on the real robot. In the crossing space
+the lock switched to the person walking past and stayed on them for
+\SI{11}{s}. After we fixed it, the rendered runs passed 15 of 15 (five spaces
+with three seeds each).
+% src: lab_report/README.md section 4 stage 6 and section 7 v2
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Practice spaces and what the simulated person does in each.}
+\label{tab:spaces}
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Space} & \textbf{What the person does}\\
+\midrule
+\code{hallway}      & walks down a \SI{2}{m} wide hallway\\
+\code{pillar}       & walks past a pillar and crosses behind it\\
+\code{crossing}     & is hidden for a while by someone walking between\\
+\code{blind-corner} & walks around a corner \SI{1.5}{m} ahead at \SI{1.2}{m/s}\\
+\code{t-junction}   & turns right at a T \SI{2.5}{m} ahead at \SI{1.2}{m/s}\\
+\code{chair}        & stands \SI{3}{m} ahead with a chair in between\\
+\code{bystander}    & walks in from the left past a bystander, and the tracker numbers swap\\
+\code{side-room}    & turns right at a T, steps through a door and stands in a room\\
+\code{two-doors}    & goes through the second of two doors and stands inside\\
+\code{through-room} & crosses a room, leaves by its far door, and walks \SI{3.5}{m} on\\
+\code{branch-room}  & goes up a side corridor, through a door, and around a partition\\
+\bottomrule
+\end{tabularx}
+\end{table}
+% src: sim/sim_world.py SCENES, sim/eval_scenes.py EXTRA_SCENES
+
+\begin{figure}[!htbp]
+\centering
+\scenefig{hallway}\hfill\scenefig{pillar}\hfill\scenefig{crossing}\hfill\scenefig{blind-corner}\\[6pt]
+\scenefig{t-junction}\hfill\scenefig{chair}\hfill\scenefig{bystander}\hfill\scenefig{side-room}\\[6pt]
+\scenefig{two-doors}\hfill\scenefig{through-room}\hfill\scenefig{branch-room}\hfill
+\begin{minipage}[t]{0.24\linewidth}\mbox{}\end{minipage}
+\caption{The eleven practice spaces, each with the twin and the simulated
+person it has to follow. These are stills from our simulator with the full
+stack driving. For the pictures the walls are drawn low so you can see inside,
+a blue disc marks the robot, a red disc marks the person it is following, and
+the inset is a close-up of the robot.}
+\label{fig:scenes}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\reportgraphic[0.8\linewidth]{figures/sim_dashboard_blind_corner.jpg}
+\caption{A frame from our recording of the \code{blind-corner} space. Top
+left: the twin and the person in the hallway. Bottom left: the simulated
+camera. Right: what the planner knows, with the LiDAR map, the person
+estimate and the route.}
+\label{fig:simdash}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\reportgraphic[0.9\linewidth]{figures/sim_hallway_follow.jpg}\\[4pt]
+\reportgraphic[0.9\linewidth]{figures/sim_crowd_follow.jpg}
+\caption{Rendered-camera runs of the twin, in the hallway (top) and in a
+crowd (bottom). Left of each: the simulated camera picture with the real
+detector's boxes and the orange lock on the person being followed. Right of
+each: the top-down view with the robot, its estimate of the person, and the
+LiDAR returns.}
+\label{fig:simrender}
+\end{figure}
+
+\evidence{Recordings of these runs are in the repository under
+\href{\LinkRepo/tree/main/lab_report/media}{\code{lab_report/media/}}, in the
+folders whose names start with \code{02}, \code{03} and \code{04}.}
+
+\subsubsection{Case and camera mast}
+\label{sec:case}
+
+We printed five parts: the camera's front shell and back cover, the tilting
+mast, the Jetson tray, and a lid with a fan grille. They print in PETG or PLA
+without supports. Each script checks its dimensions against the vendor's
+camera model and a reference Jetson case (34 test functions). Our first tray
+was sized for the bare Jetson module instead of the developer kit on its
+carrier board, and it did not fit. We redrew it around a case that was known
+to fit. The LiDAR sits on its own printed bracket on the Jetson case
+(\cref{fig:cad}). The printed case and mast are the dark box and the green
+mast in \cref{fig:balance}.
+% src: cad/enclosure.py, docs/superpowers/specs/2026-11-24-camera-jetson-enclosure-design.md,
+%      lab_report/README.md section 9
+
+\begin{figure}[!htbp]
+\centering
+\reportgraphic[0.75\linewidth]{figures/cad_assembly.png}
+\caption{CAD of the printed parts: the Jetson tray and lid, the camera mast,
+and the LiDAR bracket. The teal box is the space the LiDAR takes up.}
+\label{fig:cad}
+\end{figure}
+
+\subsection{Integration}
+\label{sec:integration}
+
+We joined the subsystems in the order of \cref{tab:integration}, with each
+step going on top of a version we knew worked. We developed the mapping,
+planning and search modules separately against the twin, and we merged them
+before any of them ran on the robot.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.06\linewidth}
+    >{\raggedright\arraybackslash}p{0.24\linewidth}
+    >{\raggedright\arraybackslash}p{0.27\linewidth}
+    >{\raggedright\arraybackslash}p{0.34\linewidth}@{}}
+\caption{Integration order, what worked, what failed, and what we changed
+before the next step.}\label{tab:integration}\\
+\toprule
+\textbf{Date} & \textbf{Step} & \textbf{Worked} & \textbf{Failed, and the change}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Date} & \textbf{Step} & \textbf{Worked} & \textbf{Failed, and the change}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\small 18 Nov & \small Factory firmware built with our toolchain and flashed
+  & \small Robot balances as shipped
+  & \small The board's USB-C port did not show up on a USB-C host (no CC resistors), so we used a USB-A port.\\
+\small 24--25 Nov & \small Keyboard drive, telemetry logging, first twin
+  & \small Driving by hand. Twin fitted to motor and push tests
+  & \small The twin never matched standing still. We noted it and moved on.\\
+\small 26--28 Nov & \small Drive command, Jetson link, direct following
+  & \small Jetson drives the robot. Click-to-follow from the web page
+  & \small Opening the serial port from the laptop reset the board through DTR/RTS. The Jetson's kernel lacked the CH340 driver, so we built it and patched it to leave DTR/RTS alone. A taut USB cable pulled on the robot.\\
+\small 1--2 Dec & \small Jetson and camera mounted on the robot
+  & \small Nothing at first
+  & \small The robot fell with the factory gains, then shook after the retune. Fixed by the dead-zone change in \cref{sec:debugging}.\\
+\small 2--6 Dec & \small LiDAR, map, planner and search, first in the twin
+  & \small Practice spaces and the evaluation script running by 3 Dec. LiDAR on the robot by 6 Dec
+  & \small Our first LiDAR bracket, drawn from datasheet text, did not fit, so we redrew it from the vendor's 3D model. On the robot the LiDAR first read \ang{90} and then \ang{180} off, until we set the mount angle.\\
+\small 11 Dec & \small Identity lock and the full stack on the robot
+  & \small Identity: wrong-person follows went from 6 to 0 on replayed sessions
+  & \small It spun at the start, turned its back when close, its estimate ran away, and the loop ran at \SI{6}{Hz}. Four fixes, \cref{tab:debug}.\\
+\small 12--13 Dec & \small Speed-up work and hybrid steering
+  & \small \SI{15.4}{Hz} driving. Both starts turned straight to the person. \SI{293}{s} run
+  & \small Search stalled once a second. The Jetson lost power once and we did not find the cause.\\
+\small 14 Dec & \small Speed trials, search refinements, demo recording
+  & \small Four demo tests recorded
+  & \small The robot is too slow to keep up with a normal walk (\cref{sec:limitations}).\\
+\end{longtable}
+% src: git log origin/main; docs/2026-11-26-test-day.md; README.md :457-465
+
+\subsection{Power architecture}
+\label{sec:power}
+
+The robot has two independent supplies (\cref{fig:power}). The robot's own
+\SI{12}{V} pack feeds the Yahboom board. It drives the H-bridge and motors
+directly, and it also feeds the board's regulators, which supply the
+microcontroller and sensors. The
+Jetson has its own three-cell pack going into the developer kit's DC jack, and
+it powers the camera, the LiDAR and the USB link from its USB ports. The two
+halves share ground only through the USB cable.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+  blk/.append style={text width=29mm}]
+  \node[blk, fill=cpower] (p1)  at (0, 2.0)   {\textbf{Robot battery}\\\SI{12}{V} nominal\\\SIrange{9.6}{12.6}{V}};
+  \node[blk, fill=cfeed]  (sw)  at (4.0, 2.0) {Power switch\\(emergency stop)};
+  \node[blk, fill=cact]   (hb)  at (8.2, 2.9) {H-bridge driver\\battery voltage};
+  \node[blk, fill=cact]   (mot) at (12.4, 2.9){2 gear motors\\high-power load};
+  \node[blk, fill=cfeed]  (reg) at (8.2, 1.1) {On-board regulators\\\SI{5}{V}, \SI{3.3}{V}};
+  \node[blk, fill=csense] (lg)  at (12.4, 1.1){STM32, IMU, encoders,\\BLE, OLED, ultrasonic};
+  \node[blk, fill=cpower] (p2)  at (0, -1.4)  {\textbf{Jetson battery}\\3 $\times$ 18650, \SI{10.8}{V}\\\SI{3000}{mAh}};
+  \node[blk, fill=cproc, text width=36mm]  (jet) at (4.9, -1.4){Jetson Orin Nano Super\\DC jack\\\SIrange{7}{10}{W} on the bench};
+  \node[blk, fill=csense] (cam) at (10.8, -0.8){USB camera};
+  \node[blk, fill=csense] (ld)  at (10.8, -2.0){LD19 LiDAR\\\SI{5}{V}, \SI{0.18}{A}};
+  \draw[->, thick] (p1) -- (sw);
+  \draw[->, thick] (sw.east) -- ++(0.5,0) |- (hb.west);
+  \draw[->] (sw.east) -- ++(0.5,0) |- (reg.west);
+  \draw[->, thick] (hb) -- (mot);
+  \draw[->] (reg) -- (lg);
+  \draw[->, thick] (p2) -- node[lbl,above]{barrel lead} (jet);
+  \draw[->] (jet.east) -- ++(0.5,0) |- node[lbl,above,pos=0.75]{USB \SI{5}{V}} (cam.west);
+  \draw[->] (jet.east) -- ++(0.5,0) |- (ld.west);
+  \draw[dashed] (jet.north) -- (jet.north |- 0,0.0) -- node[lbl,above,fill=white,yshift=1pt]{USB data, shared ground} (reg.south |- 0,0.0) -- (reg.south);
+\end{tikzpicture}
+\caption{Power flow. Thick arrows carry the larger currents. The two batteries
+are independent, so a dip on the motor pack cannot reset the Jetson.}
+\label{fig:power}
+\end{figure}
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Rails and loads. Values we measured are marked. The rest are from
+datasheets or estimated.}
+\label{tab:power}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.23\linewidth}
+  >{\raggedright\arraybackslash}p{0.19\linewidth}
+  >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Rail or load} & \textbf{Voltage} & \textbf{Current or power, and why it mattered}\\
+\midrule
+Robot battery & \SIrange{9.6}{12.6}{V}, and \SI{12.5}{V} full (measured)
+  & The firmware cuts the motors and sounds the buzzer below \SI{9.6}{V}. We did not measure its runtime.\\
+Motors through the H-bridge & battery voltage, \SI{25}{kHz} PWM
+  & PWM is limited to 2600 of 2880.\\
+Board logic & \SI{5}{V} and \SI{3.3}{V}
+  & STM32, MPU6050, encoders, BLE, OLED, ultrasonic.\\
+Jetson battery & \SI{10.8}{V} nominal, \SI{3000}{mAh}
+  & \SI{32}{Wh}, which works out to about three hours at the \SI{10}{W} we measured on the bench. We did not measure the runtime, or the power while driving.\\
+Jetson Orin Nano Super & DC jack
+  & Measured at the board on the bench: \SI{7}{W} idle and \SIrange{8.8}{9.9}{W} running the follow loop on recorded frames. It is capped at \SI{25}{W} in the power mode we ran, which is about \SI{2}{A} at \SI{12}{V} (estimate).\\
+LD19 LiDAR & \SI{5}{V} from USB
+  & \SI{180}{mA} running and \SI{300}{mA} at start-up (\SI{0.9}{W}), which is within one USB port.\\
+Camera, USB link & \SI{5}{V} from USB
+  & Bus powered.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+% src: firmware/APP/app_motor.c, docs/2026-12-12-frame-rate.md,
+%      origin/w10-lidar-mount and origin/w17-battery-pack docs. 32 Wh = 10.8 V x 3.0 Ah.
+
+% =============================================================================
+%  5  EVALUATION
+% =============================================================================
+\section{Evaluation}
+\label{sec:evaluation}
+
+\subsection{Final results}
+\label{sec:results}
+
+\paragraph{Demonstration.}
+Our \video{\LinkDemoVideo}{project video} shows four tests in the lab. Each
+one has the robot's camera view, a phone view of the robot, the wheel speed
+and the live LiDAR map (\cref{fig:demo}). In the first test the robot follows
+us past a cardboard barrier. In the second it finds us again after \SI{23}{s}
+out of sight around a desk. In the third it stays on the right person while
+other people are in view. In the fourth it recovers after the person jumps
+over the robot and lands behind it. Wheel speed while following is
+\SIrange{0.40}{0.49}{m/s}.
+
+\begin{figure}[!htbp]
+\centering
+\begin{subfigure}{0.49\linewidth}
+  \reportgraphic{figures/demo_following.jpg}
+  \caption{Following. The orange box is the chosen person.}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\linewidth}
+  \reportgraphic{figures/demo_searching.jpg}
+  \caption{Searching. The planned route bends around the desk.}
+\end{subfigure}\\[6pt]
+\begin{subfigure}{0.49\linewidth}
+  \reportgraphic{figures/demo_passing.jpg}
+  \caption{Several people in view, and the lock stays on one.}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\linewidth}
+  \reportgraphic{figures/demo_refound.jpg}
+  \caption{Found again after \SI{23}{s} out of sight.}
+\end{subfigure}
+\caption{Frames from our project video. In each one: robot camera (top left),
+phone view (top right), state and wheel speed (bottom left), live LiDAR map
+with the planned route (bottom right).}
+\label{fig:demo}
+\end{figure}
+
+\paragraph{A logged run on the robot.}
+\Cref{tab:robotrun} summarizes our longest logged run, on 13 December with a
+\SI{1.0}{m} following gap.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Robot run of 13 December (from the follow log and telemetry). The
+speed-held and stopping rows are over all five logs of that day.}
+\label{tab:robotrun}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Measure} & \textbf{Value}\\
+\midrule
+Time driving under Follow & \SI{293}{s}\\
+Distance by odometry & about \SI{72}{m}\\
+Loop rate while driving & \SI{15.4}{Hz} (was \SI{6.45}{Hz} on 11 Dec)\\
+Age of the picture when processed & \SI{72}{ms} (was \SI{140}{ms})\\
+Person in view & \SI{80}{\percent} of the time\\
+Losses of \SI{0.5}{s} or longer & 9, and every re-find was the right person\\
+Close losses (\SIrange{0.77}{0.79}{m}) & 2, re-found in about \SI{4}{s} after turning \SIrange{100}{117}{\degree}\\
+Person farther than \SI{1.5}{m} & \SI{57}{\percent} of the time (\SI{24}{\percent} beyond \SI{2.5}{m})\\
+Speed held when asked for \SI{0.5}{m/s} & \SI{0.48}{m/s}\\
+Mean speed while following (five logs) & \SIrange{0.21}{0.37}{m/s}\\
+Stopping distance from $\geq\SI{0.4}{m/s}$ & \SI{0.39}{m} median, \SI{0.56}{m} worst of 20\\
+\bottomrule
+\end{tabular}
+\end{table}
+% src: docs/2026-12-13-afternoon-run.md, docs/2026-12-14-how-fast.md
+
+\paragraph{Loop rate.}
+Our first full-stack run only managed \SI{6.45}{Hz}, which was below our
+target of 10 updates per second. \Cref{tab:stages} shows where the time went.
+\Cref{fig:yolo} shows the largest single gain, which came from running the
+detector as one half-precision CUDA graph instead of layer by layer.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Median time per stage of the loop on 11 December, before our
+speed-up work (642 frames driving).}
+\label{tab:stages}
+\begin{tabular}{@{}lS[table-format=3.1]S[table-format=3.1]@{}}
+\toprule
+\textbf{Stage} & {\textbf{Standing (ms)}} & {\textbf{Driving (ms)}}\\
+\midrule
+Detect and track        & 68.5 & 77.5\\
+Identity looks (OSNet)  & 22.1 & 16.6\\
+LiDAR scan and map      & 0    & 17.0\\
+Identity lock           & 0    & 0.9\\
+Goal, plan and steering & 0.7  & 4.8\\
+Page, log, send         & 13.6 & 16.1\\
+\midrule
+Loop period             & 105  & 155\\
+\bottomrule
+\end{tabular}
+\end{table}
+% src: docs/2026-12-12-frame-rate.md (log follow_20261211_223955.csv)
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar, bar width=18pt, width=0.72\linewidth, height=5.2cm,
+  ylabel={Detector forward pass (ms)}, ymin=0, ymax=40,
+  symbolic x coords={A,B,C,D}, xtick=data,
+  xticklabels={{Library, 32-bit},{Library, 16-bit},{CUDA graph, 32-bit},{CUDA graph, 16-bit}},
+  xticklabel style={font=\footnotesize, align=center, text width=2.4cm},
+  nodes near coords, nodes near coords style={font=\footnotesize},
+  enlarge x limits=0.18, ymajorgrids, grid style={gray!25}]
+\addplot[fill=cproc, draw=black!60] coordinates {(A,32.5) (B,33.9) (C,10.8) (D,6.4)};
+\end{axis}
+\end{tikzpicture}
+\caption{Time for one YOLO26n forward pass at $384\times640$ on the Jetson.
+The boxes are unchanged (12 of 12 matched, mean overlap 0.998).}
+\label{fig:yolo}
+\end{figure}
+
+\paragraph{Counted trials in the practice spaces.}
+\Cref{tab:ablation} gives successes out of 10 in each practice space for five
+software configurations, where each one adds a capability to the one before.
+A trial succeeds when the robot's estimate is on the right person and the
+robot is within \SI{2.5}{m} of them for the last second. The numbers are from
+re-running our evaluation script at the commit the robot ran (770 trials).
+These trials use simulated detections of the person and not the camera
+detector, so they score the following, routing and search. The rendered runs
+in \cref{sec:spaces} are where the real detector and identity network are in
+the loop.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Successes out of 10 in each practice space. Configuration 1 steers
+straight at the camera box. Configuration 2 also keeps driving to the filter's
+prediction when the person is hidden. Configuration 3 adds the map, A*, RMP
+steering and the stop zone. Configuration 4 adds the simple search, which goes
+to where the person was last seen and looks \ang{90} each way. Configuration 5
+adds frontier search and is the one the robot runs.}
+\label{tab:ablation}
+\begin{tabular}{@{}l*{5}{S[table-format=3.0]}@{}}
+\toprule
+\textbf{Space} & {\textbf{1}} & {\textbf{2}} & {\textbf{3}} & {\textbf{4}} & {\textbf{5}}\\
+\midrule
+\code{hallway}      & 10 & 10 & 10 & 10 & 10\\
+\code{pillar}       & 10 & 3  & 10 & 10 & 10\\
+\code{crossing}     & 10 & 10 & 10 & 10 & 10\\
+\code{blind-corner} & 0  & 0  & 9  & 10 & 10\\
+\code{t-junction}   & 0  & 0  & 3  & 10 & 10\\
+\code{chair}        & 0  & 0  & 10 & 10 & 10\\
+\code{bystander}    & 9  & 8  & 8  & 8  & 8\\
+\code{side-room}    & 0  & 0  & 0  & 0  & 10\\
+\code{two-doors}    & 0  & 6  & 10 & 10 & 10\\
+\code{through-room} & 0  & 0  & 4  & 4  & 9\\
+\code{branch-room}  & 0  & 0  & 0  & 0  & 4\\
+\midrule
+\textbf{All (of 110)} & 39 & 37 & 74 & 82 & 101\\
+\bottomrule
+\end{tabular}
+\end{table}
+% src: data/sim_eval_09c9ee2.txt  (sim/evaluate.py at origin/main 09c9ee2,
+%      MuJoCo 4.0.1, re-run on a laptop on 19 Dec; the repo's own docs record
+%      only the configuration-5 total, 97 to 100 of 110 across revisions).
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar, bar width=20pt, width=0.72\linewidth, height=5.2cm,
+  ylabel={Successful trials (of 110)}, ymin=0, ymax=120,
+  symbolic x coords={1,2,3,4,5}, xtick=data,
+  xticklabels={{1\\direct},{2\\+ prediction},{3\\+ map, A*},{4\\+ look around},{5\\+ frontiers}},
+  xticklabel style={font=\footnotesize, align=center, text width=2.2cm},
+  nodes near coords, nodes near coords style={font=\footnotesize},
+  enlarge x limits=0.15, ymajorgrids, grid style={gray!25}]
+\addplot[fill=csense, draw=black!60] coordinates {(1,39) (2,37) (3,74) (4,82) (5,101)};
+\end{axis}
+\end{tikzpicture}
+\caption{Successful trials in the twin over all eleven practice spaces, as
+each capability is added.}
+\label{fig:ablation}
+\end{figure}
+
+In configuration 5 the twin re-found the person after 68 of 74 losses, with a
+median of \SI{6.6}{s} (from \SI{3.0}{s} behind a pillar to \SI{30.8}{s} in the
+branch room). It never touched an obstacle and came no closer than \SI{8}{cm}
+to one. Configurations 1 and 2 have no map and run into obstacles, and
+configuration 2 also fell over twice.
+
+\subsection{Limitations}
+\label{sec:limitations}
+
+\begin{itemize}[leftmargin=*]
+  \item The robot can't keep up with a normal walk. In the 13 December run it
+        held about \SI{0.48}{m/s}, and the speed loop's integral term was
+        already at \SI{84}{\percent} of its limit. The ride was also rough above
+        \SI{0.5}{m/s}, with that term stuck at its limit. On 14 December we
+        raised the limit, which took the top speed to about
+        \SIrange{0.65}{0.69}{m/s}. We didn't measure how smooth it is now.
+        People stroll at
+        \SIrange{1.0}{1.4}{m/s}, so the person has to walk slowly. In the 13
+        December run they were more than \SI{1.5}{m} away \SI{57}{\percent} of
+        the time.
+  \item We have no counted trials on the real robot. The per-space table only
+        exists for the twin. On the robot we have logged runs and the
+        demonstration, but not 10 trials per scenario.
+  \item The map is local and drifts with odometry. It covers \SI{10}{m}
+        around the robot and has no scan matching or loop closure, so the
+        robot can't return to a place it mapped minutes earlier.
+  \item The LiDAR only sees one height. Table edges and overhangs above or
+        below the scan plane are invisible to it. A table edge once gave a
+        false range, and a trash can between the robot and the person was once
+        taken for the person (which we have since fixed).
+  \item We never calibrated the geometry. The camera's field of view, height and
+        pitch, and the LiDAR's height and offset, are nominal values in the
+        code and not measurements.
+  \item The firmware doesn't stop for obstacles. We wrote the ultrasonic
+        guard and tested it on a laptop, but we never flashed it, so stopping
+        for obstacles
+        depends on the Jetson's LiDAR gate and on the \SI{0.3}{s} command
+        timeout.
+  \item The robot doesn't always stay balanced while driving. Tilt passed \SI{30}{\degree}
+        while following 13 times on 11 December and 5 times on 13 December
+        (falls or lifts, the log can't tell which).
+  \item The identity lock lets go instead of guessing. In 8 of the 39 labelled
+        cases it dropped the person, and the robot then had to search. A
+        crowded rendered scene still fails this way.
+  \item The search still fails in the hardest cases. In the twin, the branch room only succeeds 4
+        times in 10, and the search gives up after \SI{90}{s}.
+  \item We don't have much margin on power or memory. The Jetson lost power mid-run
+        twice (6 and 13 December) for a reason we did not find, and it runs
+        out of memory if two more heavy jobs run beside the follow program.
+  \item We did not measure battery life.
+\end{itemize}
+% src: docs/2026-12-14-how-fast.md, docs/2026-12-13-afternoon-run.md, AGENTS.md,
+%      lab_report/README.md section 11 (clamp 8000 to 10000, top 0.69 m/s on 15 Dec; reboot on 6 Dec)
+
+% =============================================================================
+%  6  REFLECTION
+% =============================================================================
+\section{Reflection}
+\label{sec:reflection}
+
+\subsection{Plan versus outcome}
+\label{sec:planvsoutcome}
+
+Our proposal of 12 October described a self-balancing robot with articulated
+legs. We planned to build it from parts on a printed frame adapted from the
+open-source 2Will robot, and it would follow a person using a camera alone.
+What we ended up demonstrating balances on a commercial chassis with fixed
+legs, and it follows, routes and searches using a camera and a LiDAR.
+\Cref{tab:architecture} puts the two side by side.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Architecture: proposed and final.}
+\label{tab:architecture}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.15\linewidth}
+  >{\raggedright\arraybackslash}p{0.27\linewidth}
+  >{\raggedright\arraybackslash}p{0.25\linewidth}
+  >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Part} & \textbf{Proposed (12 Oct)} & \textbf{Final} & \textbf{Why it changed}\\
+\midrule
+Frame & Printed 2Will-style frame, two leg servos, pan servo
+      & Yahboom balance-car chassis, fixed height, with a printed case and mast
+      & A kit that already balanced let us put our time into vision and search\\
+Balance controller & ESP32 Feather V2, our own loop at \SI{100}{Hz}
+      & STM32F103 on the Yahboom board, factory loop at \SI{200}{Hz}, extended
+      & Came with the chassis, and we retuned it for our payload\\
+IMU & BNO055 & MPU6050 on the board & Came with the chassis\\
+Motors and driver & Pololu 47:1 25D with encoders, Dual G2 18v18
+      & MD520 1:30 with encoders, on-board H-bridge & Came with the chassis\\
+Vision computer & Jetson Orin Nano Super & Jetson Orin Nano Super & Unchanged\\
+Camera & Logitech C270 & ELP board camera, \SI{2.1}{mm} lens
+      & A small board camera that mounts in our printed mast\\
+Range sensing & None. Box size as a rough distance cue
+      & LD19 2D LiDAR, plus box height as a fallback
+      & Search and detours need a map and real ranges\\
+Link & USB serial, \SI{0.5}{s} command timeout
+      & USB serial, \SI{0.3}{s} timeout, plus a BLE stop key & As planned, but tighter\\
+Power & One 3S \SI{3000}{mAh} LiPo, UBEC for servos, \SI{5}{V} buck
+      & Robot's own \SI{12}{V} pack, plus a separate 3-cell pack for the Jetson
+      & No servos to power, and it isolates the Jetson from motor dips\\
+Behavior & Follow one person in a clear area
+      & Follow, keep identity among others, route around obstacles, search
+      & We added goals once following worked\\
+\bottomrule
+\end{tabularx}
+\end{table}
+% src: ECE 302 Project Proposal (12 Oct), README.md, AGENTS.md
+
+Our schedule changed as well. Our proposal planned four
+weeks: bring-up, balance, vision, then following. \Cref{tab:schedule} puts
+that plan next to what the repository history shows.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Schedule: the proposal's weeks against what happened.}
+\label{tab:schedule}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.33\linewidth}
+  >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Proposed} & \textbf{What happened}\\
+\midrule
+\textbf{Week 1.} Power up every part, flash both processors, capture frames,
+check IMU, encoders, servos and regulators
+  & \textbf{18 Nov.} One step: we built the factory firmware with our
+    toolchain and flashed it. Having a finished chassis removed most of the
+    bring-up list.\\[3pt]
+\textbf{Week 2.} Assemble the chassis and tune balance: three \SI{30}{s}
+upright trials, recovery from a small push
+  & \textbf{23--29 Nov.} Balance worked as shipped, so the week went to
+    keyboard drive, telemetry, the digital twin, the case, the drive command
+    and click-to-follow. Balance tuning came a week later, when the Jetson
+    went on (1--2 Dec), and it took four failed attempts.\\[3pt]
+\textbf{Week 3.} Mount the Jetson and camera, run detection, connect serial
+commands: 10 updates per second, correct turning
+  & \textbf{30 Nov--6 Dec.} Detection and serial commands already worked by
+    26 Nov (click-to-follow at about 11 frames per second). This week the
+    Jetson went onto the robot (1--2 Dec), and we built the LiDAR, map,
+    planner and search in the twin. None of that was in the proposal. The
+    LiDAR was on the robot by 6 Dec.\\[3pt]
+\textbf{Week 4.} Tune slow following; add leg motion if reliable: a
+\SI{60}{s} following demo and measured battery runtime
+  & \textbf{7--14 Dec.} The first full run on the robot (11 Dec) was worse
+    than simple following had been. Two days of debugging followed
+    (\cref{tab:debug}) before the \SI{293}{s} run on 13 Dec and the demo
+    recording on 14 Dec. We never measured battery runtime.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+% src: proposal "Rough week-by-week plan"; git log origin/main (158 commits, 18 Nov to 14 Dec)
+
+Our estimates were off in three places. We budgeted a week for balance and
+nothing for re-tuning it after adding \SI{379}{g} above the axle, which cost
+us two days. We also budgeted nothing for making the software fast enough, and
+the loop-rate work took a full day right when we could least afford it.
+Finally, we assumed that what worked in simulation would work on the robot.
+The full stack passed 55 of 60 practice trials by 3 December and still needed four
+fixes on 11 December. Two of the differences were that the practice spaces had
+no wall just behind the start, and that the twin's loop ran many times faster
+than the Jetson's. The best decision we made was dropping the custom frame
+from our proposal. Because the Yahboom chassis already balanced, we could
+spend the project on perception and search and not on building a frame.
+
+\subsection{Challenges and debugging}
+\label{sec:debugging}
+
+\paragraph{The shake after we added the Jetson.}
+With the Jetson on top, the robot fell over on the factory gains. We retuned
+in the twin, which gave us stronger gains and also suggested raising the
+dead-zone jump (the PWM step added whenever a motor starts) from 1300 to 1400.
+On the robot the new settings held it up, but it shook. It shook at
+\SI{18.5}{Hz} on the first try, with the motors at full power
+\SI{55}{\percent} of the time. We then made three wrong diagnoses in a row,
+and each one came from a reading of the logs that seemed reasonable at the
+time.
+\begin{enumerate}[leftmargin=*]
+  \item \emph{We thought the derivative gain was too high.} Adding a
+        \SI{10}{Hz} low-pass on the gyro stopped the motors saturating, but an
+        \SI{8.3}{Hz} buzz remained. Lowering the gain further made it worse
+        (\SI{12.4}{Hz}).
+  \item \emph{We thought the speed loop was feeding the shake.} For each run
+        we worked out whether each term in the control loop was damping the
+        oscillation or feeding it, and that pointed at the speed loop.
+        Weakening it left a \SI{13.4}{Hz} shake. Our mistake was comparing the
+        commanded PWM with the gyro and ignoring the delay before the wheels
+        actually respond.
+  \item \emph{We thought the payload was rocking on its mount.} We strapped
+        the mast and case rigid. The shake was unchanged (\SI{8.0}{Hz} against
+        \SI{8.3}{Hz}), which ruled the mount out.
+\end{enumerate}
+When we went back through the logs, we saw something that had been there the
+whole time. The motors reversed at twice the shake frequency, so every
+half-cycle passed through the dead-zone jump. We had changed that value in the
+retune and never tested it by itself. Setting
+it back to 1300 with everything else unchanged removed the shake (gyro motion
+fell from \SI{41}{\degree/s} at \SI{8.3}{Hz} to under \SI{5}{\degree/s} with
+no peak). A jump of 1400 overshoots the driver's real dead zone, so every
+reversal kicks the gearbox. The twin preferred 1400 because its friction model
+is wrong at low speed, which is the same gap we saw in its standing-still
+behavior (\cref{sec:twin}). We now trust the twin for slow effects and check
+anything fast on the robot. \Cref{fig:gyro} shows the gyro from each of these
+runs.
+% src: docs/2026-12-01-balance-sim-to-real.md
+
+\begin{figure}[!htbp]
+\centering
+\reportgraphic[0.6\linewidth]{figures/balance_tuning_gyro.png}
+\caption{Pitch gyro from the real robot in each tuning run on 2 December,
+with the Jetson and camera on top. The top panel is the first retune. The next
+three are the gyro filter, a lower derivative gain and a weaker speed loop.
+The fifth is with the mount clamped stiff, and the last is with the dead-zone
+jump back at 1300, where the shake is gone.}
+\label{fig:gyro}
+\end{figure}
+
+\Cref{tab:debug} gives the other failures that changed our design.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.19\linewidth}
+    >{\raggedright\arraybackslash}p{0.26\linewidth}
+    >{\raggedright\arraybackslash}p{0.23\linewidth}
+    >{\raggedright\arraybackslash}p{0.24\linewidth}@{}}
+\caption{Failures, the evidence that led to each cause, and what we changed.}\label{tab:debug}\\
+\toprule
+\textbf{Symptom} & \textbf{Evidence} & \textbf{Cause} & \textbf{Change}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Symptom} & \textbf{Evidence} & \textbf{Cause} & \textbf{Change}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\small Robot turned left and right, sometimes away from the person, when Follow started
+  & \small We replayed the log through the navigator. Its obstacle term saw a wall \SIrange{0}{2}{cm} from the axle, and the first commands were $-101$, $+56$, $+83$\,\si{\degree/s}
+  & \small LiDAR returns right behind the robot were mapped as a wall at the axle, and that wall dominated the steering blend. We think those returns were the robot's own frame, because they moved with it
+  & \small We gave walls behind the robot no weight while it moves forward. We also made it steer directly when the way is clear, and we capped the turn rate at \SI{60}{\degree/s}. On the next run both starts turned straight to the person.\\[3pt]
+\small Closer than the following gap, the robot turned its back on the person
+  & \small At \SI{0.60}{m} the goal point was \SI{0.56}{m} behind the axle, and replay gave $+120$\,\si{\degree/s}
+  & \small Raising the gap from \SI{0.5}{m} to \SI{1.2}{m} put the goal behind the robot
+  & \small Inside the gap the robot now brakes, faces the person and skips planning.\\[3pt]
+\small Robot drove off at \SI{0.5}{m/s} after losing the box at close range
+  & \small The estimate went from \SI{0.75}{m} to \SI{11.6}{m} in \SI{7.5}{s}
+  & \small The filter kept an inflated velocity and leg-only updates fed it
+  & \small On a close loss it freezes the prediction, brakes and looks around in place.\\[3pt]
+\small Loop fell to \SI{6}{Hz}, and commands acted on a picture \SI{185}{ms} old
+  & \small Per-stage timers (\cref{tab:stages}). One CPU core at \SI{99}{\percent}, GPU at \SI{31}{\percent}
+  & \small Everything ran in one Python thread. Most of the detector's time was overhead from launching each layer separately. The CPU's clock governor also halved the clock speed under threaded load
+  & \small We ran the detector as one CUDA graph, moved the scan and the page drawing into their own threads, kept the CPU clock from dropping, and made the grid and A* faster. The loop then ran at \SI{15.4}{Hz} on the robot.\\[3pt]
+\small While searching, the robot stopped about once a second
+  & \small 39 gaps of \SIrange{0.39}{0.50}{s} in the log, each after about \SI{365}{ms} (median) spent scoring viewpoints
+  & \small A path-distance computation over 34\,000 cells outlasted the firmware's \SI{0.3}{s} timeout
+  & \small We sliced the computation across frames. The slowest call went from \SIrange{313}{347}{ms} down to \SIrange{41}{71}{ms}.\\[3pt]
+\small Board never appeared over USB-C, and opening the port restarted the robot
+  & \small It worked from a USB-A port, and the restarts lined up with port opens
+  & \small No CC resistors on the socket. DTR/RTS wired to the reset and boot pins
+  & \small USB-A on the host side. We patched the Jetson's serial driver to leave those lines alone.\\[3pt]
+\small Jetson lost power mid-run (13 Dec)
+  & \small Robot battery read \SI{12.0}{V} at the time. Six boots that day
+  & \small Not found
+  & \small None yet (\cref{sec:improvements}).\\
+\end{longtable}
+% src: docs/2026-12-11-following-on-the-robot.md, docs/2026-12-12-follow-replay.md,
+%      docs/2026-12-12-frame-rate.md, docs/2026-12-13-afternoon-run.md, README.md
+
+\subsection{Improvements}
+\label{sec:improvements}
+
+With another week we would do these, in this order:
+\begin{enumerate}[leftmargin=*]
+  \item Run the counted evaluation on the robot, with 10 trials in each of
+        three or four real layouts that match the practice spaces. Then the
+        claims in \cref{tab:outcome} would rest on counts and not on single
+        runs.
+  \item Make it faster and smoother. The motors limit the robot to about
+        \SI{0.65}{m/s} now, so we would first measure how smooth the ride is
+        above \SI{0.5}{m/s} with the new speed-loop limit, and then tune the
+        speed loop there.
+  \item Flash and bench-test the ultrasonic guard, so that stopping for
+        obstacles no longer depends on the Jetson alone.
+  \item Measure the geometry: the camera's field of view, height and pitch,
+        the LiDAR's height and offset, and a camera-to-LiDAR calibration.
+  \item Find the power loss. We would log the Jetson's input voltage during a
+        run and check the developer kit's minimum input against a nearly
+        empty three-cell pack.
+  \item Add scan matching to correct odometry drift, which would let the map
+        persist across a room.
+\end{enumerate}
+
+% =============================================================================
+%  7  LINKED PROJECT FILES
+% =============================================================================
+\section{Linked Project Files}
+\label{sec:files}
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Project files.}
+\label{tab:files}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.27\linewidth}
+  >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{What} & \textbf{Link and contents}\\
+\midrule
+Complete source code
+  & \filelink{\LinkRepo}{GitHub: tom05919/RobotPersonFollowing}\\
+Robot firmware
+  & \href{\LinkRepo/tree/main/firmware}{\code{firmware/}}: balance loop, drive command, telemetry, host tests\\
+Jetson software
+  & \href{\LinkRepo/tree/main/jetson}{\code{jetson/}}: perception, map, planner, search, web page\\
+Simulator and practice spaces
+  & \href{\LinkRepo/tree/main/sim}{\code{sim/}}: MuJoCo twin, practice spaces, and the evaluation script
+    \href{\LinkRepo/blob/main/sim/evaluate.py}{\code{sim/evaluate.py}} behind \cref{tab:ablation}\\
+CAD
+  & \href{\LinkRepo/tree/main/cad}{\code{cad/}}: CadQuery scripts for the case and mast\\
+Schematics
+  & \Cref{fig:interconnect,tab:pins} in this report. The board's own schematic is Yahboom's\\
+Configuration
+  & \href{\LinkRepo/blob/main/jetson/botsort_reid.yaml}{\code{jetson/botsort_reid.yaml}} (tracker);
+    constants at the top of \code{stack.py}, \code{astar.py}, \code{rmp.py}, \code{goals.py}, \code{search.py};
+    \href{\LinkRepo/blob/main/firmware/APP/drive_cmd.h}{\code{firmware/APP/drive_cmd.h}} (limits)\\
+Design notes and test logs
+  & \href{\LinkRepo/tree/main/docs}{\code{docs/}}: test-day notes, the sim-to-real balance fit, and the frame-rate, steering and robot-run write-ups that the numbers in this report come from\\
+Project history and media
+  & \href{\LinkRepo/blob/main/lab_report/README.md}{\code{lab_report/README.md}}: a dated history of the project.
+    \href{\LinkRepo/tree/main/lab_report/media}{\code{lab_report/media/}}: simulation recordings, fit plots, robot log replays and CAD renders\\
+All videos
+  & \filelink{\LinkVideoFolder}{Drive folder, ECE 302 final report videos}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Index of the videos in this report.}
+\label{tab:videoindex}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.2\linewidth}
+  >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Sections} & \textbf{Video}\\
+\midrule
+\ref{sec:summary}, \ref{sec:map}, \ref{sec:planning}, \ref{sec:search}, \ref{sec:results}
+  & \video{\LinkDemoVideo}{Video: project demo, four tests with the live LiDAR map}\\
+\ref{sec:firmware}
+  & \video{\LinkVidBalance}{Video: balancing, tracking us as we move, then following in a straight line}\\
+\ref{sec:perception}
+  & \video{\LinkVidIdentify}{Video: our first test identifying a person}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Use of generative AI.}
+We used generative AI tools throughout this project. Claude (Anthropic) and
+Codex (OpenAI) helped us write, test and debug the firmware changes, the
+Jetson software, the simulator and the CAD scripts, and they helped us analyze
+our logs. Claude also helped us draft and edit this report. We ran every test
+on the robot ourselves.
+% src: lab_report/README.md section 0 (sources: Claude and Codex sessions; git authorship)
+
+\end{document}
